@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'dart:io' show Platform;
 
 import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
 import 'package:file_selector/file_selector.dart';
@@ -32,20 +31,12 @@ List<String> _apiBaseUrlCandidates() {
   if (_apiBaseUrlFromEnv.isNotEmpty) {
     return <String>[_apiBaseUrlFromEnv];
   }
-  if (Platform.isAndroid) {
-    // Android emulator host loopback.
-    return <String>['http://10.0.2.2:3000'];
-  }
   return _defaultLanHosts.map((String host) => 'http://$host:3000').toList();
 }
 
 List<String> _wsUrlCandidates() {
   if (_wsUrlFromEnv.isNotEmpty) {
     return <String>[_wsUrlFromEnv];
-  }
-  if (Platform.isAndroid) {
-    // Android emulator host loopback.
-    return <String>['ws://10.0.2.2:8080'];
   }
   return _defaultLanHosts.map((String host) => 'ws://$host:8080').toList();
 }
@@ -79,11 +70,7 @@ String? sharedLoadedTrackUrl;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (kEnableJustAudioBackgroundInit) {
-    await JustAudioBackground.init(
-      androidNotificationChannelId: 'com.resonanse.audio.channel',
-      androidNotificationChannelName: 'Resonanse Playback',
-      androidNotificationOngoing: true,
-    );
+    await JustAudioBackground.init();
   }
   sharedAudioPlayer = AudioPlayer();
   runApp(const ResonanseApp());

@@ -1,13 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 import 'dart:io' show Platform;
 
 import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart' as vg;
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -115,26 +114,16 @@ class _HomeScreenState extends State<HomeScreen> {
   List<RoomSummary> _rooms = <RoomSummary>[];
   bool _isLoading = false;
   String? _error;
-  final TextEditingController _searchController = TextEditingController();
-  String _searchQuery = '';
   int _selectedTabIndex = 0;
-  Map<String, Uint8List?> _nativeTabIconPngBytes = <String, Uint8List?>{};
 
   @override
   void initState() {
     super.initState();
-    _searchController.addListener(() {
-      setState(() {
-        _searchQuery = _searchController.text.trim().toLowerCase();
-      });
-    });
-    _prepareNativeTabIcons();
     _loadRooms();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -170,40 +159,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const String _kDefaultTrackLabel = 'Ничего не играет';
 
-  Future<void> _prepareNativeTabIcons() async {
-    final Map<String, Uint8List?> rendered = <String, Uint8List?>{
-      'profile': await _rasterizeSvgAsset('assets/icon/Profile.svg'),
-      'rooms': await _rasterizeSvgAsset('assets/icon/Cube.svg'),
-      'library': await _rasterizeSvgAsset('assets/icon/Library.svg'),
-    };
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _nativeTabIconPngBytes = rendered;
-    });
-  }
-
-  Future<Uint8List?> _rasterizeSvgAsset(String assetPath) async {
-    try {
-      final vg.PictureInfo picture = await vg.vg.loadPicture(
-        vg.SvgAssetLoader(assetPath),
-        null,
-      );
-      try {
-        // Keep custom tab icons close to native UITabBar dimensions.
-        final ui.Image image = await picture.picture.toImage(28, 28);
-        final ByteData? pngData = await image.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        image.dispose();
-        return pngData?.buffer.asUint8List();
-      } finally {
-        picture.picture.dispose();
-      }
-    } catch (_) {
-      return null;
-    }
+  Widget _buildNavIcon(
+    String assetPath, {
+    required bool selected,
+  }) {
+    return SvgPicture.asset(
+      assetPath,
+      width: 24,
+      height: 24,
+      colorFilter: ColorFilter.mode(
+        selected ? Colors.white : Colors.white60,
+        BlendMode.srcIn,
+      ),
+    );
   }
 
   void _updateRoomTrackLabel(String roomId, String label) {
@@ -723,29 +691,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final List<RoomSummary> visibleRooms = _rooms.where((RoomSummary room) {
-      if (_searchQuery.isEmpty) {
-        return true;
-      }
-      return room.name.toLowerCase().contains(_searchQuery);
-    }).toList();
-    final List<String> titles = <String>['Комнаты', 'Библиотека', 'Профиль'];
+    final List<RoomSummary> visibleRooms = _rooms;
     final bool isRoomsTab = _selectedTabIndex == 0;
     const List<int> navIndexToPageIndex = <int>[2, 0, 1];
     final int selectedNavIndex = navIndexToPageIndex.indexOf(_selectedTabIndex);
     final int effectiveSelectedNavIndex =
         selectedNavIndex < 0 ? 1 : selectedNavIndex;
 
-    final Widget content = AdaptiveScaffold(
-      appBar: AdaptiveAppBar(
-        title: titles[_selectedTabIndex],
-        useNativeToolbar: false,
+    final Widget content = Scaffold(
+      appBar: AppBar(
+        title: const Text('Resonanse'),
         actions: isRoomsTab
-            ? <AdaptiveAppBarAction>[
-                AdaptiveAppBarAction(
-                  iosSymbol: 'plus',
-                  icon: Icons.add,
+            ? <Widget>[
+                IconButton(
+                  tooltip: 'Создать комнату',
                   onPressed: _showCreateRoomDialog,
+                  icon: const Icon(Icons.add),
                 ),
               ]
             : null,
@@ -758,45 +719,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    SizedBox(
-                      height: 44,
-                      child: AdaptiveTextField(
-                        controller: _searchController,
-                        placeholder: 'поиск',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 15),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        cupertinoDecoration: BoxDecoration(
-                          color: const Color(0xFF1D1D1D),
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'поиск',
-                          filled: true,
-                          fillColor: const Color(0xFF1D1D1D),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
                     if (_error != null)
                       Text(
                         _error!,
@@ -805,91 +727,119 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     const SizedBox(height: 8),
                     Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: _loadRooms,
-                        child: ListView.builder(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          itemCount: visibleRooms.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final RoomSummary room = visibleRooms[index];
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1D1D1D),
-                                borderRadius: BorderRadius.circular(18),
+                      child: visibleRooms.isEmpty
+                          ? Center(
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 300),
+                                child: Text(
+                                  'Список комнат пуст.\n'
+                                  'Проверьте подключение к интернету\n'
+                                  'или отключите VPN',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(
+                                        color: Colors.white60,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                ),
                               ),
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 8,
-                                ),
-                                leading: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF151515),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    room.isPrivate
-                                        ? Icons.lock_rounded
-                                        : Icons.public_rounded,
-                                    color: Colors.white54,
-                                    size: 20,
-                                  ),
-                                ),
-                                title: Text(
-                                  room.name,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w600),
-                                ),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    const SizedBox(height: 4),
-                                    Row(
-                                      children: <Widget>[
-                                        const Icon(Icons.music_note_rounded,
-                                            size: 16, color: Colors.white38),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            room.trackLabel,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _loadRooms,
+                              child: ListView.builder(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                itemCount: visibleRooms.length,
+                                itemBuilder: (BuildContext context, int index) {
+                                  final RoomSummary room = visibleRooms[index];
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF1D1D1D),
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    child: ListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 8,
+                                      ),
+                                      leading: Container(
+                                        width: 36,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF151515),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                        ),
+                                        child: Icon(
+                                          room.isPrivate
+                                              ? Icons.lock_rounded
+                                              : Icons.public_rounded,
+                                          color: Colors.white54,
+                                          size: 20,
+                                        ),
+                                      ),
+                                      title: Text(
+                                        room.name,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600),
+                                      ),
+                                      subtitle: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            children: <Widget>[
+                                              const Icon(
+                                                  Icons.music_note_rounded,
+                                                  size: 16,
+                                                  color: Colors.white38),
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: Text(
+                                                  room.trackLabel,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 2),
+                                          Row(
+                                            children: <Widget>[
+                                              const Icon(Icons.person_rounded,
+                                                  size: 16,
+                                                  color: Colors.white38),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                      trailing: const Icon(Icons.chevron_right,
+                                          color: Colors.white38),
+                                      onTap: () => _openRoom(room),
                                     ),
-                                    const SizedBox(height: 2),
-                                    Row(
-                                      children: <Widget>[
-                                        const Icon(Icons.person_rounded,
-                                            size: 16, color: Colors.white38),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                trailing: const Icon(Icons.chevron_right,
-                                    color: Colors.white38),
-                                onTap: () => _openRoom(room),
+                                  );
+                                },
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                            ),
                     ),
                   ],
                 ),
               )
             : Center(
                 child: Text(
-                  '${titles[_selectedTabIndex]} скоро здесь',
+                  'Скоро здесь',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -897,31 +847,45 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
       ),
-      bottomNavigationBar: AdaptiveBottomNavigationBar(
+      bottomNavigationBar: NavigationBar(
         selectedIndex: effectiveSelectedNavIndex,
-        onTap: (int navIndex) =>
+        onDestinationSelected: (int navIndex) =>
             setState(() => _selectedTabIndex = navIndexToPageIndex[navIndex]),
-        useNativeBottomBar: true,
-        nativeHeight: null,
-        selectedItemColor: Colors.white,
-        unselectedItemColor: Colors.white54,
-        items: <AdaptiveNavigationDestination>[
-          AdaptiveNavigationDestination(
-            icon: 'person',
-            selectedIcon: 'person.fill',
-            iconPngBytes: _nativeTabIconPngBytes['profile'],
+        backgroundColor: const Color(0xFF161616),
+        indicatorColor: const Color(0xFF2A2A2A),
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: <NavigationDestination>[
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Profile.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Profile.svg',
+              selected: true,
+            ),
             label: 'Профиль',
           ),
-          AdaptiveNavigationDestination(
-            icon: 'cube',
-            selectedIcon: 'cube.fill',
-            iconPngBytes: _nativeTabIconPngBytes['rooms'],
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Cube.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Cube.svg',
+              selected: true,
+            ),
             label: 'Комнаты',
           ),
-          AdaptiveNavigationDestination(
-            icon: 'books.vertical',
-            selectedIcon: 'books.vertical.fill',
-            iconPngBytes: _nativeTabIconPngBytes['library'],
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Library.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Library.svg',
+              selected: true,
+            ),
             label: 'Библиотека',
           ),
         ],
@@ -1062,11 +1026,12 @@ class _RoomScreenState extends State<RoomScreen> {
         _logWs('recv: $payload');
         final dynamic data = jsonDecode(payload as String);
         final String type = data['type']?.toString() ?? '';
+        // Any inbound frame means transport is alive, including ping.
+        _touchHeartbeat();
         if (type == 'ping') {
           _send(<String, dynamic>{'type': 'pong'});
           return;
         }
-        _touchHeartbeat();
         switch (type) {
           case 'joinRejected':
             final String reason = data['reason']?.toString() ?? 'unknown';
