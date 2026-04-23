@@ -1,0 +1,17 @@
+{
+  "project": "Resonanse",
+  "platform": "ios",
+  "github": {
+    "owner": "loonelyx",
+    "repo": "Resonanse"
+  },
+  "ios": {
+    "path": "ios"
+  },
+  "flutter": {
+    "version": "3.41.7",
+    "watch": {}
+  },
+  "reactNative": {},
+  "mobai": {}
+}
