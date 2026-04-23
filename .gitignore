@@ -1,0 +1,46 @@
+# IDE
+.idea/
+*.iml
+.DS_Store
+.vscode/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+pubspec.lock
+*.log
+build/
+
+# Android generated
+android/.gradle/
+android/local.properties
+android/*.iml
+android/captures/
+android/.cxx/
+
+# iOS generated
+ios/Pods/
+ios/Podfile.lock
+ios/.symlinks/
+ios/.generated/
+ios/Flutter/Generated.xcconfig
+ios/Runner/GeneratedPluginRegistrant.*
+
+# Keys and secrets
+*.p12
+*.pem
+*.key
+keystore.*
+secrets.dart
+
+# Server
+server/node_modules/
+server/package-lock.json
+server/*.log
+server/dist/
+
+# Misc
+*.swp
+*.swo
+*.tmp
