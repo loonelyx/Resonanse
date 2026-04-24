@@ -1,31 +1,71 @@
-# IDE
-.idea/
-*.iml
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
 .DS_Store
-.vscode/
+.atom/
+.buildlog/
+.history
+.svn/
+migrate_working_dir/
 
-# Flutter / Dart
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
 .dart_tool/
 .flutter-plugins
 .flutter-plugins-dependencies
-pubspec.lock
-*.log
-build/
+.packages
+.pub-cache/
+.pub/
+/build/
 
-# Android generated
-android/.gradle/
-android/local.properties
-android/*.iml
-android/captures/
-android/.cxx/
+# Symbolication related
+app.*.symbols
 
-# iOS generated
-ios/Pods/
-ios/Podfile.lock
-ios/.symlinks/
-ios/.generated/
-ios/Flutter/Generated.xcconfig
-ios/Runner/GeneratedPluginRegistrant.*
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+
+# iOS/macOS
+**/ios/Pods/
+**/ios/Podfile.lock
+**/ios/.symlinks/
+**/ios/Flutter/App.framework
+**/ios/Flutter/Flutter.framework
+**/ios/Flutter/Flutter.podspec
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/ephemeral
+**/ios/Flutter/app.flx
+**/ios/Flutter/app.zip
+**/ios/Flutter/flutter_assets/
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/ServiceDefinitions.json
+**/ios/Runner/GeneratedPluginRegistrant.*
+**/macos/Flutter/GeneratedPluginRegistrant.swift
+
+# Server
+server/node_modules/
+server/package-lock.json
+server/*.log
+server/dist/
+server/uploads/
 
 # Keys and secrets
 *.p12
@@ -34,13 +74,6 @@ ios/Runner/GeneratedPluginRegistrant.*
 keystore.*
 secrets.dart
 
-# Server
-server/node_modules/
-server/package-lock.json
-server/*.log
-server/dist/
-
-# Misc
-*.swp
-*.swo
-*.tmp
+# Old project folders (temporary)
+android_old/
+ios_old/
