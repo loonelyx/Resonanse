@@ -1,15 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
+import 'dart:io' show Platform;
 
 import 'package:adaptive_platform_ui/adaptive_platform_ui.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart' as vg;
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'app_theme.dart';
@@ -31,12 +32,20 @@ List<String> _apiBaseUrlCandidates() {
   if (_apiBaseUrlFromEnv.isNotEmpty) {
     return <String>[_apiBaseUrlFromEnv];
   }
+  if (Platform.isAndroid) {
+    // Android emulator host loopback.
+    return <String>['http://10.0.2.2:3000'];
+  }
   return _defaultLanHosts.map((String host) => 'http://$host:3000').toList();
 }
 
 List<String> _wsUrlCandidates() {
   if (_wsUrlFromEnv.isNotEmpty) {
     return <String>[_wsUrlFromEnv];
+  }
+  if (Platform.isAndroid) {
+    // Android emulator host loopback.
+    return <String>['ws://10.0.2.2:8080'];
   }
   return _defaultLanHosts.map((String host) => 'ws://$host:8080').toList();
 }
@@ -64,13 +73,48 @@ const String testTrackUrl =
 String get uploadEndpoint => '$apiBaseUrl/upload';
 const bool kEnableJustAudioBackgroundInit = true;
 late final AudioPlayer sharedAudioPlayer;
-final String appUserId = 'user_${DateTime.now().millisecondsSinceEpoch}';
 String? sharedLoadedTrackUrl;
+
+String? _cachedUserId;
+String? _cachedNickname;
+
+Future<String> getUserId() async {
+  if (_cachedUserId != null) {
+    return _cachedUserId!;
+  }
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  String? userId = prefs.getString('userId');
+  if (userId == null || userId.isEmpty) {
+    userId = 'user_${DateTime.now().millisecondsSinceEpoch}';
+    await prefs.setString('userId', userId);
+  }
+  _cachedUserId = userId;
+  return userId;
+}
+
+Future<String?> getNickname() async {
+  if (_cachedNickname != null) {
+    return _cachedNickname;
+  }
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  _cachedNickname = prefs.getString('nickname');
+  return _cachedNickname;
+}
+
+Future<void> setNickname(String nickname) async {
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  await prefs.setString('nickname', nickname);
+  _cachedNickname = nickname;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (kEnableJustAudioBackgroundInit) {
-    await JustAudioBackground.init();
+    await JustAudioBackground.init(
+      androidNotificationChannelId: 'com.resonanse.audio.channel',
+      androidNotificationChannelName: 'Resonanse Playback',
+      androidNotificationOngoing: true,
+    );
   }
   sharedAudioPlayer = AudioPlayer();
   runApp(const ResonanseApp());
@@ -86,7 +130,148 @@ class ResonanseApp extends StatelessWidget {
       theme: buildResonanseDarkTheme(),
       themeMode: ThemeMode.dark,
       debugShowCheckedModeBanner: false,
-      home: const HomeScreen(),
+      home: const NicknameGate(),
+    );
+  }
+}
+
+class NicknameGate extends StatefulWidget {
+  const NicknameGate({super.key});
+
+  @override
+  State<NicknameGate> createState() => _NicknameGateState();
+}
+
+class _NicknameGateState extends State<NicknameGate> {
+  bool _isLoading = true;
+  String? _nickname;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkNickname();
+  }
+
+  Future<void> _checkNickname() async {
+    final String? nickname = await getNickname();
+    if (!mounted) return;
+    setState(() {
+      _nickname = nickname;
+      _isLoading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_nickname == null || _nickname!.isEmpty) {
+      return const NicknameSetupScreen();
+    }
+    return const HomeScreen();
+  }
+}
+
+class NicknameSetupScreen extends StatefulWidget {
+  const NicknameSetupScreen({super.key});
+
+  @override
+  State<NicknameSetupScreen> createState() => _NicknameSetupScreenState();
+}
+
+class _NicknameSetupScreenState extends State<NicknameSetupScreen> {
+  final TextEditingController _controller = TextEditingController();
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveNickname() async {
+    final String nickname = _controller.text.trim();
+    if (nickname.isEmpty) {
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+    });
+    await setNickname(nickname);
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => const HomeScreen(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Text(
+                  'Добро пожаловать в Resonanse',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Выберите никнейм для начала',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 16,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(height: 32),
+                TextField(
+                  controller: _controller,
+                  autofocus: true,
+                  maxLength: 20,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    hintText: 'Ваш никнейм',
+                    counterText: '',
+                  ),
+                  onSubmitted: (_) => _saveNickname(),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _isSaving ? null : _saveNickname,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 52),
+                    textStyle: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(_isSaving ? 'Сохранение...' : 'Продолжить'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -102,26 +287,26 @@ class _HomeScreenState extends State<HomeScreen> {
   List<RoomSummary> _rooms = <RoomSummary>[];
   bool _isLoading = false;
   String? _error;
-  final TextEditingController _searchController = TextEditingController();
-  String _searchQuery = '';
   int _selectedTabIndex = 0;
-  Map<String, Uint8List?> _nativeTabIconPngBytes = <String, Uint8List?>{};
+  String? _userId;
+  String? _nickname;
 
   @override
   void initState() {
     super.initState();
-    _searchController.addListener(() {
-      setState(() {
-        _searchQuery = _searchController.text.trim().toLowerCase();
-      });
-    });
-    _prepareNativeTabIcons();
-    _loadRooms();
+    _initUser();
+  }
+
+  Future<void> _initUser() async {
+    _userId = await getUserId();
+    _nickname = await getNickname();
+    if (mounted) {
+      _loadRooms();
+    }
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -157,40 +342,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const String _kDefaultTrackLabel = 'Ничего не играет';
 
-  Future<void> _prepareNativeTabIcons() async {
-    final Map<String, Uint8List?> rendered = <String, Uint8List?>{
-      'profile': await _rasterizeSvgAsset('assets/icon/Profile.svg'),
-      'rooms': await _rasterizeSvgAsset('assets/icon/Cube.svg'),
-      'library': await _rasterizeSvgAsset('assets/icon/Library.svg'),
-    };
-    if (!mounted) {
-      return;
-    }
-    setState(() {
-      _nativeTabIconPngBytes = rendered;
-    });
-  }
-
-  Future<Uint8List?> _rasterizeSvgAsset(String assetPath) async {
-    try {
-      final vg.PictureInfo picture = await vg.vg.loadPicture(
-        vg.SvgAssetLoader(assetPath),
-        null,
-      );
-      try {
-        // Keep custom tab icons close to native UITabBar dimensions.
-        final ui.Image image = await picture.picture.toImage(28, 28);
-        final ByteData? pngData = await image.toByteData(
-          format: ui.ImageByteFormat.png,
-        );
-        image.dispose();
-        return pngData?.buffer.asUint8List();
-      } finally {
-        picture.picture.dispose();
-      }
-    } catch (_) {
-      return null;
-    }
+  Widget _buildNavIcon(
+    String assetPath, {
+    required bool selected,
+  }) {
+    return SvgPicture.asset(
+      assetPath,
+      width: 24,
+      height: 24,
+      colorFilter: ColorFilter.mode(
+        selected ? Colors.white : Colors.white60,
+        BlendMode.srcIn,
+      ),
+    );
   }
 
   void _updateRoomTrackLabel(String roomId, String label) {
@@ -272,6 +436,12 @@ class _HomeScreenState extends State<HomeScreen> {
     String? password,
     required int slowModeSeconds,
   }) async {
+    if (_userId == null) {
+      setState(() {
+        _error = 'Ошибка: userId не инициализирован';
+      });
+      return;
+    }
     final String roomName = name.trim().isEmpty ? 'Новая комната' : name.trim();
     setState(() {
       _isLoading = true;
@@ -286,7 +456,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Uri.parse('$baseUrl/rooms'),
             headers: <String, String>{'Content-Type': 'application/json'},
             body: jsonEncode(<String, dynamic>{
-              'ownerId': appUserId,
+              'ownerId': _userId,
               'name': roomName,
               'isPrivate': isPrivate,
               'password': isPrivate ? (password ?? '') : null,
@@ -710,29 +880,22 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final List<RoomSummary> visibleRooms = _rooms.where((RoomSummary room) {
-      if (_searchQuery.isEmpty) {
-        return true;
-      }
-      return room.name.toLowerCase().contains(_searchQuery);
-    }).toList();
-    final List<String> titles = <String>['Комнаты', 'Библиотека', 'Профиль'];
+    final List<RoomSummary> visibleRooms = _rooms;
     final bool isRoomsTab = _selectedTabIndex == 0;
     const List<int> navIndexToPageIndex = <int>[2, 0, 1];
     final int selectedNavIndex = navIndexToPageIndex.indexOf(_selectedTabIndex);
     final int effectiveSelectedNavIndex =
         selectedNavIndex < 0 ? 1 : selectedNavIndex;
 
-    final Widget content = AdaptiveScaffold(
-      appBar: AdaptiveAppBar(
-        title: titles[_selectedTabIndex],
-        useNativeToolbar: false,
+    final Widget content = Scaffold(
+      appBar: AppBar(
+        title: const Text('Resonanse'),
         actions: isRoomsTab
-            ? <AdaptiveAppBarAction>[
-                AdaptiveAppBarAction(
-                  iosSymbol: 'plus',
-                  icon: Icons.add,
+            ? <Widget>[
+                IconButton(
+                  tooltip: 'Создать комнату',
                   onPressed: _showCreateRoomDialog,
+                  icon: const Icon(Icons.add),
                 ),
               ]
             : null,
@@ -745,45 +908,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    SizedBox(
-                      height: 44,
-                      child: AdaptiveTextField(
-                        controller: _searchController,
-                        placeholder: 'поиск',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 15),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        cupertinoDecoration: BoxDecoration(
-                          color: const Color(0xFF1D1D1D),
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        decoration: InputDecoration(
-                          hintText: 'поиск',
-                          filled: true,
-                          fillColor: const Color(0xFF1D1D1D),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
                     if (_error != null)
                       Text(
                         _error!,
@@ -792,91 +916,119 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     const SizedBox(height: 8),
                     Expanded(
-                      child: RefreshIndicator(
-                        onRefresh: _loadRooms,
-                        child: ListView.builder(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          itemCount: visibleRooms.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final RoomSummary room = visibleRooms[index];
-                            return Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF1D1D1D),
-                                borderRadius: BorderRadius.circular(18),
+                      child: visibleRooms.isEmpty
+                          ? Center(
+                              child: ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 300),
+                                child: Text(
+                                  'Список комнат пуст.\n'
+                                  'Проверьте подключение к интернету\n'
+                                  'или отключите VPN',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(
+                                        color: Colors.white60,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                ),
                               ),
-                              child: ListTile(
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 8,
-                                ),
-                                leading: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFF151515),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Icon(
-                                    room.isPrivate
-                                        ? Icons.lock_rounded
-                                        : Icons.public_rounded,
-                                    color: Colors.white54,
-                                    size: 20,
-                                  ),
-                                ),
-                                title: Text(
-                                  room.name,
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w600),
-                                ),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    const SizedBox(height: 4),
-                                    Row(
-                                      children: <Widget>[
-                                        const Icon(Icons.music_note_rounded,
-                                            size: 16, color: Colors.white38),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            room.trackLabel,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _loadRooms,
+                              child: ListView.builder(
+                                physics: const AlwaysScrollableScrollPhysics(),
+                                itemCount: visibleRooms.length,
+                                itemBuilder: (BuildContext context, int index) {
+                                  final RoomSummary room = visibleRooms[index];
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 10),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF1D1D1D),
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    child: ListTile(
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 8,
+                                      ),
+                                      leading: Container(
+                                        width: 36,
+                                        height: 36,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF151515),
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                        ),
+                                        child: Icon(
+                                          room.isPrivate
+                                              ? Icons.lock_rounded
+                                              : Icons.public_rounded,
+                                          color: Colors.white54,
+                                          size: 20,
+                                        ),
+                                      ),
+                                      title: Text(
+                                        room.name,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w600),
+                                      ),
+                                      subtitle: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          const SizedBox(height: 4),
+                                          Row(
+                                            children: <Widget>[
+                                              const Icon(
+                                                  Icons.music_note_rounded,
+                                                  size: 16,
+                                                  color: Colors.white38),
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: Text(
+                                                  room.trackLabel,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                        ),
-                                      ],
+                                          const SizedBox(height: 2),
+                                          Row(
+                                            children: <Widget>[
+                                              const Icon(Icons.person_rounded,
+                                                  size: 16,
+                                                  color: Colors.white38),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                      trailing: const Icon(Icons.chevron_right,
+                                          color: Colors.white38),
+                                      onTap: () => _openRoom(room),
                                     ),
-                                    const SizedBox(height: 2),
-                                    Row(
-                                      children: <Widget>[
-                                        const Icon(Icons.person_rounded,
-                                            size: 16, color: Colors.white38),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                                trailing: const Icon(Icons.chevron_right,
-                                    color: Colors.white38),
-                                onTap: () => _openRoom(room),
+                                  );
+                                },
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                            ),
                     ),
                   ],
                 ),
               )
             : Center(
                 child: Text(
-                  '${titles[_selectedTabIndex]} скоро здесь',
+                  'Скоро здесь',
                   style: Theme.of(context)
                       .textTheme
                       .titleMedium
@@ -884,31 +1036,45 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
       ),
-      bottomNavigationBar: AdaptiveBottomNavigationBar(
+      bottomNavigationBar: NavigationBar(
         selectedIndex: effectiveSelectedNavIndex,
-        onTap: (int navIndex) =>
+        onDestinationSelected: (int navIndex) =>
             setState(() => _selectedTabIndex = navIndexToPageIndex[navIndex]),
-        useNativeBottomBar: true,
-        nativeHeight: null,
-        selectedItemColor: Colors.white,
-        unselectedItemColor: Colors.white54,
-        items: <AdaptiveNavigationDestination>[
-          AdaptiveNavigationDestination(
-            icon: 'person',
-            selectedIcon: 'person.fill',
-            iconPngBytes: _nativeTabIconPngBytes['profile'],
+        backgroundColor: const Color(0xFF161616),
+        indicatorColor: const Color(0xFF2A2A2A),
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: <NavigationDestination>[
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Profile.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Profile.svg',
+              selected: true,
+            ),
             label: 'Профиль',
           ),
-          AdaptiveNavigationDestination(
-            icon: 'cube',
-            selectedIcon: 'cube.fill',
-            iconPngBytes: _nativeTabIconPngBytes['rooms'],
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Cube.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Cube.svg',
+              selected: true,
+            ),
             label: 'Комнаты',
           ),
-          AdaptiveNavigationDestination(
-            icon: 'books.vertical',
-            selectedIcon: 'books.vertical.fill',
-            iconPngBytes: _nativeTabIconPngBytes['library'],
+          NavigationDestination(
+            icon: _buildNavIcon(
+              'assets/icon/Library.svg',
+              selected: false,
+            ),
+            selectedIcon: _buildNavIcon(
+              'assets/icon/Library.svg',
+              selected: true,
+            ),
             label: 'Библиотека',
           ),
         ],
@@ -936,7 +1102,8 @@ class RoomScreen extends StatefulWidget {
 }
 
 class _RoomScreenState extends State<RoomScreen> {
-  final String _userId = appUserId;
+  String? _userId;
+  String? _nickname;
   final AudioPlayer _audioPlayer = sharedAudioPlayer;
   final TextEditingController _chatController = TextEditingController();
   final List<ChatMessage> _messages = <ChatMessage>[];
@@ -1010,7 +1177,7 @@ class _RoomScreenState extends State<RoomScreen> {
   @override
   void initState() {
     super.initState();
-    _connectWs();
+    _initUserAndConnect();
     _playerStateSubscription =
         _audioPlayer.playerStateStream.listen((PlayerState state) {
       // If local playback state differs from the room state, show return-to-stream.
@@ -1030,7 +1197,22 @@ class _RoomScreenState extends State<RoomScreen> {
     });
   }
 
+  Future<void> _initUserAndConnect() async {
+    _userId = await getUserId();
+    _nickname = await getNickname();
+    if (mounted) {
+      _connectWs();
+    }
+  }
+
   void _connectWs() {
+    if (_userId == null) {
+      setState(() {
+        _status = 'Ошибка: userId не инициализирован';
+        _connected = false;
+      });
+      return;
+    }
     setState(() {
       _status = 'Подключение...';
     });
@@ -1042,6 +1224,7 @@ class _RoomScreenState extends State<RoomScreen> {
       'type': 'join',
       'roomId': widget.roomId,
       'userId': _userId,
+      'nickname': _nickname,
     });
 
     _wsSubscription = channel.stream.listen(
@@ -1049,11 +1232,12 @@ class _RoomScreenState extends State<RoomScreen> {
         _logWs('recv: $payload');
         final dynamic data = jsonDecode(payload as String);
         final String type = data['type']?.toString() ?? '';
+        // Any inbound frame means transport is alive, including ping.
+        _touchHeartbeat();
         if (type == 'ping') {
           _send(<String, dynamic>{'type': 'pong'});
           return;
         }
-        _touchHeartbeat();
         switch (type) {
           case 'joinRejected':
             final String reason = data['reason']?.toString() ?? 'unknown';
@@ -1124,6 +1308,7 @@ class _RoomScreenState extends State<RoomScreen> {
                   userId: data['userId'].toString(),
                   text: data['text'].toString(),
                   timestamp: DateTime.parse(data['timestamp'].toString()),
+                  nickname: data['nickname']?.toString(),
                 ),
               );
             });
@@ -1406,6 +1591,7 @@ class _RoomScreenState extends State<RoomScreen> {
       'type': 'chat',
       'text': text,
       'userId': _userId,
+      'nickname': _nickname,
     });
     _chatController.clear();
   }
@@ -1635,7 +1821,7 @@ class _RoomScreenState extends State<RoomScreen> {
                   final String authorLabel =
                       message.userId.toLowerCase() == 'system'
                           ? 'Сервер'
-                          : message.userId;
+                          : message.nickname ?? message.userId;
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Column(
@@ -1692,11 +1878,13 @@ class ChatMessage {
     required this.userId,
     required this.text,
     required this.timestamp,
+    this.nickname,
   });
 
   final String userId;
   final String text;
   final DateTime timestamp;
+  final String? nickname;
 }
 
 class RoomSummary {

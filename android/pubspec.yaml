@@ -16,6 +16,7 @@ dependencies:
   http: ^1.2.2
   file_selector: ^1.0.3
   adaptive_platform_ui: ^0.1.104
+  shared_preferences: ^2.2.2
 
 dev_dependencies:
   flutter_test:

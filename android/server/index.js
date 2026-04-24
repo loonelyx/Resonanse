@@ -52,6 +52,7 @@ function createRoomState(roomId) {
       roomId,
       name: `Комната ${roomId}`,
       users: [],
+      userNicknames: {},
       leaderId: null,
       currentTrack: null,
       isPlaying: false,
@@ -271,6 +272,7 @@ wss.on('connection', (ws) => {
     if (payload.type === 'join') {
       const roomId = String(payload.roomId || '');
       const userId = String(payload.userId || '');
+      const nickname = String(payload.nickname || '').trim();
       if (!roomId || !userId) {
         return;
       }
@@ -299,6 +301,9 @@ wss.on('connection', (ws) => {
       if (!room.users.includes(userId)) {
         room.users.push(userId);
       }
+      if (nickname) {
+        room.userNicknames[userId] = nickname;
+      }
       if (!room.leaderId) {
         room.leaderId = userId;
       }
@@ -310,7 +315,7 @@ wss.on('connection', (ws) => {
       userSockets.get(userId).add(ws);
       state.roomId = roomId;
       state.userId = userId;
-      log('WS join', `room=${roomId} user=${userId} users=${room.users.length}`);
+      log('WS join', `room=${roomId} user=${userId} nickname=${nickname || 'none'} users=${room.users.length}`);
 
       safeSend(ws, { type: 'sync', state: roomSnapshot(roomId) });
       broadcastRoomUsers(roomId);
@@ -354,9 +359,10 @@ wss.on('connection', (ws) => {
         type: 'chat',
         text: String(payload.text || ''),
         userId: String(payload.userId || state.userId || 'unknown'),
+        nickname: String(payload.nickname || '').trim() || null,
         timestamp: new Date().toISOString(),
       };
-      log('WS chat', `room=${state.roomId} user=${chatEvent.userId} text="${chatEvent.text}"`);
+      log('WS chat', `room=${state.roomId} user=${chatEvent.userId} nickname=${chatEvent.nickname || 'none'} text="${chatEvent.text}"`);
       broadcastToRoom(state.roomId, chatEvent);
       return;
     }

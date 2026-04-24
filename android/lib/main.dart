@@ -10,6 +10,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'app_theme.dart';
@@ -72,8 +73,39 @@ const String testTrackUrl =
 String get uploadEndpoint => '$apiBaseUrl/upload';
 const bool kEnableJustAudioBackgroundInit = true;
 late final AudioPlayer sharedAudioPlayer;
-final String appUserId = 'user_${DateTime.now().millisecondsSinceEpoch}';
 String? sharedLoadedTrackUrl;
+
+String? _cachedUserId;
+String? _cachedNickname;
+
+Future<String> getUserId() async {
+  if (_cachedUserId != null) {
+    return _cachedUserId!;
+  }
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  String? userId = prefs.getString('userId');
+  if (userId == null || userId.isEmpty) {
+    userId = 'user_${DateTime.now().millisecondsSinceEpoch}';
+    await prefs.setString('userId', userId);
+  }
+  _cachedUserId = userId;
+  return userId;
+}
+
+Future<String?> getNickname() async {
+  if (_cachedNickname != null) {
+    return _cachedNickname;
+  }
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  _cachedNickname = prefs.getString('nickname');
+  return _cachedNickname;
+}
+
+Future<void> setNickname(String nickname) async {
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  await prefs.setString('nickname', nickname);
+  _cachedNickname = nickname;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -98,7 +130,148 @@ class ResonanseApp extends StatelessWidget {
       theme: buildResonanseDarkTheme(),
       themeMode: ThemeMode.dark,
       debugShowCheckedModeBanner: false,
-      home: const HomeScreen(),
+      home: const NicknameGate(),
+    );
+  }
+}
+
+class NicknameGate extends StatefulWidget {
+  const NicknameGate({super.key});
+
+  @override
+  State<NicknameGate> createState() => _NicknameGateState();
+}
+
+class _NicknameGateState extends State<NicknameGate> {
+  bool _isLoading = true;
+  String? _nickname;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkNickname();
+  }
+
+  Future<void> _checkNickname() async {
+    final String? nickname = await getNickname();
+    if (!mounted) return;
+    setState(() {
+      _nickname = nickname;
+      _isLoading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_nickname == null || _nickname!.isEmpty) {
+      return const NicknameSetupScreen();
+    }
+    return const HomeScreen();
+  }
+}
+
+class NicknameSetupScreen extends StatefulWidget {
+  const NicknameSetupScreen({super.key});
+
+  @override
+  State<NicknameSetupScreen> createState() => _NicknameSetupScreenState();
+}
+
+class _NicknameSetupScreenState extends State<NicknameSetupScreen> {
+  final TextEditingController _controller = TextEditingController();
+  bool _isSaving = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveNickname() async {
+    final String nickname = _controller.text.trim();
+    if (nickname.isEmpty) {
+      return;
+    }
+    setState(() {
+      _isSaving = true;
+    });
+    await setNickname(nickname);
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => const HomeScreen(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Text(
+                  'Добро пожаловать в Resonanse',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Выберите никнейм для начала',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 16,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(height: 32),
+                TextField(
+                  controller: _controller,
+                  autofocus: true,
+                  maxLength: 20,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 18),
+                  decoration: const InputDecoration(
+                    hintText: 'Ваш никнейм',
+                    counterText: '',
+                  ),
+                  onSubmitted: (_) => _saveNickname(),
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _isSaving ? null : _saveNickname,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 52),
+                    textStyle: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(_isSaving ? 'Сохранение...' : 'Продолжить'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -115,11 +288,21 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoading = false;
   String? _error;
   int _selectedTabIndex = 0;
+  String? _userId;
+  String? _nickname;
 
   @override
   void initState() {
     super.initState();
-    _loadRooms();
+    _initUser();
+  }
+
+  Future<void> _initUser() async {
+    _userId = await getUserId();
+    _nickname = await getNickname();
+    if (mounted) {
+      _loadRooms();
+    }
   }
 
   @override
@@ -253,6 +436,12 @@ class _HomeScreenState extends State<HomeScreen> {
     String? password,
     required int slowModeSeconds,
   }) async {
+    if (_userId == null) {
+      setState(() {
+        _error = 'Ошибка: userId не инициализирован';
+      });
+      return;
+    }
     final String roomName = name.trim().isEmpty ? 'Новая комната' : name.trim();
     setState(() {
       _isLoading = true;
@@ -267,7 +456,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Uri.parse('$baseUrl/rooms'),
             headers: <String, String>{'Content-Type': 'application/json'},
             body: jsonEncode(<String, dynamic>{
-              'ownerId': appUserId,
+              'ownerId': _userId,
               'name': roomName,
               'isPrivate': isPrivate,
               'password': isPrivate ? (password ?? '') : null,
@@ -913,7 +1102,8 @@ class RoomScreen extends StatefulWidget {
 }
 
 class _RoomScreenState extends State<RoomScreen> {
-  final String _userId = appUserId;
+  String? _userId;
+  String? _nickname;
   final AudioPlayer _audioPlayer = sharedAudioPlayer;
   final TextEditingController _chatController = TextEditingController();
   final List<ChatMessage> _messages = <ChatMessage>[];
@@ -987,7 +1177,7 @@ class _RoomScreenState extends State<RoomScreen> {
   @override
   void initState() {
     super.initState();
-    _connectWs();
+    _initUserAndConnect();
     _playerStateSubscription =
         _audioPlayer.playerStateStream.listen((PlayerState state) {
       // If local playback state differs from the room state, show return-to-stream.
@@ -1007,7 +1197,22 @@ class _RoomScreenState extends State<RoomScreen> {
     });
   }
 
+  Future<void> _initUserAndConnect() async {
+    _userId = await getUserId();
+    _nickname = await getNickname();
+    if (mounted) {
+      _connectWs();
+    }
+  }
+
   void _connectWs() {
+    if (_userId == null) {
+      setState(() {
+        _status = 'Ошибка: userId не инициализирован';
+        _connected = false;
+      });
+      return;
+    }
     setState(() {
       _status = 'Подключение...';
     });
@@ -1019,6 +1224,7 @@ class _RoomScreenState extends State<RoomScreen> {
       'type': 'join',
       'roomId': widget.roomId,
       'userId': _userId,
+      'nickname': _nickname,
     });
 
     _wsSubscription = channel.stream.listen(
@@ -1102,6 +1308,7 @@ class _RoomScreenState extends State<RoomScreen> {
                   userId: data['userId'].toString(),
                   text: data['text'].toString(),
                   timestamp: DateTime.parse(data['timestamp'].toString()),
+                  nickname: data['nickname']?.toString(),
                 ),
               );
             });
@@ -1384,6 +1591,7 @@ class _RoomScreenState extends State<RoomScreen> {
       'type': 'chat',
       'text': text,
       'userId': _userId,
+      'nickname': _nickname,
     });
     _chatController.clear();
   }
@@ -1613,7 +1821,7 @@ class _RoomScreenState extends State<RoomScreen> {
                   final String authorLabel =
                       message.userId.toLowerCase() == 'system'
                           ? 'Сервер'
-                          : message.userId;
+                          : message.nickname ?? message.userId;
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
                     child: Column(
@@ -1670,11 +1878,13 @@ class ChatMessage {
     required this.userId,
     required this.text,
     required this.timestamp,
+    this.nickname,
   });
 
   final String userId;
   final String text;
   final DateTime timestamp;
+  final String? nickname;
 }
 
 class RoomSummary {
