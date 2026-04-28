@@ -5,11 +5,16 @@ workflows:
     environment:
       flutter: stable
     scripts:
+      - name: Install Rust
+        script: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          source $HOME/.cargo/env
       - name: Get Flutter dependencies
         script: |
           flutter pub get
       - name: Build Android APK
         script: |
+          source $HOME/.cargo/env
           flutter build apk --release
     artifacts:
       - build/app/outputs/flutter-apk/*.apk
@@ -21,6 +26,10 @@ workflows:
       flutter: stable
       xcode: latest
     scripts:
+      - name: Install Rust
+        script: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          source $HOME/.cargo/env
       - name: Get Flutter dependencies
         script: |
           flutter pub get
@@ -31,6 +40,7 @@ workflows:
           cd ..
       - name: Build iOS
         script: |
+          source $HOME/.cargo/env
           flutter build ios --release --no-codesign
     artifacts:
       - build/ios/iphoneos/Runner.app
