@@ -1,0 +1,28 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(flutter run *)",
+      "Bash(flutter clean *)",
+      "Bash(setx DART_VM_OPTIONS *)",
+      "Bash(flutter devices *)",
+      "Bash(flutter analyze *)",
+      "Bash(grep \"lib\\\\\\\\\\\\main.dart\")",
+      "Bash(grep \"lib\\\\\\\\\\\\\\\\main.dart\")",
+      "Bash(awk NR>=2090 && NR<=2100 *)",
+      "Bash(flutter pub *)",
+      "mcp__ide__getDiagnostics",
+      "Bash(flutter doctor *)",
+      "Bash(flutter build *)",
+      "Bash(flutter test *)",
+      "Bash(flutter --version)",
+      "Bash(awk '{print $5, $9}')",
+      "Bash(node -e \"console.log\\('Node.js version:', process.version\\)\")",
+      "Read(//mnt/c/Users/Max/.cursor/projects/**)",
+      "Bash(mkdir -p lib/app lib/core/audio lib/core/utils lib/features/library/models lib/features/rooms/widgets lib/features/profile/widgets lib/shared/widgets)",
+      "Bash(curl -s https://pub.dev/api/packages/flutter_media_metadata)",
+      "Bash(curl -s https://pub.dev/api/packages/id3)",
+      "Bash(adb shell *)",
+      "Bash(powershell *)"
+    ]
+  }
+}

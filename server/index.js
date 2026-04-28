@@ -53,13 +53,16 @@ function createRoomState(roomId) {
       name: `Комната ${roomId}`,
       users: [],
       userNicknames: {},
+      userUsernames: {},
       leaderId: null,
       currentTrack: null,
       isPlaying: false,
       position: 0,
       lastStartedAt: null,
+      createdAt: nowIso(),
     };
     roomSockets[roomId] = new Set();
+    log('ROOM created', `room=${roomId}`);
   }
   return rooms[roomId];
 }
@@ -112,11 +115,18 @@ function broadcastToRoom(roomId, data) {
 
 function broadcastRoomUsers(roomId) {
   const room = createRoomState(roomId);
+  const usersWithProfiles = room.users.map((userId) => ({
+    userId,
+    username: room.userUsernames[userId] || null,
+    nickname: room.userNicknames[userId] || null,
+  }));
   broadcastToRoom(roomId, {
     type: 'roomState',
     users: room.users,
+    usersWithProfiles,
     leaderId: room.leaderId,
   });
+  log('ROOM state broadcast', `room=${roomId} users=${room.users.length}`);
 }
 
 function activeRoomForUser(userId) {
@@ -273,7 +283,9 @@ wss.on('connection', (ws) => {
       const roomId = String(payload.roomId || '');
       const userId = String(payload.userId || '');
       const nickname = String(payload.nickname || '').trim();
+      const username = String(payload.username || '').trim();
       if (!roomId || !userId) {
+        log('WS join rejected', `room=${roomId} user=${userId} reason=missing_data`);
         return;
       }
 
@@ -304,6 +316,9 @@ wss.on('connection', (ws) => {
       if (nickname) {
         room.userNicknames[userId] = nickname;
       }
+      if (username) {
+        room.userUsernames[userId] = username;
+      }
       if (!room.leaderId) {
         room.leaderId = userId;
       }
@@ -315,7 +330,7 @@ wss.on('connection', (ws) => {
       userSockets.get(userId).add(ws);
       state.roomId = roomId;
       state.userId = userId;
-      log('WS join', `room=${roomId} user=${userId} nickname=${nickname || 'none'} users=${room.users.length}`);
+      log('WS join', `room=${roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'} users=${room.users.length}`);
 
       safeSend(ws, { type: 'sync', state: roomSnapshot(roomId) });
       broadcastRoomUsers(roomId);
@@ -359,10 +374,20 @@ wss.on('connection', (ws) => {
         type: 'chat',
         text: String(payload.text || ''),
         userId: String(payload.userId || state.userId || 'unknown'),
+        username: String(payload.username || '').trim() || null,
         nickname: String(payload.nickname || '').trim() || null,
         timestamp: new Date().toISOString(),
       };
-      log('WS chat', `room=${state.roomId} user=${chatEvent.userId} nickname=${chatEvent.nickname || 'none'} text="${chatEvent.text}"`);
+
+      // Обновляем профиль пользователя в комнате
+      if (chatEvent.username) {
+        room.userUsernames[chatEvent.userId] = chatEvent.username;
+      }
+      if (chatEvent.nickname) {
+        room.userNicknames[chatEvent.userId] = chatEvent.nickname;
+      }
+
+      log('WS chat', `room=${state.roomId} user=${chatEvent.userId} username=${chatEvent.username || 'none'} nickname=${chatEvent.nickname || 'none'} text="${chatEvent.text}"`);
       broadcastToRoom(state.roomId, chatEvent);
       return;
     }
@@ -397,6 +422,35 @@ wss.on('connection', (ws) => {
       }
       return;
     }
+
+    if (payload.type === 'profileUpdate') {
+      const userId = state.userId;
+      const username = String(payload.username || '').trim();
+      const nickname = String(payload.nickname || '').trim();
+
+      if (!userId) {
+        return;
+      }
+
+      // Обновляем профиль в комнате
+      if (username) {
+        room.userUsernames[userId] = username;
+      }
+      if (nickname !== undefined) {
+        room.userNicknames[userId] = nickname;
+      }
+
+      log('WS profileUpdate', `room=${state.roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'}`);
+
+      // Рассылаем обновление всем участникам комнаты
+      broadcastToRoom(state.roomId, {
+        type: 'profileUpdate',
+        userId,
+        username: username || null,
+        nickname: nickname || null,
+      });
+      return;
+    }
   });
 
   ws.on('close', () => {
@@ -421,3 +475,26 @@ setInterval(() => {
     safeSend(ws, { type: 'ping' });
   }
 }, 30000);
+
+// Log active rooms every 5 minutes
+setInterval(() => {
+  const activeRoomList = activeRoomIds();
+  if (activeRoomList.length === 0) {
+    log('ROOMS status', 'no active rooms');
+    return;
+  }
+
+  log('ROOMS status', `active=${activeRoomList.length}`);
+  for (const roomId of activeRoomList) {
+    const room = rooms[roomId];
+    if (!room) continue;
+
+    const userProfiles = room.users.map((userId) => {
+      const username = room.userUsernames[userId] || 'none';
+      const nickname = room.userNicknames[userId] || 'none';
+      return `${userId}(@${username}/${nickname})`;
+    }).join(', ');
+
+    log('ROOM detail', `room=${roomId} name="${room.name}" users=${room.users.length} leader=${room.leaderId} created=${room.createdAt} profiles=[${userProfiles}]`);
+  }
+}, 300000);

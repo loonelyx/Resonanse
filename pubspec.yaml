@@ -16,7 +16,12 @@ dependencies:
   http: ^1.2.2
   file_selector: ^1.0.3
   adaptive_platform_ui: ^0.1.104
-  shared_preferences: ^2.2.2
+  shared_preferences: ^2.3.2
+  provider: ^6.1.2
+  permission_handler: ^11.3.1
+  path_provider: ^2.1.4
+  flutter_media_metadata: ^1.0.0
+  palette_generator: ^0.3.3+4
 
 dev_dependencies:
   flutter_test:
@@ -32,6 +37,9 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/
+    - assets/9cd1b1a02951f3d73322033017e7cd7b.jpg
+  shaders:
+    - shaders/background.frag
   fonts:
     - family: Inter
       fonts:

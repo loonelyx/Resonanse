@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g transform="translate(0.96 0.96) scale(0.92)">
+    <g transform="scale(0.046875)" fill="none" stroke="currentColor" stroke-width="32" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M304,336v40a40,40,0,0,1-40,40H104a40,40,0,0,1-40-40V136a40,40,0,0,1,40-40H256c22.09,0,48,17.91,48,40v40"/>
+      <polyline points="368 336 448 256 368 176"/>
+      <line x1="176" y1="256" x2="432" y2="256"/>
+    </g>
+  </g>
+</svg>
