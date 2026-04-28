@@ -46,6 +46,11 @@ class RoomController extends ChangeNotifier {
   Duration currentPosition = Duration.zero;
   Duration? currentDuration;
 
+  // Метаданные текущего трека
+  String? currentTrackTitle;
+  String? currentTrackArtist;
+  String? currentTrackArtworkPath;
+
   // Чат
   List<ChatMessage> messages = [];
 
@@ -323,6 +328,17 @@ class RoomController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setTrackMetadata({
+    required String title,
+    required String artist,
+    String? artworkPath,
+  }) {
+    currentTrackTitle = title;
+    currentTrackArtist = artist;
+    currentTrackArtworkPath = artworkPath;
+    notifyListeners();
+  }
+
   void pause() {
     if (activeRoomId == null) return;
 
@@ -375,6 +391,9 @@ class RoomController extends ChangeNotifier {
     currentTrackUrl = null;
     currentPosition = Duration.zero;
     currentDuration = null;
+    currentTrackTitle = null;
+    currentTrackArtist = null;
+    currentTrackArtworkPath = null;
     messages.clear();
     participants.clear();
     leaderId = null;

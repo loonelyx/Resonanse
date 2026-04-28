@@ -10,8 +10,14 @@ import '../../features/rooms/room_controller.dart';
 import 'blurred_container.dart';
 import 'full_player_screen.dart';
 
-class MiniPlayer extends StatelessWidget {
+class MiniPlayer extends StatefulWidget {
   const MiniPlayer({super.key});
+
+  @override
+  State<MiniPlayer> createState() => _MiniPlayerState();
+}
+
+class _MiniPlayerState extends State<MiniPlayer> {
 
   @override
   Widget build(BuildContext context) {
@@ -29,13 +35,14 @@ class MiniPlayer extends StatelessWidget {
         }
 
         final String trackName = showRoomPlayer
-            ? (roomController.currentTrackUrl != null
+            ? (roomController.currentTrackTitle ??
+               (roomController.currentTrackUrl != null
                 ? _trackLabelFromUrl(roomController.currentTrackUrl!)
-                : 'Ничего не играет')
+                : 'Ничего не играет'))
             : (localPlayer.currentTitle ?? 'Ничего не играет');
 
         final String subtitle = showRoomPlayer
-            ? (roomController.activeRoomName ?? '')
+            ? (roomController.currentTrackArtist ?? roomController.activeRoomName ?? '')
             : (localPlayer.currentArtist ?? '');
 
         return GestureDetector(
@@ -87,29 +94,10 @@ class MiniPlayer extends StatelessWidget {
                             topLeft: Radius.circular(12),
                             topRight: Radius.circular(12),
                           ),
-                          child: StreamBuilder<Duration>(
-                            stream: AudioPlayerService.instance.player.positionStream,
-                            builder: (BuildContext context, AsyncSnapshot<Duration> snapshot) {
-                              final Duration position = snapshot.data ?? Duration.zero;
-                              final Duration? duration = showRoomPlayer
-                                  ? roomController.currentDuration
-                                  : localPlayer.duration;
-
-                              double progress = 0.0;
-                              if (duration != null && duration.inMilliseconds > 0) {
-                                progress = position.inMilliseconds / duration.inMilliseconds;
-                                progress = progress.clamp(0.0, 1.0);
-                              }
-
-                              return LinearProgressIndicator(
-                                value: progress,
-                                minHeight: 2,
-                                backgroundColor: Colors.white.withOpacity(0.1),
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  Theme.of(context).colorScheme.primary,
-                                ),
-                              );
-                            },
+                          child: _SmoothProgressBar(
+                            showRoomPlayer: showRoomPlayer,
+                            roomController: roomController,
+                            localPlayer: localPlayer,
                           ),
                         ),
                       ),
@@ -127,9 +115,12 @@ class MiniPlayer extends StatelessWidget {
                                 decoration: BoxDecoration(
                                   color: Colors.white.withOpacity(0.1),
                                 ),
-                                child: showLocalPlayer && localPlayer.currentArtworkPath != null
+                                child: (showLocalPlayer && localPlayer.currentArtworkPath != null) ||
+                                       (showRoomPlayer && roomController.currentTrackArtworkPath != null)
                                     ? Image.file(
-                                        File(localPlayer.currentArtworkPath!),
+                                        File(showRoomPlayer
+                                            ? roomController.currentTrackArtworkPath!
+                                            : localPlayer.currentArtworkPath!),
                                         fit: BoxFit.cover,
                                         width: 48,
                                         height: 48,
@@ -148,23 +139,19 @@ class MiniPlayer extends StatelessWidget {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
-                                  Text(
-                                    trackName,
+                                  _ScrollingTextLine(
+                                    text: trackName,
                                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                           fontWeight: FontWeight.w500,
                                         ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                   const SizedBox(height: 2),
-                                  Text(
-                                    subtitle,
+                                  _ScrollingTextLine(
+                                    text: subtitle,
                                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                                           fontSize: 14,
                                         ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
                               ),
@@ -176,7 +163,7 @@ class MiniPlayer extends StatelessWidget {
                                 showRoomPlayer
                                     ? (roomController.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded)
                                     : (localPlayer.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                                size: 32,
+                                size: 40,
                               ),
                               onPressed: () async {
                                 if (showRoomPlayer) {
@@ -195,8 +182,8 @@ class MiniPlayer extends StatelessWidget {
                               },
                               padding: EdgeInsets.zero,
                               constraints: const BoxConstraints(
-                                minWidth: 40,
-                                minHeight: 40,
+                                minWidth: 50,
+                                minHeight: 50,
                               ),
                             ),
                           ],
@@ -223,5 +210,112 @@ class MiniPlayer extends StatelessWidget {
       return 'Ничего не играет';
     }
     return Uri.decodeComponent(segment);
+  }
+}
+
+class _ScrollingTextLine extends StatefulWidget {
+  const _ScrollingTextLine({
+    required this.text,
+    this.style,
+  });
+
+  final String text;
+  final TextStyle? style;
+
+  @override
+  State<_ScrollingTextLine> createState() => _ScrollingTextLineState();
+}
+
+class _ScrollingTextLineState extends State<_ScrollingTextLine> {
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      widget.text,
+      style: widget.style,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+class _SmoothProgressBar extends StatefulWidget {
+  const _SmoothProgressBar({
+    required this.showRoomPlayer,
+    required this.roomController,
+    required this.localPlayer,
+  });
+
+  final bool showRoomPlayer;
+  final RoomController roomController;
+  final LocalPlayerController localPlayer;
+
+  @override
+  State<_SmoothProgressBar> createState() => _SmoothProgressBarState();
+}
+
+class _SmoothProgressBarState extends State<_SmoothProgressBar> with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+  late Animation<double> _animation;
+  double _lastProgress = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1111),
+    );
+    _animation = Tween<double>(begin: 0.0, end: 0.0).animate(_controller);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Duration>(
+      stream: AudioPlayerService.instance.player.positionStream,
+      builder: (BuildContext context, AsyncSnapshot<Duration> snapshot) {
+        final Duration position = snapshot.data ?? Duration.zero;
+        final Duration? duration = widget.showRoomPlayer
+            ? widget.roomController.currentDuration
+            : widget.localPlayer.duration;
+
+        double progress = 0.0;
+        if (duration != null && duration.inMilliseconds > 0) {
+          progress = position.inMilliseconds / duration.inMilliseconds;
+          progress = progress.clamp(0.0, 1.0);
+        }
+
+        if (progress != _lastProgress) {
+          _animation = Tween<double>(
+            begin: _lastProgress,
+            end: progress,
+          ).animate(CurvedAnimation(
+            parent: _controller,
+            curve: Curves.linear,
+          ));
+          _controller.forward(from: 0.0);
+          _lastProgress = progress;
+        }
+
+        return AnimatedBuilder(
+          animation: _animation,
+          builder: (BuildContext context, Widget? child) {
+            return LinearProgressIndicator(
+              value: _animation.value,
+              minHeight: 2,
+              backgroundColor: Colors.white.withOpacity(0.1),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                Theme.of(context).colorScheme.primary,
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 }

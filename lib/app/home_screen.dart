@@ -107,14 +107,18 @@ class _HomeScreenState extends State<HomeScreen> {
     final bool isRoomsTab = _selectedTabIndex == 1;
     final bool isLibraryTab = _selectedTabIndex == 2;
 
-    return Consumer<LocalPlayerController>(
-      builder: (BuildContext context, LocalPlayerController localPlayer, Widget? child) {
+    return Consumer2<LocalPlayerController, RoomController>(
+      builder: (BuildContext context, LocalPlayerController localPlayer, RoomController roomController, Widget? child) {
         // Извлекаем цвета из обложки при смене трека
-        if (localPlayer.currentArtworkPath != _lastArtworkPath) {
-          _extractColorsFromArtwork(localPlayer.currentArtworkPath);
+        final String? artworkPath = roomController.hasActiveRoom
+            ? roomController.currentTrackArtworkPath
+            : localPlayer.currentArtworkPath;
+
+        if (artworkPath != _lastArtworkPath) {
+          _extractColorsFromArtwork(artworkPath);
         }
 
-        final bool isPlaying = localPlayer.hasTrack;
+        final bool isPlaying = localPlayer.hasTrack || roomController.hasActiveRoom;
         final double colorMix = isPlaying ? 1.0 : 0.0;
 
         return Stack(

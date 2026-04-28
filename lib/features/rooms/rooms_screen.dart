@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
+import '../../app/constants.dart';
 import '../../core/audio/local_player_controller.dart';
 import '../../core/utils/api_config.dart';
 import '../../core/utils/user_utils.dart';
@@ -211,7 +212,11 @@ class RoomsScreenState extends State<RoomsScreen> {
       }
       final dynamic decoded = jsonDecode(response.body);
       final String roomId = decoded['roomId'].toString();
-      final String createdName = decoded['name']?.toString() ?? roomName;
+      final String serverName = decoded['name']?.toString() ?? '';
+      // Если сервер вернул ID вместо названия, используем локальное название
+      final String createdName = serverName.isEmpty || serverName.startsWith('room_')
+          ? roomName
+          : serverName;
       if (!mounted) return;
       setState(() {
         final bool alreadyExists = _rooms.any((RoomSummary room) => room.id == roomId);
@@ -273,12 +278,12 @@ class RoomsScreenState extends State<RoomsScreen> {
             return Dialog(
               backgroundColor: Colors.transparent,
               child: BlurredContainer(
-                sigma: 15.0,
-                opacity: 0.4,
-                borderRadius: BorderRadius.circular(12),
+                sigma: UIConstants.blurSigma,
+                opacity: UIConstants.blurOpacity,
+                borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
                 border: Border.all(
-                  color: Colors.white.withOpacity(0.1),
-                  width: 1,
+                  color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+                  width: UIConstants.borderWidth,
                 ),
                 padding: const EdgeInsets.all(18), // 🎯 PADDING: Внутренний отступ диалога создания комнаты
                 child: SingleChildScrollView(
@@ -567,15 +572,31 @@ class RoomsScreenState extends State<RoomsScreen> {
                       itemCount: visibleRooms.length,
                       itemBuilder: (BuildContext context, int index) {
                         final RoomSummary room = visibleRooms[index];
+                        final bool isActive = roomController.activeRoomId == room.id;
+
+                        // Если это активная комната, используем метаданные из RoomController
+                        final String displayTrackLabel = isActive && roomController.currentTrackTitle != null
+                            ? '${roomController.currentTrackArtist ?? ''} ${roomController.currentTrackArtist != null ? '- ' : ''}${roomController.currentTrackTitle}'.trim()
+                            : room.trackLabel;
+
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 12), // 🎯 SPACING: Отступ снизу карточки комнаты
                           child: BlurredContainer(
-                            sigma: 15.0,
-                            opacity: 0.4,
-                            borderRadius: BorderRadius.circular(16),
+                            sigma: UIConstants.blurSigma,
+                            opacity: isActive ? UIConstants.blurOpacity * 2 : UIConstants.blurOpacity,
+                            borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+                            border: isActive
+                                ? Border.all(
+                                    color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+                                    width: UIConstants.borderWidth,
+                                  )
+                                : Border.all(
+                                    color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+                                    width: UIConstants.borderWidth,
+                                  ),
                             child: InkWell(
                               onTap: () => _openRoom(room),
-                              borderRadius: BorderRadius.circular(16),
+                              borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
                               child: Padding(
                                 padding: const EdgeInsets.all(18), // 🎯 PADDING: Внутренний отступ карточки комнаты
                                 child: Row(
@@ -614,7 +635,7 @@ class RoomsScreenState extends State<RoomsScreen> {
                                               const SizedBox(width: 6),
                                               Expanded(
                                                 child: Text(
-                                                  room.trackLabel,
+                                                  displayTrackLabel,
                                                   maxLines: 1,
                                                   overflow: TextOverflow.ellipsis,
                                                   style: Theme.of(context).textTheme.bodySmall?.copyWith(

@@ -22,7 +22,8 @@
       "Bash(curl -s https://pub.dev/api/packages/flutter_media_metadata)",
       "Bash(curl -s https://pub.dev/api/packages/id3)",
       "Bash(adb shell *)",
-      "Bash(powershell *)"
+      "Bash(powershell *)",
+      "Bash(git add *)"
     ]
   }
 }

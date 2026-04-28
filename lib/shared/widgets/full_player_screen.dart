@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:http/http.dart' as http;
+import 'package:flutter_media_metadata/flutter_media_metadata.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/local_player_controller.dart';
@@ -21,7 +23,9 @@ class FullPlayerScreen extends StatelessWidget {
     return Consumer2<RoomController, LocalPlayerController>(
       builder: (BuildContext context, RoomController roomController, LocalPlayerController localPlayer, Widget? child) {
         final bool isRoomMode = roomController.hasActiveRoom;
-        final String? artworkPath = !isRoomMode ? localPlayer.currentArtworkPath : null;
+        final String? artworkPath = !isRoomMode
+            ? localPlayer.currentArtworkPath
+            : roomController.currentTrackArtworkPath;
 
         return Stack(
           children: <Widget>[
@@ -124,13 +128,14 @@ class _PlayerBodyState extends State<_PlayerBody> {
   @override
   Widget build(BuildContext context) {
     final String trackName = widget.isRoomMode
-        ? (widget.roomController.currentTrackUrl != null
+        ? (widget.roomController.currentTrackTitle ??
+           (widget.roomController.currentTrackUrl != null
             ? _trackLabelFromUrl(widget.roomController.currentTrackUrl!)
-            : 'Ничего не играет')
+            : 'Ничего не играет'))
         : (widget.localPlayer.currentTitle ?? 'Ничего не играет');
 
     final String artistName = widget.isRoomMode
-        ? ''
+        ? (widget.roomController.currentTrackArtist ?? '')
         : (widget.localPlayer.currentArtist ?? '');
 
     final bool isPlaying = widget.isRoomMode
@@ -155,11 +160,13 @@ class _PlayerBodyState extends State<_PlayerBody> {
                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                     ),
-                    child: !widget.isRoomMode && widget.localPlayer.currentArtworkPath != null
+                    child: widget.localPlayer.currentArtworkPath != null || widget.roomController.currentTrackArtworkPath != null
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                             child: Image.file(
-                              File(widget.localPlayer.currentArtworkPath!),
+                              File(widget.isRoomMode
+                                  ? widget.roomController.currentTrackArtworkPath!
+                                  : widget.localPlayer.currentArtworkPath!),
                               fit: BoxFit.cover,
                             ),
                           )
@@ -443,6 +450,44 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
     if (!mounted) return;
 
+    // Извлекаем метаданные из файла
+    String trackTitle = file.name;
+    String trackArtist = 'Неизвестный исполнитель';
+    String? artworkPath;
+
+    try {
+      final Metadata metadata = await MetadataRetriever.fromFile(File(file.path));
+
+      trackTitle = metadata.trackName?.isNotEmpty == true ? metadata.trackName! : file.name;
+      trackArtist = metadata.trackArtistNames?.isNotEmpty == true
+          ? metadata.trackArtistNames!.join(', ')
+          : 'Неизвестный исполнитель';
+
+      // Сохраняем обложку во временную директорию
+      if (metadata.albumArt != null && metadata.albumArt!.isNotEmpty) {
+        final Directory appDir = await getApplicationDocumentsDirectory();
+        final Directory artworkDir = Directory('${appDir.path}/room_artworks');
+        if (!artworkDir.existsSync()) {
+          artworkDir.createSync(recursive: true);
+        }
+
+        final String artworkFileName = '${DateTime.now().millisecondsSinceEpoch}.jpg';
+        final File artworkFile = File('${artworkDir.path}/$artworkFileName');
+        await artworkFile.writeAsBytes(metadata.albumArt!);
+        artworkPath = artworkFile.path;
+        debugPrint('[Upload] Saved artwork: $artworkPath');
+      }
+    } catch (e) {
+      debugPrint('[Upload] Error extracting metadata: $e');
+      // Пытаемся распарсить имя файла
+      final String fileName = file.name.replaceAll(RegExp(r'\.[^.]+$'), '');
+      final List<String> parts = fileName.split(' - ');
+      if (parts.length > 1) {
+        trackArtist = parts[0];
+        trackTitle = parts[1];
+      }
+    }
+
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -474,6 +519,14 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
         if (trackUrl != null) {
           debugPrint('[Upload] Using Track URL: $trackUrl');
+
+          // Устанавливаем метаданные в RoomController
+          widget.roomController.setTrackMetadata(
+            title: trackTitle,
+            artist: trackArtist,
+            artworkPath: artworkPath,
+          );
+
           widget.roomController.play(trackUrl);
         }
       } else {
