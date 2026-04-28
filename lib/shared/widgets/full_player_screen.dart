@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:http/http.dart' as http;
-import 'package:flutter_media_metadata/flutter_media_metadata.dart';
+import 'package:metadata_god/metadata_god.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/audio/audio_player_service.dart';
@@ -456,15 +456,16 @@ class _PlayerBodyState extends State<_PlayerBody> {
     String? artworkPath;
 
     try {
-      final Metadata metadata = await MetadataRetriever.fromFile(File(file.path));
+      final Metadata metadata = await MetadataGod.readMetadata(file: file.path);
 
-      trackTitle = metadata.trackName?.isNotEmpty == true ? metadata.trackName! : file.name;
-      trackArtist = metadata.trackArtistNames?.isNotEmpty == true
-          ? metadata.trackArtistNames!.join(', ')
+      trackTitle = metadata.title?.isNotEmpty == true ? metadata.title! : file.name;
+      trackArtist = metadata.artist?.isNotEmpty == true
+          ? metadata.artist!
           : 'Неизвестный исполнитель';
 
       // Сохраняем обложку во временную директорию
-      if (metadata.albumArt != null && metadata.albumArt!.isNotEmpty) {
+      final Picture? picture = metadata.picture;
+      if (picture != null && picture.data.isNotEmpty) {
         final Directory appDir = await getApplicationDocumentsDirectory();
         final Directory artworkDir = Directory('${appDir.path}/room_artworks');
         if (!artworkDir.existsSync()) {
@@ -473,7 +474,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
         final String artworkFileName = '${DateTime.now().millisecondsSinceEpoch}.jpg';
         final File artworkFile = File('${artworkDir.path}/$artworkFileName');
-        await artworkFile.writeAsBytes(metadata.albumArt!);
+        await artworkFile.writeAsBytes(picture.data);
         artworkPath = artworkFile.path;
         debugPrint('[Upload] Saved artwork: $artworkPath');
       }

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_media_metadata/flutter_media_metadata.dart';
+import 'package:metadata_god/metadata_god.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -125,21 +125,22 @@ class LibraryController extends ChangeNotifier {
                 String? artworkPath;
 
                 try {
-                  final Metadata metadata = await MetadataRetriever.fromFile(File(entity.path));
+                  final Metadata metadata = await MetadataGod.readMetadata(file: entity.path);
 
-                  title = metadata.trackName?.isNotEmpty == true ? metadata.trackName! : fileName;
-                  artist = metadata.trackArtistNames?.isNotEmpty == true
-                      ? metadata.trackArtistNames!.join(', ')
+                  title = metadata.title?.isNotEmpty == true ? metadata.title! : fileName;
+                  artist = metadata.artist?.isNotEmpty == true
+                      ? metadata.artist!
                       : 'Неизвестный исполнитель';
-                  album = metadata.albumName;
+                  album = metadata.album;
 
                   // Извлекаем обложку
-                  if (metadata.albumArt != null && metadata.albumArt!.isNotEmpty) {
+                  final Picture? picture = metadata.picture;
+                  if (picture != null && picture.data.isNotEmpty) {
                     final String artworkFileName = '$id.jpg';
                     final File artworkFile = File('${artworkDir.path}/$artworkFileName');
-                    await artworkFile.writeAsBytes(metadata.albumArt!);
+                    await artworkFile.writeAsBytes(picture.data);
                     artworkPath = artworkFile.path;
-                    debugPrint('[LibraryController] Saved artwork for $title: $artworkPath (${metadata.albumArt!.length} bytes)');
+                    debugPrint('[LibraryController] Saved artwork for $title: $artworkPath (${picture.data.length} bytes)');
                   } else {
                     debugPrint('[LibraryController] No artwork found for $title');
                   }
