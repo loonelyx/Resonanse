@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:metadata_god/metadata_god.dart';
 import 'package:provider/provider.dart';
 
 import 'app/app.dart';
@@ -22,6 +23,9 @@ Future<void> main() async {
       systemNavigationBarColor: Colors.transparent,
     ),
   );
+
+  // Инициализация metadata_god (Rust bridge)
+  MetadataGod.initialize();
 
   // Инициализация JustAudio Background
   await JustAudioBackground.init(

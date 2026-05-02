@@ -22,6 +22,7 @@ dependencies:
   path_provider: ^2.1.4
   metadata_god: ^1.1.0
   palette_generator: ^0.3.3+4
+  flutter_rust_bridge: 2.11.1
 
 dev_dependencies:
   flutter_test:
