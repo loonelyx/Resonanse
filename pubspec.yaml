@@ -46,6 +46,9 @@ flutter:
         - asset: assets/fonts/Inter/_dist/InterVariable.ttf
         - asset: assets/fonts/Inter/_dist/InterVariable-Italic.ttf
           style: italic
+    - family: Sonic
+      fonts:
+        - asset: assets/fonts/sonic-1-title-card.otf
 
 flutter_launcher_icons:
   android: true

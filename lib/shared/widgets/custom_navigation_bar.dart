@@ -41,6 +41,9 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
 
   @override
   Widget build(BuildContext context) {
+    // Получаем высоту системной навигации для Edge-to-Edge
+    final double bottomPadding = MediaQuery.of(context).padding.bottom;
+
     return ClipRect(
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
@@ -63,7 +66,6 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
             }
           },
           child: Container(
-            height: 80,
             decoration: BoxDecoration(
               color: Colors.black.withOpacity(UIConstants.blurOpacity),
               border: Border(
@@ -73,8 +75,10 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
                 ),
               ),
             ),
-            child: SafeArea(
-              top: false,
+            // Отступ снизу для системной навигации
+            padding: EdgeInsets.only(bottom: bottomPadding),
+            child: SizedBox(
+              height: 80,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
                 child: LayoutBuilder(

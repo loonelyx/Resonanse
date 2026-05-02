@@ -25,7 +25,28 @@
       "Bash(powershell *)",
       "Bash(git add *)",
       "Bash(git commit *)",
-      "Bash(git push *)"
+      "Bash(git push *)",
+      "Bash(xargs wc *)",
+      "Bash(awk '{print $9, \"\\(\" $5 \"\\)\"}')",
+      "Bash(winget install *)",
+      "Bash(export PATH=\"$HOME/.cargo/bin:$PATH\")",
+      "Bash(rustc --version)",
+      "Bash(rustup target *)",
+      "Bash(export PATH=\"/c/Users/Max/.cargo/bin:$PATH\")",
+      "Bash(awk '{print \" \" $9, \"\\(\" $5 \"\\)\"}')",
+      "Bash(awk '{print \"  \" $9, \"\\(\" $5 \"\\)\"}')",
+      "Bash(taskkill /F /IM qemu-system-x86_64.exe /T)",
+      "Bash(taskkill /F /IM adb.exe /T)",
+      "Bash(taskkill /F /IM emulator.exe /T)",
+      "Bash(adb kill-server *)",
+      "Bash(adb start-server *)",
+      "Bash(timeout 5 cat)",
+      "Bash(git checkout *)",
+      "Bash(where *)",
+      "Bash(rustup toolchain *)",
+      "Bash(export PATH=\"/c/Program Files \\(x86\\)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64:$PATH\")",
+      "Bash(npm list *)",
+      "Bash(chmod +x *)"
     ]
   }
 }

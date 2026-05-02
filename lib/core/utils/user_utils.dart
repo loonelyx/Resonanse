@@ -85,8 +85,37 @@ String normalizeUsername(String input) {
 }
 
 bool isValidUsername(String username) {
-  final RegExp usernameRegex = RegExp(r'^[a-zA-Z0-9_]{3,20}$');
-  return usernameRegex.hasMatch(username);
+  // Используем новую систему валидации
+  final String normalized = normalizeUsername(username);
+
+  // Минимум 4 символа, максимум 32
+  if (normalized.length < 4 || normalized.length > 32) {
+    return false;
+  }
+
+  // Только a-z, 0-9, _
+  final RegExp validChars = RegExp(r'^[a-z0-9_]+$');
+  if (!validChars.hasMatch(normalized)) {
+    return false;
+  }
+
+  // Не начинается и не заканчивается на _
+  if (normalized.startsWith('_') || normalized.endsWith('_')) {
+    return false;
+  }
+
+  // Нет двух _ подряд
+  if (normalized.contains('__')) {
+    return false;
+  }
+
+  // Не только цифры
+  final RegExp onlyDigits = RegExp(r'^\d+$');
+  if (onlyDigits.hasMatch(normalized)) {
+    return false;
+  }
+
+  return true;
 }
 
 String formatUsername(String username) {

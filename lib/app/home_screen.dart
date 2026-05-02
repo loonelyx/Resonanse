@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
@@ -23,7 +24,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateMixin {
   late PageController _pageController;
   int _selectedTabIndex = 1; // Стартуем с Комнат (центр)
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
@@ -36,20 +37,41 @@ class _HomeScreenState extends State<HomeScreen> {
   ];
   String? _lastArtworkPath;
 
+  // Для плавной интерполяции цвета буквы "R"
+  Color _currentLogoColor = Colors.white;
+  Color _targetLogoColor = Colors.white;
+  late Ticker _ticker;
+
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _selectedTabIndex);
+    _ticker = createTicker((Duration elapsed) {
+      setState(() {
+        _updateLogoColor();
+      });
+    });
+    _ticker.start();
   }
 
   @override
   void dispose() {
     _pageController.dispose();
+    _ticker.dispose();
     super.dispose();
   }
 
+  void _updateLogoColor() {
+    // Плавная интерполяция к целевому цвету (та же скорость что и шейдер)
+    const double lerpSpeed = 0.008;
+    _currentLogoColor = Color.lerp(_currentLogoColor, _targetLogoColor, lerpSpeed) ?? _targetLogoColor;
+  }
+
   Future<void> _extractColorsFromArtwork(String? artworkPath) async {
+    print('[HomeScreen] _extractColorsFromArtwork called with: $artworkPath');
+
     if (artworkPath == null || artworkPath == _lastArtworkPath) {
+      print('[HomeScreen] Skipping: artworkPath is null or same as last');
       return;
     }
 
@@ -57,10 +79,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final File imageFile = File(artworkPath);
-      if (await imageFile.exists()) {
+      final bool exists = await imageFile.exists();
+      print('[HomeScreen] Image file exists: $exists');
+
+      if (exists) {
         final List<Color> colors = await ColorExtractor.extractColorsFromImageProvider(
           FileImage(imageFile),
         );
+
+        print('[HomeScreen] Extracted colors: ${colors.map((c) => c.value.toRadixString(16)).join(", ")}');
 
         if (mounted) {
           setState(() {
@@ -69,7 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
       }
     } catch (e) {
-      print('Error extracting colors: $e');
+      print('[HomeScreen] Error extracting colors: $e');
     }
   }
 
@@ -121,6 +148,11 @@ class _HomeScreenState extends State<HomeScreen> {
         final bool isPlaying = localPlayer.hasTrack || roomController.hasActiveRoom;
         final double colorMix = isPlaying ? 1.0 : 0.0;
 
+        // Обновляем целевой цвет для буквы "R"
+        _targetLogoColor = isPlaying && _albumColors.isNotEmpty
+            ? _albumColors[0]
+            : Colors.white;
+
         return Stack(
           children: <Widget>[
             // Shader background with animated color transition
@@ -145,8 +177,8 @@ class _HomeScreenState extends State<HomeScreen> {
             // ),
             Scaffold(
               backgroundColor: Colors.transparent,
-              extendBodyBehindAppBar: true,
-              extendBody: true,
+              extendBodyBehindAppBar: true, // Контент за статус-баром
+              extendBody: true, // Контент за навигационной панелью
               appBar: PreferredSize(
                 preferredSize: const Size.fromHeight(64),
                 child: ClipRect(
@@ -162,16 +194,23 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       ),
-                      child: AppBar(
+                      child: SafeArea(
+                        bottom: false,
+                        child: AppBar(
                         backgroundColor: Colors.transparent,
                         elevation: 0,
                         toolbarHeight: 64,
                         titleSpacing: 16,
                         title: Transform.translate(
-                          offset: const Offset(0, -6),
-                          child: const Text(
-                            'Resonanse',
-                            style: TextStyle(fontSize: 28, fontWeight: FontWeight.w600),
+                          offset: const Offset(2, -6),
+                          child: Text(
+                            'R',
+                            style: TextStyle(
+                              fontSize: 40,
+                              fontWeight: FontWeight.w100,
+                              fontFamily: 'Sonic',
+                              color: _currentLogoColor,
+                            ),
                           ),
                         ),
                         actions: isRoomsTab
@@ -235,6 +274,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
+              ),
               body: Column(
             children: <Widget>[
               Expanded(
@@ -285,7 +325,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             // Mini-player внизу
             Positioned(
-              bottom: 92,
+              bottom: 92 + MediaQuery.of(context).padding.bottom, // 92 = высота навигации + отступ системной навигации
               left: 0,
               right: 0,
               child: Consumer2<RoomController, LocalPlayerController>(
