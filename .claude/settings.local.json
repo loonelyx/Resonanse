@@ -46,7 +46,8 @@
       "Bash(rustup toolchain *)",
       "Bash(export PATH=\"/c/Program Files \\(x86\\)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64:$PATH\")",
       "Bash(npm list *)",
-      "Bash(chmod +x *)"
+      "Bash(chmod +x *)",
+      "Skill(update-config)"
     ]
   }
 }
