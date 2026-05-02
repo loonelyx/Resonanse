@@ -18,10 +18,13 @@ class _ColorCandidate {
 }
 
 class ColorExtractor {
-  static Future<List<Color>> extractColorsFromImage(ui.Image image) async {
+  static Future<List<Color>> extractColorsFromImage(
+    ui.Image image, {
+    int dominantCount = 2,
+  }) async {
     try {
       final List<Color> pixels = await _samplePixels(image);
-      return _extractDominantColors(pixels);
+      return _extractDominantColors(pixels, dominantCount);
     } catch (e) {
       debugPrint('[ColorExtractor] Error: $e');
       return _defaultColors();
@@ -29,12 +32,13 @@ class ColorExtractor {
   }
 
   static Future<List<Color>> extractColorsFromImageProvider(
-    ImageProvider imageProvider,
-  ) async {
+    ImageProvider imageProvider, {
+    int dominantCount = 2,
+  }) async {
     try {
       final ui.Image image = await _loadImage(imageProvider);
       final List<Color> pixels = await _samplePixels(image);
-      return _extractDominantColors(pixels);
+      return _extractDominantColors(pixels, dominantCount);
     } catch (e) {
       debugPrint('[ColorExtractor] Error: $e');
       return _defaultColors();
@@ -91,11 +95,14 @@ class ColorExtractor {
     return pixels;
   }
 
-  static List<Color> _extractDominantColors(List<Color> pixels) {
+  static List<Color> _extractDominantColors(List<Color> pixels, int dominantCount) {
     if (pixels.isEmpty) return _defaultColors();
 
-    // K-means кластеризация для поиска 5 доминирующих цветов
-    const int k = 5;
+    // Ограничиваем dominantCount от 1 до 2
+    final int count = dominantCount.clamp(1, 2);
+
+    // K-means кластеризация для поиска 3 кластеров
+    const int k = 3;
     const int maxIterations = 10;
 
     final List<_Cluster> clusters = _kMeansClustering(pixels, k, maxIterations);
@@ -120,12 +127,10 @@ class ColorExtractor {
 
     if (candidates.isEmpty) return _defaultColors();
 
-    // Выбираем 3 лучших цвета
+    // Берём только запрошенное количество доминирующих цветов
     final List<Color> result = <Color>[];
 
-    for (final _ColorCandidate candidate in candidates) {
-      if (result.length >= 3) break;
-
+    for (final _ColorCandidate candidate in candidates.take(count)) {
       final Color adjusted = _adjustColorForBackground(candidate.hsl);
 
       // Избегаем слишком похожих цветов
@@ -134,12 +139,11 @@ class ColorExtractor {
       }
     }
 
-    // Если нашли мало цветов, генерируем вариации
-    while (result.length < 3 && result.isNotEmpty) {
+    // Если получили меньше цветов чем нужно, добавляем вариации
+    while (result.length < count && result.isNotEmpty) {
       final HSLColor base = HSLColor.fromColor(result.first);
-      final double offset = (result.length == 1) ? -0.12 : 0.12;
       final Color variation = base
-          .withLightness((base.lightness + offset).clamp(0.15, 0.6))
+          .withLightness((base.lightness - 0.1).clamp(0.15, 0.5))
           .toColor();
 
       if (!_isDuplicateColor(result, variation)) {
@@ -147,6 +151,16 @@ class ColorExtractor {
       } else {
         break;
       }
+    }
+
+    // Всегда добавляем третий цвет как тёмный вариант для плавного градиента
+    if (result.isNotEmpty) {
+      final HSLColor base = HSLColor.fromColor(result.first);
+      final Color darkVariation = base
+          .withLightness((base.lightness * 0.6).clamp(0.1, 0.3))
+          .withSaturation((base.saturation * 0.8).clamp(0.2, 1.0))
+          .toColor();
+      result.add(darkVariation);
     }
 
     return result.isEmpty ? _defaultColors() : result;

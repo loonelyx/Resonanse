@@ -85,6 +85,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       if (exists) {
         final List<Color> colors = await ColorExtractor.extractColorsFromImageProvider(
           FileImage(imageFile),
+          dominantCount: 2, // 1 или 2 доминирующих цвета
         );
 
         print('[HomeScreen] Extracted colors: ${colors.map((c) => c.value.toRadixString(16)).join(", ")}');
