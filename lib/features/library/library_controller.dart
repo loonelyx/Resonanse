@@ -36,7 +36,12 @@ class LibraryController extends ChangeNotifier {
   List<Track> get likedTracks => _tracks.where((Track t) => t.isLiked).toList();
   List<Track> get recentlyPlayed {
     final List<Track> recent = _tracks.where((Track t) => t.lastPlayed != null).toList();
-    recent.sort((Track a, Track b) => b.lastPlayed!.compareTo(a.lastPlayed!));
+    recent.sort((Track a, Track b) {
+      final DateTime? aTime = a.lastPlayed;
+      final DateTime? bTime = b.lastPlayed;
+      if (aTime == null || bTime == null) return 0;
+      return bTime.compareTo(aTime);
+    });
     return recent.take(20).toList();
   }
 

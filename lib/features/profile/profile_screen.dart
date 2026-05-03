@@ -283,7 +283,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                 MarqueeText(
                                   text: _currentNickname,
                                   style: const TextStyle(
-                                    fontSize: 20,
+                                    fontSize: 17,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),

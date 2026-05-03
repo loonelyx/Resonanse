@@ -38,8 +38,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   String? _lastArtworkPath;
 
   // Для плавной интерполяции цвета буквы "R"
-  Color _currentLogoColor = Colors.white;
-  Color _targetLogoColor = Colors.white;
+  static const Color _defaultLogoColor = Color(0xFF141414);
+  Color _currentLogoColor = _defaultLogoColor;
+  Color _targetLogoColor = _defaultLogoColor;
   late Ticker _ticker;
 
   @override
@@ -152,7 +153,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         // Обновляем целевой цвет для буквы "R"
         _targetLogoColor = isPlaying && _albumColors.isNotEmpty
             ? _albumColors[0]
-            : Colors.white;
+            : _defaultLogoColor;
 
         return Stack(
           children: <Widget>[
