@@ -22,6 +22,26 @@ class FullPlayerScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Consumer2<RoomController, LocalPlayerController>(
       builder: (BuildContext context, RoomController roomController, LocalPlayerController localPlayer, Widget? child) {
+        // Показываем индикатор загрузки при подключении
+        if (roomController.isConnecting) {
+          return Scaffold(
+            backgroundColor: Theme.of(context).colorScheme.surface,
+            body: Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Подключение к комнате...',
+                    style: Theme.of(context).textTheme.bodyLarge,
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
         final bool isRoomMode = roomController.hasActiveRoom;
         final String? artworkPath = !isRoomMode
             ? localPlayer.currentArtworkPath
@@ -406,9 +426,13 @@ class _PlayerBodyState extends State<_PlayerBody> {
               Expanded(
                 child: TextField(
                   controller: _chatController,
+                  maxLength: 1000,
+                  maxLines: 3,
+                  minLines: 1,
                   decoration: const InputDecoration(
                     hintText: 'Написать сообщение...',
                     contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    counterText: '',
                   ),
                   onSubmitted: (String text) => _sendMessage(),
                 ),

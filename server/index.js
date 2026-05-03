@@ -10,11 +10,13 @@ const WebSocket = require('ws');
 const db = require('./database');
 const security = require('./security');
 const syncManager = require('./sync');
+const validation = require('./validation');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 const MAX_PARTICIPANTS_PER_ROOM = 4;
+const MAX_TOTAL_ROOMS = 100;
 
 const uploadsDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadsDir)) {
@@ -303,6 +305,15 @@ app.get('/rooms', security.roomsListLimiter, async (_req, res) => {
 });
 
 app.post('/rooms', security.createRoomLimiter, async (req, res) => {
+  // Проверка лимита комнат
+  const activeRoomCount = Object.keys(rooms).length;
+  if (activeRoomCount >= MAX_TOTAL_ROOMS) {
+    log('HTTP /rooms rejected', `limit reached: ${activeRoomCount}/${MAX_TOTAL_ROOMS}`);
+    return res.status(503).json({
+      error: 'Сервер перегружен. Попробуйте позже.'
+    });
+  }
+
   const ownerId = String(req.body?.ownerId || '').trim();
   const isPrivate = req.body?.isPrivate === true;
   const password = String(req.body?.password || '').trim();
@@ -443,9 +454,33 @@ async function startServer() {
           const username = String(payload.username || '').trim();
           const password = String(payload.password || '').trim();
 
-          if (!roomId || !userId) {
-            log('WS join rejected', `room=${roomId} user=${userId} reason=missing_data`);
+          // Валидация входных данных
+          const roomIdValidation = validation.validateRoomId(roomId);
+          if (!roomIdValidation.valid) {
+            safeSend(ws, { type: 'error', message: roomIdValidation.error });
             return;
+          }
+
+          const userIdValidation = validation.validateUserId(userId);
+          if (!userIdValidation.valid) {
+            safeSend(ws, { type: 'error', message: userIdValidation.error });
+            return;
+          }
+
+          if (username) {
+            const usernameValidation = validation.validateUsername(username);
+            if (!usernameValidation.valid) {
+              safeSend(ws, { type: 'error', message: usernameValidation.error });
+              return;
+            }
+          }
+
+          if (nickname) {
+            const nicknameValidation = validation.validateNickname(nickname);
+            if (!nicknameValidation.valid) {
+              safeSend(ws, { type: 'error', message: nicknameValidation.error });
+              return;
+            }
           }
 
           const existingRoomId = await activeRoomForUser(userId);
@@ -621,9 +656,22 @@ async function startServer() {
 
         // Обработка chat
         if (payload.type === 'chat') {
+          const text = String(payload.text || '');
+
+          // Валидация сообщения
+          if (!text || text.length === 0) {
+            safeSend(ws, { type: 'error', message: 'Сообщение не может быть пустым' });
+            return;
+          }
+
+          if (text.length > 1000) {
+            safeSend(ws, { type: 'error', message: 'Сообщение слишком длинное (максимум 1000 символов)' });
+            return;
+          }
+
           const chatEvent = {
             type: 'chat',
-            text: String(payload.text || ''),
+            text: text,
             userId: String(payload.userId || state.userId || 'unknown'),
             username: String(payload.username || '').trim() || null,
             nickname: String(payload.nickname || '').trim() || null,

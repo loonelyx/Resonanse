@@ -37,6 +37,7 @@ class RoomController extends ChangeNotifier {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _wsSubscription;
   bool isConnected = false;
+  bool isConnecting = false;
 
   // Плеер
   final AudioPlayer _audioPlayer = AudioPlayerService.instance.player;
@@ -111,6 +112,9 @@ class RoomController extends ChangeNotifier {
       await leaveRoom();
     }
 
+    isConnecting = true;
+    notifyListeners();
+
     activeRoomId = roomId;
     activeRoomName = roomName;
     _userId = userId;
@@ -121,6 +125,9 @@ class RoomController extends ChangeNotifier {
 
     // Подключаемся к WebSocket
     await _connectWs();
+
+    isConnecting = false;
+    notifyListeners();
   }
 
   Future<void> _connectWs() async {
@@ -427,7 +434,7 @@ class RoomController extends ChangeNotifier {
   }
 
   void _startHeartbeatWatchdog() {
-    _heartbeatWatchdog = Timer(const Duration(seconds: 65), () {
+    _heartbeatWatchdog = Timer(const Duration(seconds: 120), () {
       _log('heartbeat timeout');
       leaveRoom();
     });
