@@ -240,9 +240,51 @@ async function removeUserFromRoom(ws, reason) {
 
   log('WS disconnected', `room=${roomId} user=${userId} users=${room.users.length}`);
 
+  // Если вышел лидер, передаём лидерство следующему участнику
   if (room.leaderId === userId) {
-    await clearRoom(roomId, 'leader_left');
-    return;
+    if (room.users.length === 0) {
+      // Если больше никого нет, удаляем комнату
+      await clearRoom(roomId, 'leader_left_empty');
+      return;
+    }
+
+    // Получаем участников из БД, отсортированных по времени присоединения
+    try {
+      const participants = await db.getRoomParticipantsSortedByJoinTime(roomId);
+
+      if (participants.length > 0) {
+        // Новый лидер - тот, кто дольше всех в комнате (первый в отсортированном списке)
+        const newLeader = participants[0];
+        room.leaderId = newLeader.user_id;
+
+        // Обновляем лидера в БД
+        await db.updateRoomState(roomId, {
+          currentTrack: room.currentTrack,
+          isPlaying: room.isPlaying,
+          position: room.position,
+          lastStartedAt: room.lastStartedAt,
+          leaderId: room.leaderId,
+        });
+
+        log('ROOM leader transferred', `room=${roomId} oldLeader=${userId} newLeader=${room.leaderId}`);
+
+        // Уведомляем всех о смене лидера
+        broadcastToRoom(roomId, {
+          type: 'leaderChanged',
+          oldLeaderId: userId,
+          newLeaderId: room.leaderId,
+        });
+      } else {
+        // Если по какой-то причине нет участников в БД, удаляем комнату
+        await clearRoom(roomId, 'leader_left_no_participants');
+        return;
+      }
+    } catch (err) {
+      log('ERROR transferring leadership', `room=${roomId} error=${err.message}`);
+      // В случае ошибки удаляем комнату
+      await clearRoom(roomId, 'leader_left_error');
+      return;
+    }
   }
 
   if (room.users.length === 0) {

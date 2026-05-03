@@ -189,6 +189,14 @@ class RoomController extends ChangeNotifier {
         await leaveRoom();
         break;
 
+      case 'leaderChanged':
+        final String oldLeaderId = data['oldLeaderId']?.toString() ?? '';
+        final String newLeaderId = data['newLeaderId']?.toString() ?? '';
+        leaderId = newLeaderId;
+        _log('Leader changed: $oldLeaderId -> $newLeaderId');
+        notifyListeners();
+        break;
+
       case 'play':
         final String trackUrl = data['trackUrl']?.toString() ?? '';
         if (trackUrl.isNotEmpty) {

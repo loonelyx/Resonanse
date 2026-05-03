@@ -205,6 +205,23 @@ function getRoomParticipants(roomId) {
   });
 }
 
+// Получить участников комнаты, отсортированных по времени присоединения (старейшие первыми)
+function getRoomParticipantsSortedByJoinTime(roomId) {
+  return new Promise((resolve, reject) => {
+    db.all(
+      'SELECT user_id, username, nickname, joined_at FROM room_participants WHERE room_id = ? ORDER BY joined_at ASC',
+      [roomId],
+      (err, rows) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(rows || []);
+        }
+      }
+    );
+  });
+}
+
 // Обновить last_seen участника
 function updateParticipantLastSeen(roomId, userId) {
   return new Promise((resolve, reject) => {
@@ -360,6 +377,7 @@ module.exports = {
   addParticipant,
   removeParticipant,
   getRoomParticipants,
+  getRoomParticipantsSortedByJoinTime,
   updateParticipantLastSeen,
   saveChatMessage,
   getChatHistory,
