@@ -6,6 +6,11 @@ const cors = require('cors');
 const multer = require('multer');
 const WebSocket = require('ws');
 
+// Импортируем новые модули
+const db = require('./database');
+const security = require('./security');
+const syncManager = require('./sync');
+
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -31,6 +36,7 @@ const upload = multer({
   },
 });
 
+// In-memory состояние для активных WebSocket соединений
 const rooms = {};
 const roomSockets = {};
 const socketState = new Map();
@@ -46,6 +52,7 @@ function log(event, details = '') {
   console.log(`[${nowIso()}] ${event}${suffix}`);
 }
 
+// Создать состояние комнаты в памяти
 function createRoomState(roomId) {
   if (!rooms[roomId]) {
     rooms[roomId] = {
@@ -62,7 +69,7 @@ function createRoomState(roomId) {
       createdAt: nowIso(),
     };
     roomSockets[roomId] = new Set();
-    log('ROOM created', `room=${roomId}`);
+    log('ROOM created in memory', `room=${roomId}`);
   }
   return rooms[roomId];
 }
@@ -71,24 +78,39 @@ function activeRoomIds() {
   return Object.keys(rooms).filter((roomId) => rooms[roomId].users.length > 0);
 }
 
-function activeRooms() {
-  return activeRoomIds().map((roomId) => {
-    const room = rooms[roomId];
-    return {
-      id: roomId,
-      name: room?.name || `Комната ${roomId}`,
-      participantsCount: room?.users?.length || 0,
+async function activeRooms() {
+  try {
+    const dbRooms = await db.getActiveRooms();
+    return dbRooms.map((room) => ({
+      id: room.room_id,
+      name: room.name,
+      participantsCount: room.participants_count || 0,
       maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
-    };
-  });
+      isPrivate: room.is_private === 1,
+      currentTrack: room.current_track,
+    }));
+  } catch (err) {
+    log('ERROR fetching active rooms', err.message);
+    return [];
+  }
 }
 
-function roomSnapshot(roomId) {
-  const room = createRoomState(roomId);
+function roomSnapshot(roomId, userId = null) {
+  const room = rooms[roomId];
+  if (!room) {
+    return null;
+  }
+
   let position = room.position;
   if (room.isPlaying && room.lastStartedAt) {
     position += Date.now() - room.lastStartedAt;
   }
+
+  // Компенсация сетевой задержки
+  if (userId) {
+    position = syncManager.compensatePosition(position, room.isPlaying, room.lastStartedAt, userId);
+  }
+
   return {
     isPlaying: room.isPlaying,
     currentTrack: room.currentTrack,
@@ -113,45 +135,50 @@ function broadcastToRoom(roomId, data) {
   }
 }
 
-function broadcastRoomUsers(roomId) {
-  const room = createRoomState(roomId);
+async function broadcastRoomUsers(roomId) {
+  const room = rooms[roomId];
+  if (!room) {
+    return;
+  }
+
   const usersWithProfiles = room.users.map((userId) => ({
     userId,
     username: room.userUsernames[userId] || null,
     nickname: room.userNicknames[userId] || null,
   }));
+
   broadcastToRoom(roomId, {
     type: 'roomState',
     users: room.users,
     usersWithProfiles,
     leaderId: room.leaderId,
   });
+
   log('ROOM state broadcast', `room=${roomId} users=${room.users.length}`);
 }
 
-function activeRoomForUser(userId) {
-  const roomId = userCurrentRoom.get(userId);
-  if (!roomId) {
+async function activeRoomForUser(userId) {
+  try {
+    const room = await db.getUserActiveRoom(userId);
+    return room ? room.room_id : null;
+  } catch (err) {
+    log('ERROR checking user active room', err.message);
     return null;
   }
-  const room = rooms[roomId];
-  if (!room || !room.users.includes(userId)) {
-    userCurrentRoom.delete(userId);
-    return null;
-  }
-  return roomId;
 }
 
-function clearRoom(roomId, reason) {
+async function clearRoom(roomId, reason) {
   const room = rooms[roomId];
   if (!room) {
     return;
   }
+
   const sockets = roomSockets[roomId] || new Set();
   for (const socket of sockets) {
     const state = socketState.get(socket);
     if (state?.userId) {
       userCurrentRoom.delete(state.userId);
+      syncManager.removeUser(state.userId);
       const ownedSockets = userSockets.get(state.userId);
       ownedSockets?.delete(socket);
       if (ownedSockets && ownedSockets.size === 0) {
@@ -163,56 +190,84 @@ function clearRoom(roomId, reason) {
     }
     safeSend(socket, { type: 'roomClosed', reason });
   }
+
+  // Деактивируем комнату в БД
+  try {
+    await db.deactivateRoom(roomId);
+  } catch (err) {
+    log('ERROR deactivating room', `room=${roomId} error=${err.message}`);
+  }
+
   delete roomSockets[roomId];
   delete rooms[roomId];
   log('ROOM removed', `room=${roomId} reason=${reason}`);
 }
 
-function removeUserFromRoom(ws, reason) {
+async function removeUserFromRoom(ws, reason) {
   const state = socketState.get(ws);
   if (!state || !state.roomId || !state.userId) {
     return;
   }
+
   const { roomId, userId } = state;
   const room = rooms[roomId];
   state.roomId = null;
+
   if (!room) {
     userCurrentRoom.delete(userId);
     userSockets.get(userId)?.delete(ws);
+    syncManager.removeUser(userId);
     return;
   }
 
   roomSockets[roomId]?.delete(ws);
   room.users = room.users.filter((user) => user !== userId);
   userCurrentRoom.delete(userId);
+  syncManager.removeUser(userId);
+
   const ownedSockets = userSockets.get(userId);
   ownedSockets?.delete(ws);
   if (ownedSockets && ownedSockets.size === 0) {
     userSockets.delete(userId);
   }
 
+  // Удаляем участника из БД
+  try {
+    await db.removeParticipant(roomId, userId);
+  } catch (err) {
+    log('ERROR removing participant from DB', err.message);
+  }
+
   log('WS disconnected', `room=${roomId} user=${userId} users=${room.users.length}`);
 
   if (room.leaderId === userId) {
-    clearRoom(roomId, 'leader_left');
+    await clearRoom(roomId, 'leader_left');
     return;
   }
+
   if (room.users.length === 0) {
-    clearRoom(roomId, reason || 'empty');
+    await clearRoom(roomId, reason || 'empty');
     return;
   }
-  broadcastRoomUsers(roomId);
+
+  await broadcastRoomUsers(roomId);
 }
 
-app.get('/rooms', (_req, res) => {
-  log('HTTP /rooms', `active=${activeRoomIds().length}`);
-  res.json({ rooms: activeRooms() });
+// HTTP endpoints
+app.get('/rooms', security.roomsListLimiter, async (_req, res) => {
+  log('HTTP /rooms');
+  const rooms = await activeRooms();
+  res.json({ rooms });
 });
 
-app.post('/rooms', (req, res) => {
+app.post('/rooms', security.createRoomLimiter, async (req, res) => {
   const ownerId = String(req.body?.ownerId || '').trim();
+  const isPrivate = req.body?.isPrivate === true;
+  const password = String(req.body?.password || '').trim();
+  const slowModeSeconds = parseInt(req.body?.slowModeSeconds || 0, 10);
+
   if (ownerId) {
-    const existingRoomId = activeRoomForUser(ownerId);
+    const existingRoomId = await activeRoomForUser(ownerId);
     if (existingRoomId) {
       log('HTTP /rooms rejected', `owner=${ownerId} activeRoom=${existingRoomId}`);
       return res.status(409).json({
@@ -221,17 +276,45 @@ app.post('/rooms', (req, res) => {
       });
     }
   }
-  const roomId = `room_${Date.now()}`;
-  const room = createRoomState(roomId);
-  const requestedName = String(req.body?.name || '').trim();
-  if (requestedName) {
-    room.name = requestedName.slice(0, 80);
+
+  // Валидация пароля для приватных комнат
+  let passwordHash = null;
+  if (isPrivate) {
+    const validation = security.validatePassword(password);
+    if (!validation.valid) {
+      return res.status(400).json({ error: validation.error });
+    }
+    try {
+      passwordHash = await security.hashPassword(password);
+    } catch (err) {
+      log('ERROR hashing password', err.message);
+      return res.status(500).json({ error: 'Ошибка создания комнаты' });
+    }
   }
-  log('HTTP /rooms created', `room=${roomId} name="${room.name}"`);
-  return res.status(201).json({ roomId, name: room.name });
+
+  const roomId = `room_${Date.now()}`;
+  const requestedName = String(req.body?.name || '').trim();
+  const roomName = requestedName ? requestedName.slice(0, 80) : `Комната ${roomId}`;
+
+  try {
+    await db.createRoom({
+      roomId,
+      name: roomName,
+      ownerId,
+      isPrivate,
+      passwordHash,
+      slowModeSeconds,
+    });
+
+    log('HTTP /rooms created', `room=${roomId} name="${roomName}" private=${isPrivate}`);
+    return res.status(201).json({ roomId, name: roomName });
+  } catch (err) {
+    log('ERROR creating room', err.message);
+    return res.status(500).json({ error: 'Ошибка создания комнаты' });
+  }
 });
 
-app.post('/upload', upload.single('file'), (req, res) => {
+app.post('/upload', security.uploadLimiter, upload.single('file'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'Файл не передан' });
   }
@@ -245,256 +328,429 @@ app.post('/upload', upload.single('file'), (req, res) => {
   });
 });
 
-const httpServer = http.createServer(app);
-httpServer.listen(3000, '0.0.0.0', () => {
-  console.log('HTTP server listening on http://0.0.0.0:3000');
-});
+// Инициализация сервера
+async function startServer() {
+  try {
+    // Инициализируем БД
+    await db.initDatabase();
+    log('Database initialized');
 
-const wss = new WebSocket.Server({ port: 8080, host: '0.0.0.0' });
-console.log('WebSocket server listening on ws://0.0.0.0:8080');
+    // Очистка старых комнат при запуске
+    await db.cleanupOldRooms(7);
 
-wss.on('connection', (ws) => {
-  log('WS connected', `clients=${wss.clients.size}`);
-  socketState.set(ws, {
-    roomId: null,
-    userId: null,
-    lastSeen: Date.now(),
-  });
+    const httpServer = http.createServer(app);
+    httpServer.listen(3000, '0.0.0.0', () => {
+      console.log('HTTP server listening on http://0.0.0.0:3000');
+    });
 
-  ws.on('message', (raw) => {
-    let payload;
-    try {
-      payload = JSON.parse(raw.toString());
-    } catch (_error) {
-      return;
-    }
+    const wss = new WebSocket.Server({ port: 8080, host: '0.0.0.0' });
+    console.log('WebSocket server listening on ws://0.0.0.0:8080');
 
-    const state = socketState.get(ws);
-    if (!state) {
-      return;
-    }
-    state.lastSeen = Date.now();
-
-    if (payload.type === 'pong') {
-      return;
-    }
-
-    if (payload.type === 'join') {
-      const roomId = String(payload.roomId || '');
-      const userId = String(payload.userId || '');
-      const nickname = String(payload.nickname || '').trim();
-      const username = String(payload.username || '').trim();
-      if (!roomId || !userId) {
-        log('WS join rejected', `room=${roomId} user=${userId} reason=missing_data`);
-        return;
-      }
-
-      const existingRoomId = activeRoomForUser(userId);
-      if (existingRoomId && existingRoomId !== roomId) {
-        log('WS join rejected', `room=${roomId} user=${userId} reason=already_in_room activeRoom=${existingRoomId}`);
-        safeSend(ws, {
-          type: 'joinRejected',
-          reason: 'already_in_room',
-          activeRoomId: existingRoomId,
-        });
-        return;
-      }
-
-      const room = createRoomState(roomId);
-      if (!room.users.includes(userId) && room.users.length >= MAX_PARTICIPANTS_PER_ROOM) {
-        log('WS join rejected', `room=${roomId} user=${userId} reason=room_full`);
-        safeSend(ws, {
-          type: 'joinRejected',
-          reason: 'room_full',
-          maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
-        });
-        return;
-      }
-      if (!room.users.includes(userId)) {
-        room.users.push(userId);
-      }
-      if (nickname) {
-        room.userNicknames[userId] = nickname;
-      }
-      if (username) {
-        room.userUsernames[userId] = username;
-      }
-      if (!room.leaderId) {
-        room.leaderId = userId;
-      }
-      userCurrentRoom.set(userId, roomId);
-      roomSockets[roomId].add(ws);
-      if (!userSockets.has(userId)) {
-        userSockets.set(userId, new Set());
-      }
-      userSockets.get(userId).add(ws);
-      state.roomId = roomId;
-      state.userId = userId;
-      log('WS join', `room=${roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'} users=${room.users.length}`);
-
-      safeSend(ws, { type: 'sync', state: roomSnapshot(roomId) });
-      broadcastRoomUsers(roomId);
-      return;
-    }
-
-    if (!state.roomId) {
-      return;
-    }
-    const room = createRoomState(state.roomId);
-
-    if (payload.type === 'play') {
-      room.isPlaying = true;
-      const incomingTrack = String(payload.trackUrl || '').trim();
-      if (incomingTrack) {
-        room.currentTrack = incomingTrack;
-      }
-      room.currentTrack = room.currentTrack || 'SoundHelix-Song-1.mp3';
-      room.lastStartedAt = Date.now();
-      log(
-        'WS play',
-        `room=${state.roomId} user=${state.userId} track=${room.currentTrack}`,
-      );
-      broadcastToRoom(state.roomId, { type: 'play', trackUrl: room.currentTrack });
-      return;
-    }
-
-    if (payload.type === 'pause') {
-      if (room.isPlaying && room.lastStartedAt) {
-        room.position += Date.now() - room.lastStartedAt;
-      }
-      room.isPlaying = false;
-      room.lastStartedAt = null;
-      log('WS pause', `room=${state.roomId} user=${state.userId}`);
-      broadcastToRoom(state.roomId, { type: 'pause' });
-      return;
-    }
-
-    if (payload.type === 'chat') {
-      const chatEvent = {
-        type: 'chat',
-        text: String(payload.text || ''),
-        userId: String(payload.userId || state.userId || 'unknown'),
-        username: String(payload.username || '').trim() || null,
-        nickname: String(payload.nickname || '').trim() || null,
-        timestamp: new Date().toISOString(),
-      };
-
-      // Обновляем профиль пользователя в комнате
-      if (chatEvent.username) {
-        room.userUsernames[chatEvent.userId] = chatEvent.username;
-      }
-      if (chatEvent.nickname) {
-        room.userNicknames[chatEvent.userId] = chatEvent.nickname;
-      }
-
-      log('WS chat', `room=${state.roomId} user=${chatEvent.userId} username=${chatEvent.username || 'none'} nickname=${chatEvent.nickname || 'none'} text="${chatEvent.text}"`);
-      broadcastToRoom(state.roomId, chatEvent);
-      return;
-    }
-
-    if (payload.type === 'track') {
-      const trackUrl = String(payload.trackUrl || '').trim();
-      if (!trackUrl) {
-        return;
-      }
-      room.currentTrack = trackUrl;
-      log('WS track', `room=${state.roomId} user=${state.userId} track=${trackUrl}`);
-      broadcastToRoom(state.roomId, {
-        type: 'track',
-        trackUrl,
-        userId: state.userId,
+    wss.on('connection', (ws) => {
+      log('WS connected', `clients=${wss.clients.size}`);
+      socketState.set(ws, {
+        roomId: null,
+        userId: null,
+        lastSeen: Date.now(),
       });
-      return;
-    }
 
-    if (payload.type === 'sync') {
-      log('WS sync request', `room=${state.roomId} user=${state.userId}`);
-      safeSend(ws, {
-        type: 'sync',
-        state: roomSnapshot(state.roomId),
+      ws.on('message', async (raw) => {
+        let payload;
+        try {
+          payload = JSON.parse(raw.toString());
+        } catch (_error) {
+          return;
+        }
+
+        const state = socketState.get(ws);
+        if (!state) {
+          return;
+        }
+        state.lastSeen = Date.now();
+
+        // Обработка pong
+        if (payload.type === 'pong') {
+          return;
+        }
+
+        // Измерение RTT
+        if (payload.type === 'ping' && payload.clientTimestamp) {
+          const result = syncManager.measureRTT(state.userId, payload.clientTimestamp);
+          safeSend(ws, {
+            type: 'pong',
+            serverTimestamp: result.serverTimestamp,
+            rtt: result.rtt,
+          });
+          return;
+        }
+
+        // Rate limiting для WebSocket сообщений
+        if (state.userId && payload.type !== 'join' && payload.type !== 'sync') {
+          const rateLimitCheck = security.wsRateLimiter.checkLimit(state.userId);
+          if (!rateLimitCheck.allowed) {
+            safeSend(ws, { type: 'error', message: rateLimitCheck.error });
+            return;
+          }
+        }
+
+        // Обработка join
+        if (payload.type === 'join') {
+          const roomId = String(payload.roomId || '');
+          const userId = String(payload.userId || '');
+          const nickname = String(payload.nickname || '').trim();
+          const username = String(payload.username || '').trim();
+          const password = String(payload.password || '').trim();
+
+          if (!roomId || !userId) {
+            log('WS join rejected', `room=${roomId} user=${userId} reason=missing_data`);
+            return;
+          }
+
+          const existingRoomId = await activeRoomForUser(userId);
+          if (existingRoomId && existingRoomId !== roomId) {
+            log('WS join rejected', `room=${roomId} user=${userId} reason=already_in_room activeRoom=${existingRoomId}`);
+            safeSend(ws, {
+              type: 'joinRejected',
+              reason: 'already_in_room',
+              activeRoomId: existingRoomId,
+            });
+            return;
+          }
+
+          // Проверяем комнату в БД
+          const dbRoom = await db.getRoom(roomId);
+          if (!dbRoom) {
+            log('WS join rejected', `room=${roomId} user=${userId} reason=room_not_found`);
+            safeSend(ws, { type: 'joinRejected', reason: 'room_not_found' });
+            return;
+          }
+
+          // Проверка пароля для приватных комнат
+          if (dbRoom.is_private === 1 && dbRoom.password_hash) {
+            const passwordValid = await security.verifyPassword(password, dbRoom.password_hash);
+            if (!passwordValid) {
+              log('WS join rejected', `room=${roomId} user=${userId} reason=invalid_password`);
+              safeSend(ws, { type: 'joinRejected', reason: 'invalid_password' });
+              return;
+            }
+          }
+
+          // Создаём состояние комнаты в памяти
+          const room = createRoomState(roomId);
+          room.name = dbRoom.name;
+
+          if (!room.users.includes(userId) && room.users.length >= MAX_PARTICIPANTS_PER_ROOM) {
+            log('WS join rejected', `room=${roomId} user=${userId} reason=room_full`);
+            safeSend(ws, {
+              type: 'joinRejected',
+              reason: 'room_full',
+              maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
+            });
+            return;
+          }
+
+          if (!room.users.includes(userId)) {
+            room.users.push(userId);
+          }
+
+          if (nickname) {
+            room.userNicknames[userId] = nickname;
+          }
+          if (username) {
+            room.userUsernames[userId] = username;
+          }
+
+          if (!room.leaderId) {
+            room.leaderId = userId;
+          }
+
+          userCurrentRoom.set(userId, roomId);
+          roomSockets[roomId].add(ws);
+
+          if (!userSockets.has(userId)) {
+            userSockets.set(userId, new Set());
+          }
+          userSockets.get(userId).add(ws);
+
+          state.roomId = roomId;
+          state.userId = userId;
+
+          // Сохраняем участника в БД
+          try {
+            await db.addParticipant(roomId, userId, username, nickname);
+          } catch (err) {
+            log('ERROR adding participant to DB', err.message);
+          }
+
+          log('WS join', `room=${roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'} users=${room.users.length}`);
+
+          // Отправляем историю чата
+          try {
+            const chatHistory = await db.getChatHistory(roomId, 100);
+            if (chatHistory.length > 0) {
+              safeSend(ws, {
+                type: 'chatHistory',
+                messages: chatHistory,
+              });
+            }
+          } catch (err) {
+            log('ERROR fetching chat history', err.message);
+          }
+
+          // Отправляем sync с компенсацией задержки
+          const syncPayload = syncManager.createSyncPayload(room, userId);
+          safeSend(ws, syncPayload);
+
+          await broadcastRoomUsers(roomId);
+          return;
+        }
+
+        if (!state.roomId) {
+          return;
+        }
+
+        const room = rooms[state.roomId];
+        if (!room) {
+          return;
+        }
+
+        // Обновляем last_seen в БД
+        if (state.userId) {
+          try {
+            await db.updateParticipantLastSeen(state.roomId, state.userId);
+          } catch (err) {
+            // Игнорируем ошибки обновления last_seen
+          }
+        }
+
+        // Обработка play
+        if (payload.type === 'play') {
+          room.isPlaying = true;
+          const incomingTrack = String(payload.trackUrl || '').trim();
+          if (incomingTrack) {
+            room.currentTrack = incomingTrack;
+          }
+          room.currentTrack = room.currentTrack || 'SoundHelix-Song-1.mp3';
+          room.lastStartedAt = Date.now();
+
+          // Сохраняем состояние в БД
+          try {
+            await db.updateRoomState(state.roomId, {
+              currentTrack: room.currentTrack,
+              isPlaying: true,
+              position: room.position,
+              lastStartedAt: room.lastStartedAt,
+              leaderId: room.leaderId,
+            });
+          } catch (err) {
+            log('ERROR updating room state', err.message);
+          }
+
+          log('WS play', `room=${state.roomId} user=${state.userId} track=${room.currentTrack}`);
+          broadcastToRoom(state.roomId, { type: 'play', trackUrl: room.currentTrack });
+          return;
+        }
+
+        // Обработка pause
+        if (payload.type === 'pause') {
+          if (room.isPlaying && room.lastStartedAt) {
+            room.position += Date.now() - room.lastStartedAt;
+          }
+          room.isPlaying = false;
+          room.lastStartedAt = null;
+
+          // Сохраняем состояние в БД
+          try {
+            await db.updateRoomState(state.roomId, {
+              currentTrack: room.currentTrack,
+              isPlaying: false,
+              position: room.position,
+              lastStartedAt: null,
+              leaderId: room.leaderId,
+            });
+          } catch (err) {
+            log('ERROR updating room state', err.message);
+          }
+
+          log('WS pause', `room=${state.roomId} user=${state.userId}`);
+          broadcastToRoom(state.roomId, { type: 'pause' });
+          return;
+        }
+
+        // Обработка chat
+        if (payload.type === 'chat') {
+          const chatEvent = {
+            type: 'chat',
+            text: String(payload.text || ''),
+            userId: String(payload.userId || state.userId || 'unknown'),
+            username: String(payload.username || '').trim() || null,
+            nickname: String(payload.nickname || '').trim() || null,
+            timestamp: new Date().toISOString(),
+          };
+
+          // Обновляем профиль пользователя в комнате
+          if (chatEvent.username) {
+            room.userUsernames[chatEvent.userId] = chatEvent.username;
+          }
+          if (chatEvent.nickname) {
+            room.userNicknames[chatEvent.userId] = chatEvent.nickname;
+          }
+
+          // Сохраняем сообщение в БД
+          try {
+            await db.saveChatMessage(
+              state.roomId,
+              chatEvent.userId,
+              chatEvent.username,
+              chatEvent.nickname,
+              chatEvent.text,
+              chatEvent.timestamp
+            );
+          } catch (err) {
+            log('ERROR saving chat message', err.message);
+          }
+
+          log('WS chat', `room=${state.roomId} user=${chatEvent.userId} username=${chatEvent.username || 'none'} nickname=${chatEvent.nickname || 'none'} text="${chatEvent.text}"`);
+          broadcastToRoom(state.roomId, chatEvent);
+          return;
+        }
+
+        // Обработка track
+        if (payload.type === 'track') {
+          const trackUrl = String(payload.trackUrl || '').trim();
+          if (!trackUrl) {
+            return;
+          }
+          room.currentTrack = trackUrl;
+
+          // Сохраняем в БД
+          try {
+            await db.updateRoomState(state.roomId, {
+              currentTrack: trackUrl,
+              isPlaying: room.isPlaying,
+              position: room.position,
+              lastStartedAt: room.lastStartedAt,
+              leaderId: room.leaderId,
+            });
+          } catch (err) {
+            log('ERROR updating room state', err.message);
+          }
+
+          log('WS track', `room=${state.roomId} user=${state.userId} track=${trackUrl}`);
+          broadcastToRoom(state.roomId, {
+            type: 'track',
+            trackUrl,
+            userId: state.userId,
+          });
+          return;
+        }
+
+        // Обработка sync
+        if (payload.type === 'sync') {
+          log('WS sync request', `room=${state.roomId} user=${state.userId}`);
+          const syncPayload = syncManager.createSyncPayload(room, state.userId);
+          safeSend(ws, syncPayload);
+          return;
+        }
+
+        // Обработка playlistEnded
+        if (payload.type === 'playlistEnded') {
+          if (room.leaderId === state.userId) {
+            await clearRoom(state.roomId, 'playlist_ended');
+          }
+          return;
+        }
+
+        // Обработка profileUpdate
+        if (payload.type === 'profileUpdate') {
+          const userId = state.userId;
+          const username = String(payload.username || '').trim();
+          const nickname = String(payload.nickname || '').trim();
+
+          if (!userId) {
+            return;
+          }
+
+          // Обновляем профиль в комнате
+          if (username) {
+            room.userUsernames[userId] = username;
+          }
+          if (nickname !== undefined) {
+            room.userNicknames[userId] = nickname;
+          }
+
+          log('WS profileUpdate', `room=${state.roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'}`);
+
+          // Рассылаем обновление всем участникам комнаты
+          broadcastToRoom(state.roomId, {
+            type: 'profileUpdate',
+            userId,
+            username: username || null,
+            nickname: nickname || null,
+          });
+          return;
+        }
       });
-      return;
-    }
 
-    if (payload.type === 'playlistEnded') {
-      if (room.leaderId === state.userId) {
-        clearRoom(state.roomId, 'playlist_ended');
+      ws.on('close', async () => {
+        await removeUserFromRoom(ws, 'disconnect');
+        socketState.delete(ws);
+      });
+    });
+
+    // Heartbeat protocol: ping every 30 seconds, disconnect after 60+ seconds of inactivity.
+    setInterval(() => {
+      const now = Date.now();
+      for (const ws of wss.clients) {
+        const state = socketState.get(ws);
+        if (!state) {
+          continue;
+        }
+        if (now - state.lastSeen > 60000) {
+          log('WS timeout terminate', `room=${state.roomId || '-'} user=${state.userId || '-'}`);
+          ws.terminate();
+          continue;
+        }
+        safeSend(ws, { type: 'ping' });
       }
-      return;
-    }
+    }, 30000);
 
-    if (payload.type === 'profileUpdate') {
-      const userId = state.userId;
-      const username = String(payload.username || '').trim();
-      const nickname = String(payload.nickname || '').trim();
-
-      if (!userId) {
+    // Log active rooms every 5 minutes
+    setInterval(() => {
+      const activeRoomList = activeRoomIds();
+      if (activeRoomList.length === 0) {
+        log('ROOMS status', 'no active rooms');
         return;
       }
 
-      // Обновляем профиль в комнате
-      if (username) {
-        room.userUsernames[userId] = username;
+      log('ROOMS status', `active=${activeRoomList.length}`);
+      for (const roomId of activeRoomList) {
+        const room = rooms[roomId];
+        if (!room) continue;
+
+        const userProfiles = room.users.map((userId) => {
+          const username = room.userUsernames[userId] || 'none';
+          const nickname = room.userNicknames[userId] || 'none';
+          return `${userId}(@${username}/${nickname})`;
+        }).join(', ');
+
+        log('ROOM detail', `room=${roomId} name="${room.name}" users=${room.users.length} leader=${room.leaderId} created=${room.createdAt} profiles=[${userProfiles}]`);
       }
-      if (nickname !== undefined) {
-        room.userNicknames[userId] = nickname;
+    }, 300000);
+
+    // Очистка старых комнат каждые 24 часа
+    setInterval(async () => {
+      try {
+        await db.cleanupOldRooms(7);
+      } catch (err) {
+        log('ERROR cleaning up old rooms', err.message);
       }
+    }, 86400000);
 
-      log('WS profileUpdate', `room=${state.roomId} user=${userId} username=${username || 'none'} nickname=${nickname || 'none'}`);
-
-      // Рассылаем обновление всем участникам комнаты
-      broadcastToRoom(state.roomId, {
-        type: 'profileUpdate',
-        userId,
-        username: username || null,
-        nickname: nickname || null,
-      });
-      return;
-    }
-  });
-
-  ws.on('close', () => {
-    removeUserFromRoom(ws, 'disconnect');
-    socketState.delete(ws);
-  });
-});
-
-// Heartbeat protocol: ping every 30 seconds, disconnect after 60+ seconds of inactivity.
-setInterval(() => {
-  const now = Date.now();
-  for (const ws of wss.clients) {
-    const state = socketState.get(ws);
-    if (!state) {
-      continue;
-    }
-    if (now - state.lastSeen > 60000) {
-      log('WS timeout terminate', `room=${state.roomId || '-'} user=${state.userId || '-'}`);
-      ws.terminate();
-      continue;
-    }
-    safeSend(ws, { type: 'ping' });
+  } catch (err) {
+    console.error('Failed to start server:', err);
+    process.exit(1);
   }
-}, 30000);
+}
 
-// Log active rooms every 5 minutes
-setInterval(() => {
-  const activeRoomList = activeRoomIds();
-  if (activeRoomList.length === 0) {
-    log('ROOMS status', 'no active rooms');
-    return;
-  }
-
-  log('ROOMS status', `active=${activeRoomList.length}`);
-  for (const roomId of activeRoomList) {
-    const room = rooms[roomId];
-    if (!room) continue;
-
-    const userProfiles = room.users.map((userId) => {
-      const username = room.userUsernames[userId] || 'none';
-      const nickname = room.userNicknames[userId] || 'none';
-      return `${userId}(@${username}/${nickname})`;
-    }).join(', ');
-
-    log('ROOM detail', `room=${roomId} name="${room.name}" users=${room.users.length} leader=${room.leaderId} created=${room.createdAt} profiles=[${userProfiles}]`);
-  }
-}, 300000);
+startServer();
