@@ -28,8 +28,6 @@ class _MiniPlayerState extends State<MiniPlayer> {
         final bool showRoomPlayer = roomController.hasActiveRoom;
         final bool showLocalPlayer = !showRoomPlayer && localPlayer.hasTrack;
 
-        debugPrint('[MiniPlayer] showRoomPlayer: $showRoomPlayer, showLocalPlayer: $showLocalPlayer, hasTrack: ${localPlayer.hasTrack}');
-
         if (!showRoomPlayer && !showLocalPlayer) {
           return const SizedBox.shrink();
         }
