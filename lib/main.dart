@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+import 'package:metadata_god/metadata_god.dart';
 import 'package:provider/provider.dart';
 
 import 'app/app.dart';
-import 'app/splash_screen.dart';
 import 'core/audio/audio_player_service.dart';
 import 'core/audio/local_player_controller.dart';
 import 'features/library/library_controller.dart';
@@ -11,37 +13,32 @@ import 'features/rooms/room_controller.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  runApp(const AppInitializer());
-}
+  // Edge-to-Edge: мягкий вариант без принудительных флагов
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
-class AppInitializer extends StatefulWidget {
-  const AppInitializer({super.key});
+  // Прозрачные системные панели
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      systemNavigationBarColor: Colors.transparent,
+    ),
+  );
 
-  @override
-  State<AppInitializer> createState() => _AppInitializerState();
-}
+  // Инициализация metadata_god (Rust bridge)
+  MetadataGod.initialize();
 
-class _AppInitializerState extends State<AppInitializer> {
-  bool _isInitialized = false;
+  // Инициализация JustAudio Background
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.resonanse.audio.channel',
+    androidNotificationChannelName: 'Resonanse Playback',
+    androidNotificationOngoing: true,
+  );
 
-  void _onInitializationComplete() {
-    if (mounted) {
-      setState(() {
-        _isInitialized = true;
-      });
-    }
-  }
+  // Инициализация аудио сервиса
+  await AudioPlayerService.instance.initialize();
 
-  @override
-  Widget build(BuildContext context) {
-    if (!_isInitialized) {
-      return MaterialApp(
-        debugShowCheckedModeBanner: false,
-        home: SplashScreen(onInitializationComplete: _onInitializationComplete),
-      );
-    }
-
-    return MultiProvider(
+  runApp(
+    MultiProvider(
       providers: <ChangeNotifierProvider<dynamic>>[
         ChangeNotifierProvider<RoomController>(create: (_) => RoomController()),
         ChangeNotifierProvider<LibraryController>(
@@ -56,6 +53,6 @@ class _AppInitializerState extends State<AppInitializer> {
         ),
       ],
       child: const ResonanseApp(),
-    );
-  }
+    ),
+  );
 }
