@@ -15,6 +15,7 @@ class SearchOverlay extends StatefulWidget {
 
 class _SearchOverlayState extends State<SearchOverlay> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _focusNode = FocusNode();
   int _selectedCategoryIndex = 0;
 
   final List<String> _categories = <String>[
@@ -27,8 +28,18 @@ class _SearchOverlayState extends State<SearchOverlay> {
   ];
 
   @override
+  void initState() {
+    super.initState();
+    // Автофокус на поле поиска при открытии
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _focusNode.requestFocus();
+    });
+  }
+
+  @override
   void dispose() {
     _searchController.dispose();
+    _focusNode.dispose();
     super.dispose();
   }
 
@@ -79,6 +90,42 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       ),
                     ),
                   ),
+                ),
+              ),
+            ),
+            // Невидимый TextField поверх поля поиска для ввода
+            Positioned(
+              left: searchFieldLeft,
+              right: searchFieldRight,
+              top: searchFieldTop,
+              height: searchFieldHeight,
+              child: AnimatedBuilder(
+                animation: widget.animation,
+                builder: (BuildContext context, Widget? child) {
+                  return Opacity(
+                    opacity: widget.animation.value,
+                    child: child,
+                  );
+                },
+                child: TextField(
+                  controller: _searchController,
+                  focusNode: _focusNode,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                  ),
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.only(left: 44, right: 12, top: 12, bottom: 12),
+                    hintText: '',
+                    hintStyle: TextStyle(
+                      color: Colors.white.withOpacity(0.5),
+                      fontSize: 14,
+                    ),
+                  ),
+                  onChanged: (String value) {
+                    setState(() {});
+                  },
                 ),
               ),
             ),
