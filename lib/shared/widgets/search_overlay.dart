@@ -224,8 +224,8 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                       ),
                     ),
                   ),
-                    // Сегментированный контроль (категории)
-                    FadeTransition(
+                  // Сегментированный контроль (категории)
+                  FadeTransition(
                       opacity: _fadeAnimation,
                       child: Container(
                         decoration: BoxDecoration(
