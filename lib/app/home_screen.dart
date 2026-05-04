@@ -227,9 +227,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               ),
                             ),
                             const SizedBox(width: 12),
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Expanded(
+                            Expanded(
+                              child: Transform.translate(
+                                offset: const Offset(0, -4),
                                 child: GestureDetector(
                                   onTap: _openSearchOverlay,
                                   child: Container(
