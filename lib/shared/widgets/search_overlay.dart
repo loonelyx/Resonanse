@@ -63,7 +63,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
                   child: Container(
                     color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 0),
                     child: Container(
                       height: 36,
                       decoration: BoxDecoration(
