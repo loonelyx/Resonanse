@@ -45,20 +45,22 @@ class _SearchOverlayState extends State<SearchOverlay> {
       canPop: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        body: Column(
+        body: Stack(
           children: <Widget>[
-            // Пустое место под AppBar (он остаётся на месте)
-            SizedBox(height: appBarHeight),
-            // Сегментированный контроль (категории)
-            AnimatedBuilder(
-              animation: widget.animation,
-              builder: (BuildContext context, Widget? child) {
-                return Opacity(
-                  opacity: widget.animation.value,
-                  child: child,
-                );
-              },
-              child: Padding(
+            Column(
+              children: <Widget>[
+                // Пустое место под AppBar (он остаётся на месте)
+                SizedBox(height: appBarHeight),
+                // Сегментированный контроль (категории)
+                AnimatedBuilder(
+                  animation: widget.animation,
+                  builder: (BuildContext context, Widget? child) {
+                    return Opacity(
+                      opacity: widget.animation.value,
+                      child: child,
+                    );
+                  },
+                  child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 child: Container(
                   height: 36,
@@ -134,7 +136,37 @@ class _SearchOverlayState extends State<SearchOverlay> {
             ),
           ],
         ),
-      ),
+        // Размытие AppBar (кроме поля поиска)
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: appBarHeight,
+          child: AnimatedBuilder(
+            animation: widget.animation,
+            builder: (BuildContext context, Widget? child) {
+              return Opacity(
+                opacity: widget.animation.value,
+                child: child,
+              );
+            },
+            child: ClipRect(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(
+                  sigmaX: UIConstants.blurSigma * 2,
+                  sigmaY: UIConstants.blurSigma * 2,
+                ),
+                child: Container(
+                  color: Colors.black.withOpacity(0.1),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  ),
+);
     );
   }
 
