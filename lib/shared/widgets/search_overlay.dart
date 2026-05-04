@@ -76,10 +76,6 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
-    final double topPadding = MediaQuery.of(context).padding.top;
-    final double searchBarTop = topPadding + 8;
-    final double searchBarHeight = 40;
-
     return PopScope(
       canPop: false,
       onPopInvoked: (bool didPop) async {
@@ -105,110 +101,129 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
           AnimatedBuilder(
             animation: _expandAnimation,
             builder: (BuildContext context, Widget? child) {
+              final double topPadding = MediaQuery.of(context).padding.top;
               final double screenHeight = MediaQuery.of(context).size.height;
-              final double expandedHeight = screenHeight * _expandAnimation.value;
-              final double currentTop = searchBarTop + (searchBarHeight / 2) - (expandedHeight / 2);
+
+              // Начальные параметры (поле ввода в AppBar)
+              const double startLeft = 16.0;
+              const double startRight = 16.0;
+              final double startTop = topPadding + 8;
+              const double startHeight = 40.0;
+
+              // Конечные параметры (полный экран)
+              const double endLeft = 0.0;
+              const double endRight = 0.0;
+              const double endTop = 0.0;
+              final double endHeight = screenHeight;
+
+              // Интерполяция
+              final double currentLeft = startLeft + (endLeft - startLeft) * _expandAnimation.value;
+              final double currentRight = startRight + (endRight - startRight) * _expandAnimation.value;
+              final double currentTop = startTop + (endTop - startTop) * _expandAnimation.value;
+              final double currentHeight = startHeight + (endHeight - startHeight) * _expandAnimation.value;
+              final double currentRadius = 20.0 * (1 - _expandAnimation.value);
 
               return Positioned(
                 top: currentTop,
-                left: 16 * (1 - _expandAnimation.value),
-                right: 16 * (1 - _expandAnimation.value),
-                height: expandedHeight,
-                child: child!,
+                left: currentLeft,
+                right: currentRight,
+                height: currentHeight,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(currentRadius),
+                  child: child!,
+                ),
               );
             },
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(20 * (1 - _expandAnimation.value)),
-              child: Scaffold(
-                backgroundColor: Colors.transparent,
-                body: Column(
-                  children: <Widget>[
-                    // Верхняя панель с поиском
-                    Container(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                            width: UIConstants.borderWidth,
-                          ),
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              body: Column(
+                children: <Widget>[
+                  // Верхняя панель с поиском
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                          width: UIConstants.borderWidth,
                         ),
                       ),
-                      child: ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                          child: Container(
-                            color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                            padding: EdgeInsets.only(
-                              top: MediaQuery.of(context).padding.top + 8,
-                              left: 8,
-                              right: 16,
-                              bottom: 8,
-                            ),
-                            child: Row(
-                              children: <Widget>[
-                                IconButton(
-                                  icon: const Icon(Icons.arrow_back, size: 24),
-                                  onPressed: _closeOverlay,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Container(
-                                    height: 40,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withOpacity(0.1),
-                                      borderRadius: BorderRadius.circular(20),
-                                      border: Border.all(
-                                        color: Colors.white.withOpacity(0.2),
-                                        width: 1,
-                                      ),
-                                    ),
-                                    child: TextField(
-                                      controller: _searchController,
-                                      focusNode: _focusNode,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 14,
-                                      ),
-                                      decoration: InputDecoration(
-                                        hintText: 'Поиск...',
-                                        hintStyle: TextStyle(
-                                          color: Colors.white.withOpacity(0.5),
-                                          fontSize: 14,
-                                        ),
-                                        prefixIcon: Icon(
-                                          Icons.search,
-                                          color: Colors.white.withOpacity(0.6),
-                                          size: 20,
-                                        ),
-                                        suffixIcon: _searchController.text.isNotEmpty
-                                            ? IconButton(
-                                                icon: Icon(
-                                                  Icons.clear,
-                                                  color: Colors.white.withOpacity(0.6),
-                                                  size: 20,
-                                                ),
-                                                onPressed: () {
-                                                  setState(() {
-                                                    _searchController.clear();
-                                                  });
-                                                },
-                                              )
-                                            : null,
-                                        border: InputBorder.none,
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                      ),
-                                      onChanged: (String value) {
-                                        setState(() {});
-                                      },
+                    ),
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                        child: Container(
+                          color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                          padding: EdgeInsets.only(
+                            top: MediaQuery.of(context).padding.top + 8,
+                            left: 8,
+                            right: 16,
+                            bottom: 8,
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              IconButton(
+                                icon: const Icon(Icons.arrow_back, size: 24),
+                                onPressed: _closeOverlay,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Container(
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: Colors.white.withOpacity(0.2),
+                                      width: 1,
                                     ),
                                   ),
+                                  child: TextField(
+                                    controller: _searchController,
+                                    focusNode: _focusNode,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14,
+                                    ),
+                                    decoration: InputDecoration(
+                                      hintText: 'Поиск...',
+                                      hintStyle: TextStyle(
+                                        color: Colors.white.withOpacity(0.5),
+                                        fontSize: 14,
+                                      ),
+                                      prefixIcon: Icon(
+                                        Icons.search,
+                                        color: Colors.white.withOpacity(0.6),
+                                        size: 20,
+                                      ),
+                                      suffixIcon: _searchController.text.isNotEmpty
+                                          ? IconButton(
+                                              icon: Icon(
+                                                Icons.clear,
+                                                color: Colors.white.withOpacity(0.6),
+                                                size: 20,
+                                              ),
+                                              onPressed: () {
+                                                setState(() {
+                                                  _searchController.clear();
+                                                });
+                                              },
+                                            )
+                                          : null,
+                                      border: InputBorder.none,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                    ),
+                                    onChanged: (String value) {
+                                      setState(() {});
+                                    },
+                                  ),
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
+                  ),
                     // Сегментированный контроль (категории)
                     FadeTransition(
                       opacity: _fadeAnimation,
