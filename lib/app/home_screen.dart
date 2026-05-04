@@ -227,9 +227,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             AnimatedPositioned(
                               duration: const Duration(milliseconds: 250),
                               curve: Curves.easeInOut,
-                              left: _isSearchOverlayOpen ? 56 : 60,
-                              right: _isSearchOverlayOpen ? 56 : 60,
-                              top: _isSearchOverlayOpen ? 8 : 12,
+                              left: _isSearchOverlayOpen ? 57 : 60,
+                              right: _isSearchOverlayOpen ? 57 : 60,
+                              top: _isSearchOverlayOpen ? 9 : 12,
                               child: Transform.translate(
                                 offset: const Offset(0, -6),
                                 child: GestureDetector(
@@ -237,10 +237,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                   child: AnimatedContainer(
                                     duration: const Duration(milliseconds: 250),
                                     curve: Curves.easeInOut,
-                                    height: _isSearchOverlayOpen ? 48 : 40,
+                                    height: _isSearchOverlayOpen ? 46 : 40,
                                     decoration: BoxDecoration(
                                       color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
-                                      borderRadius: BorderRadius.circular(_isSearchOverlayOpen ? 24 : 20),
+                                      borderRadius: BorderRadius.circular(_isSearchOverlayOpen ? 23 : 20),
                                       border: Border.all(
                                         color: Colors.white.withOpacity(UIConstants.borderOpacity),
                                         width: UIConstants.borderWidth,

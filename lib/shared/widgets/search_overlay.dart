@@ -40,10 +40,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Widget build(BuildContext context) {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
-    final double searchFieldTop = topPadding + 8 - 6; // top padding + позиция AnimatedPositioned + Transform offset
-    final double searchFieldHeight = 48; // Увеличенная высота при открытом overlay
-    final double searchFieldLeft = 16 + 56; // AppBar padding + AnimatedPositioned left
-    final double searchFieldRight = 16 + 56; // AppBar padding + AnimatedPositioned right
+    final double searchFieldTop = topPadding + 9 - 6; // top padding + позиция AnimatedPositioned + Transform offset
+    final double searchFieldHeight = 46; // Увеличенная высота при открытом overlay
+    final double searchFieldLeft = 16 + 57; // AppBar padding + AnimatedPositioned left
+    final double searchFieldRight = 16 + 57; // AppBar padding + AnimatedPositioned right
 
     return PopScope(
       canPop: true,
@@ -340,7 +340,7 @@ class SearchFieldClipper extends CustomClipper<Path> {
           searchFieldWidth,
           searchFieldHeight,
         ),
-        const Radius.circular(24), // Увеличенный радиус для открытого состояния
+        const Radius.circular(23), // Увеличенный радиус для открытого состояния
       ),
     );
 
