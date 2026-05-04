@@ -134,12 +134,15 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     child: child,
                   );
                 },
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                    child: Container(
-                      color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                      child: _buildSearchResults(),
+                child: GestureDetector(
+                  onTap: _closeOverlay,
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      child: Container(
+                        color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
+                        child: _buildSearchResults(),
+                      ),
                     ),
                   ),
                 ),
@@ -156,19 +159,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final List<Map<String, String>> recentItems = <Map<String, String>>[];
     // Пример: recentItems = [{'name': 'User 1', 'subtitle': 'Был в комнате "Chill"'}];
 
-    return Stack(
+    return ListView(
+      padding: const EdgeInsets.all(16),
       children: <Widget>[
-        // Фоновый GestureDetector для закрытия по тапу на пустое место
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: _closeOverlay,
-            behavior: HitTestBehavior.translucent,
-          ),
-        ),
-        // Контент поверх
-        ListView(
-          padding: const EdgeInsets.all(16),
-          children: <Widget>[
             // Секция "Недавние" (показывается только если есть реальные данные)
             if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
               _buildSectionHeader('Недавние'),
@@ -224,9 +217,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
               ),
             ],
           ],
-        ),
-      ],
-    );
+        );
   }
 
   Widget _buildSectionHeader(String title) {
@@ -245,48 +236,50 @@ class _SearchOverlayState extends State<SearchOverlay> {
   }
 
   Widget _buildResultItem(String title, String subtitle, IconData icon) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.05),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Colors.white.withOpacity(0.1),
-          width: 1,
-        ),
-      ),
-      child: ListTile(
-        leading: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
+    return GestureDetector(
+      onTap: () {
+        // TODO: Handle tap
+      },
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withOpacity(0.05),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
             color: Colors.white.withOpacity(0.1),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Icon(
-            icon,
-            color: Colors.white.withOpacity(0.6),
-            size: 24,
+            width: 1,
           ),
         ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
+        child: ListTile(
+          leading: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              icon,
+              color: Colors.white.withOpacity(0.6),
+              size: 24,
+            ),
+          ),
+          title: Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          subtitle: Text(
+            subtitle,
+            style: TextStyle(
+              color: Colors.white.withOpacity(0.6),
+              fontSize: 13,
+            ),
           ),
         ),
-        subtitle: Text(
-          subtitle,
-          style: TextStyle(
-            color: Colors.white.withOpacity(0.6),
-            fontSize: 13,
-          ),
-        ),
-        onTap: () {
-          // TODO: Handle tap
-        },
       ),
     );
   }
