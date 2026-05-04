@@ -216,46 +216,40 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                                   width: 1,
                                 ),
                               ),
-                              child: Row(
-                                children: List.generate(_categories.length, (int index) {
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: _categories.length,
+                                itemBuilder: (BuildContext context, int index) {
                                   final bool isSelected = _selectedCategoryIndex == index;
-                                  final bool isFirst = index == 0;
-                                  final bool isLast = index == _categories.length - 1;
 
-                                  return Expanded(
-                                    child: GestureDetector(
-                                      onTap: () {
-                                        setState(() {
-                                          _selectedCategoryIndex = index;
-                                        });
-                                      },
-                                      child: Container(
-                                        margin: const EdgeInsets.all(2),
-                                        decoration: BoxDecoration(
-                                          color: isSelected
-                                              ? Colors.white.withOpacity(0.2)
-                                              : Colors.transparent,
-                                          borderRadius: BorderRadius.horizontal(
-                                            left: isFirst ? const Radius.circular(8) : Radius.zero,
-                                            right: isLast ? const Radius.circular(8) : Radius.zero,
-                                          ),
-                                        ),
-                                        child: Center(
-                                          child: Text(
-                                            _categories[index],
-                                            style: TextStyle(
-                                              color: isSelected ? Colors.white : Colors.white60,
-                                              fontSize: 12,
-                                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                                            ),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                                  return GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedCategoryIndex = index;
+                                      });
+                                    },
+                                    child: Container(
+                                      margin: const EdgeInsets.all(2),
+                                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? Colors.white.withOpacity(0.2)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          _categories[index],
+                                          style: TextStyle(
+                                            color: isSelected ? Colors.white : Colors.white60,
+                                            fontSize: 13,
+                                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                                           ),
                                         ),
                                       ),
                                     ),
                                   );
-                                }),
+                                },
                               ),
                             ),
                           ),
@@ -285,15 +279,19 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
   }
 
   Widget _buildSearchResults() {
+    // TODO: Получить реальные данные "Недавние" из API/БД
+    final List<Map<String, String>> recentItems = <Map<String, String>>[];
+    // Пример: recentItems = [{'name': 'User 1', 'subtitle': 'Был в комнате "Chill"'}];
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
-        // Секция "Недавние" (показывается только если поле пустое или начало ввода)
-        if (_searchController.text.isEmpty || _searchController.text.length < 2) ...<Widget>[
+        // Секция "Недавние" (показывается только если есть реальные данные)
+        if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
           _buildSectionHeader('Недавние'),
-          _buildResultItem('User 1', 'Был в комнате "Chill"', Icons.person),
-          _buildResultItem('User 2', 'Был в комнате "Music"', Icons.person),
-          _buildResultItem('User 3', 'Друг', Icons.person),
+          ...recentItems.map((Map<String, String> item) =>
+            _buildResultItem(item['name']!, item['subtitle']!, Icons.person)
+          ),
           const SizedBox(height: 24),
         ],
         // Результаты поиска в зависимости от выбранной категории
@@ -329,6 +327,18 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
             _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
             _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
           ],
+        ] else if (recentItems.isEmpty) ...<Widget>[
+          // Если нет недавних и нет ввода - показываем подсказку
+          const SizedBox(height: 100),
+          Center(
+            child: Text(
+              'Начните ввод для поиска',
+              style: TextStyle(
+                color: Colors.white.withOpacity(0.5),
+                fontSize: 16,
+              ),
+            ),
+          ),
         ],
       ],
     );
