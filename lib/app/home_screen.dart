@@ -269,7 +269,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             const SizedBox(width: 8),
                             if (isRoomsTab)
                               Transform.translate(
-                                offset: const Offset(0, -4),
+                                offset: const Offset(0, -6),
                                 child: IconButton(
                                   tooltip: 'Создать комнату',
                                   onPressed: () {
@@ -277,10 +277,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                   },
                                   icon: SvgPicture.asset(
                                     'assets/icon/Plus.svg',
-                                    width: 24,
-                                    height: 24,
-                                    colorFilter: const ColorFilter.mode(
-                                      Colors.white,
+                                    width: 28,
+                                    height: 28,
+                                    colorFilter: ColorFilter.mode(
+                                      _currentLogoColor,
                                       BlendMode.srcIn,
                                     ),
                                   ),
