@@ -167,7 +167,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
     ),
   ),
 );
-    );
   }
 
   Widget _buildSearchResults() {
