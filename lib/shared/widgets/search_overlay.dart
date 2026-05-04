@@ -18,7 +18,14 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
   late Animation<double> _slideAnimation;
   int _selectedCategoryIndex = 0;
 
-  final List<String> _categories = <String>['Все', 'Треки', 'Комнаты', 'Друзья'];
+  final List<String> _categories = <String>[
+    'Люди',
+    'Треки',
+    'Комнаты',
+    'Плейлисты',
+    'Исполнители',
+    'Альбомы',
+  ];
 
   @override
   void initState() {
@@ -183,31 +190,39 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                         ),
                       ),
                     ),
-                    // Категории
-                    if (_searchController.text.isNotEmpty)
-                      Container(
-                        height: 48,
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(
-                              color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                              width: UIConstants.borderWidth,
-                            ),
+                    // Сегментированный контроль (категории)
+                    Container(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                            width: UIConstants.borderWidth,
                           ),
                         ),
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      ),
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                          child: Container(
+                            color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                             child: Container(
-                              color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                              child: ListView.builder(
-                                scrollDirection: Axis.horizontal,
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                itemCount: _categories.length,
-                                itemBuilder: (BuildContext context, int index) {
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.05),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(0.1),
+                                  width: 1,
+                                ),
+                              ),
+                              child: Row(
+                                children: List.generate(_categories.length, (int index) {
                                   final bool isSelected = _selectedCategoryIndex == index;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(right: 8),
+                                  final bool isFirst = index == 0;
+                                  final bool isLast = index == _categories.length - 1;
+
+                                  return Expanded(
                                     child: GestureDetector(
                                       onTap: () {
                                         setState(() {
@@ -215,38 +230,38 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                                         });
                                       },
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                                        margin: const EdgeInsets.all(2),
                                         decoration: BoxDecoration(
                                           color: isSelected
                                               ? Colors.white.withOpacity(0.2)
-                                              : Colors.white.withOpacity(0.05),
-                                          borderRadius: BorderRadius.circular(16),
-                                          border: Border.all(
-                                            color: isSelected
-                                                ? Colors.white.withOpacity(0.3)
-                                                : Colors.white.withOpacity(0.1),
-                                            width: 1,
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.horizontal(
+                                            left: isFirst ? const Radius.circular(8) : Radius.zero,
+                                            right: isLast ? const Radius.circular(8) : Radius.zero,
                                           ),
                                         ),
                                         child: Center(
                                           child: Text(
                                             _categories[index],
                                             style: TextStyle(
-                                              color: isSelected ? Colors.white : Colors.white70,
-                                              fontSize: 14,
+                                              color: isSelected ? Colors.white : Colors.white60,
+                                              fontSize: 12,
                                               fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                                             ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
                                       ),
                                     ),
                                   );
-                                },
+                                }),
                               ),
                             ),
                           ),
                         ),
                       ),
+                    ),
                     // Результаты поиска
                     Expanded(
                       child: ClipRect(
@@ -254,9 +269,7 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                           filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
                           child: Container(
                             color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                            child: _searchController.text.isEmpty
-                                ? _buildEmptyState()
-                                : _buildSearchResults(),
+                            child: _buildSearchResults(),
                           ),
                         ),
                       ),
@@ -271,45 +284,52 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
     );
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Icon(
-            Icons.search,
-            size: 64,
-            color: Colors.white.withOpacity(0.3),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Начните ввод для поиска',
-            style: TextStyle(
-              color: Colors.white.withOpacity(0.5),
-              fontSize: 16,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildSearchResults() {
-    // TODO: Реальные результаты поиска
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
-        _buildSectionHeader('Треки'),
-        _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
-        _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
-        const SizedBox(height: 16),
-        _buildSectionHeader('Комнаты'),
-        _buildResultItem('Room 1', '5 участников', Icons.people),
-        _buildResultItem('Room 2', '3 участника', Icons.people),
-        const SizedBox(height: 16),
-        _buildSectionHeader('Друзья'),
-        _buildResultItem('User 1', 'В сети', Icons.person),
-        _buildResultItem('User 2', 'Не в сети', Icons.person),
+        // Секция "Недавние" (показывается только если поле пустое или начало ввода)
+        if (_searchController.text.isEmpty || _searchController.text.length < 2) ...<Widget>[
+          _buildSectionHeader('Недавние'),
+          _buildResultItem('User 1', 'Был в комнате "Chill"', Icons.person),
+          _buildResultItem('User 2', 'Был в комнате "Music"', Icons.person),
+          _buildResultItem('User 3', 'Друг', Icons.person),
+          const SizedBox(height: 24),
+        ],
+        // Результаты поиска в зависимости от выбранной категории
+        if (_searchController.text.isNotEmpty) ...<Widget>[
+          if (_selectedCategoryIndex == 0) ...<Widget>[
+            // Люди
+            _buildSectionHeader('Люди'),
+            _buildResultItem('User 1', 'В сети', Icons.person),
+            _buildResultItem('User 2', 'Не в сети', Icons.person),
+          ] else if (_selectedCategoryIndex == 1) ...<Widget>[
+            // Треки
+            _buildSectionHeader('Треки'),
+            _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
+            _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
+          ] else if (_selectedCategoryIndex == 2) ...<Widget>[
+            // Комнаты
+            _buildSectionHeader('Комнаты'),
+            _buildResultItem('Room 1', '5 участников', Icons.people),
+            _buildResultItem('Room 2', '3 участника', Icons.people),
+          ] else if (_selectedCategoryIndex == 3) ...<Widget>[
+            // Плейлисты
+            _buildSectionHeader('Плейлисты'),
+            _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
+            _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
+          ] else if (_selectedCategoryIndex == 4) ...<Widget>[
+            // Исполнители
+            _buildSectionHeader('Исполнители'),
+            _buildResultItem('Artist 1', '50 треков', Icons.mic),
+            _buildResultItem('Artist 2', '30 треков', Icons.mic),
+          ] else if (_selectedCategoryIndex == 5) ...<Widget>[
+            // Альбомы
+            _buildSectionHeader('Альбомы'),
+            _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
+            _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
+          ],
+        ],
       ],
     );
   }

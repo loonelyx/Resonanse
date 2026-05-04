@@ -227,12 +227,44 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               ),
                             ),
-                            const Spacer(),
-                            IconButton(
-                              tooltip: 'Поиск',
-                              onPressed: _openSearchOverlay,
-                              icon: const Icon(Icons.search, size: 24),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: GestureDetector(
+                                onTap: _openSearchOverlay,
+                                child: Container(
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: Colors.white.withOpacity(0.2),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 12),
+                                        child: Icon(
+                                          Icons.search,
+                                          color: Colors.white.withOpacity(0.6),
+                                          size: 20,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Поиск...',
+                                        style: TextStyle(
+                                          color: Colors.white.withOpacity(0.5),
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                             ),
+                            const SizedBox(width: 8),
                             if (isRoomsTab)
                               IconButton(
                                 tooltip: 'Создать комнату',
