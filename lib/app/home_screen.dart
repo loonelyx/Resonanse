@@ -210,7 +210,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         padding: EdgeInsets.only(
                           top: MediaQuery.of(context).padding.top,
                           left: 16,
-                          right: 8,
+                          right: 16,
                         ),
                         child: Row(
                           children: <Widget>[
@@ -266,7 +266,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 12),
                             if (isRoomsTab)
                               Transform.translate(
                                 offset: const Offset(0, -6),
