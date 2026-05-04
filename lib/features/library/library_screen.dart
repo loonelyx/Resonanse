@@ -39,53 +39,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
             children: <Widget>[
               // Контент
               Expanded(
-                child: library.isLoading
-                    ? const Center(child: CircularProgressIndicator())
-                    : library.tracks.isEmpty
-                        ? _buildEmptyState(context, library)
-                        : _buildLibraryContent(context, library),
+                child: _buildLibraryContent(context, library),
               ),
             ],
           ),
         );
       },
-    );
-  }
-
-  Widget _buildEmptyState(BuildContext context, LibraryController library) {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: <Widget>[
-          Icon(
-            Icons.library_music_outlined,
-            size: 64,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Библиотека пуста',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 32),
-            child: Text(
-              'Добавьте музыку в папки Music, Download или DCIM на устройстве',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          const SizedBox(height: 24),
-          FilledButton.icon(
-            onPressed: () => library.scanLocalMusic(),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Сканировать устройство'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -194,11 +153,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _buildSection(
           context,
           title: 'На устройстве',
-          hasContent: true,
+          hasContent: library.filteredTracks.isNotEmpty,
           onTap: () {
-            // TODO: Navigate to all tracks
+            if (library.tracks.isEmpty) {
+              // Запрашиваем разрешение и сканируем
+              library.scanLocalMusic();
+            } else {
+              // TODO: Navigate to all tracks
+            }
           },
-          child: _buildTrackList(context, library.tracks.take(9).toList()),
+          child: library.filteredTracks.isNotEmpty
+              ? _buildTrackList(context, library.filteredTracks.take(9).toList())
+              : library.searchQuery.isNotEmpty
+                  ? _buildEmptyMessage('Ничего не найдено')
+                  : _buildEmptyMessage('Нажмите для сканирования устройства'),
         ),
         const SizedBox(height: 14), // 🎯 SPACING: Отступ между секциями
         // Загруженные (оффлайн) - всегда в конце

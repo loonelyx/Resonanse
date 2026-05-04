@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../core/audio/local_player_controller.dart';
 import '../core/utils/color_extractor.dart';
+import '../features/library/library_controller.dart';
 import '../features/library/library_screen.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/rooms/rooms_screen.dart';
@@ -29,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   int _selectedTabIndex = 1; // Стартуем с Комнат (центр)
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
   final GlobalKey<ProfileScreenState> _profileKey = GlobalKey<ProfileScreenState>();
+  final TextEditingController _searchController = TextEditingController();
 
   List<Color> _albumColors = <Color>[
     const Color(0xFF141414),
@@ -59,6 +61,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   void dispose() {
     _pageController.dispose();
     _ticker.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -170,112 +173,149 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                 ),
               ),
             ),
-            // Фоновое изображение (закомментировано)
-            // Positioned.fill(
-            //   child: Image.asset(
-            //     'assets/9cd1b1a02951f3d73322033017e7cd7b.jpg',
-            //     fit: BoxFit.cover,
-            //   ),
-            // ),
             Scaffold(
               backgroundColor: Colors.transparent,
-              extendBodyBehindAppBar: true, // Контент за статус-баром
-              extendBody: true, // Контент за навигационной панелью
+              extendBodyBehindAppBar: true,
+              extendBody: true,
               appBar: PreferredSize(
-                preferredSize: const Size.fromHeight(64),
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                        border: Border(
-                          bottom: BorderSide(
-                            color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                            width: UIConstants.borderWidth,
-                          ),
-                        ),
+                preferredSize: Size.fromHeight(64 + MediaQuery.of(context).padding.top),
+                child: Container(
+                  height: 64 + MediaQuery.of(context).padding.top,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                        width: UIConstants.borderWidth,
                       ),
-                      child: SafeArea(
-                        bottom: false,
-                        child: AppBar(
-                        backgroundColor: Colors.transparent,
-                        elevation: 0,
-                        toolbarHeight: 64,
-                        titleSpacing: 16,
-                        title: Transform.translate(
-                          offset: const Offset(2, -6),
-                          child: Text(
-                            'R',
-                            style: TextStyle(
-                              fontSize: 40,
-                              fontWeight: FontWeight.w100,
-                              fontFamily: 'Sonic',
-                              color: _currentLogoColor,
-                            ),
-                          ),
+                    ),
+                  ),
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      child: Container(
+                        color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                        padding: EdgeInsets.only(
+                          top: MediaQuery.of(context).padding.top,
+                          left: 16,
+                          right: 8,
                         ),
-                        actions: isRoomsTab
-                            ? <Widget>[
-                                Transform.translate(
-                                  offset: const Offset(0, -8),
-                                  child: IconButton(
-                                    tooltip: 'Создать комнату',
-                                    onPressed: () {
-                                      _roomsKey.currentState?.showCreateRoomDialog();
-                                    },
-                                    icon: SvgPicture.asset(
-                                      'assets/icon/Add.svg',
-                                      width: 24,
-                                      height: 24,
-                                      colorFilter: const ColorFilter.mode(
-                                        Colors.white,
-                                        BlendMode.srcIn,
-                                      ),
+                        child: Row(
+                          children: <Widget>[
+                            Transform.translate(
+                              offset: const Offset(2, -6),
+                              child: Text(
+                                'R',
+                                style: TextStyle(
+                                  fontSize: 36,
+                                  fontWeight: FontWeight.w100,
+                                  fontFamily: 'Sonic',
+                                  color: _currentLogoColor,
+                                ),
+                              ),
+                            ),
+                            if (isLibraryTab) ...<Widget>[
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Container(
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(0.1),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: Colors.white.withOpacity(0.2),
+                                      width: 1,
                                     ),
                                   ),
-                                ),
-                              ]
-                            : isLibraryTab
-                                ? <Widget>[
-                                    Transform.translate(
-                                      offset: const Offset(0, -8),
-                                      child: IconButton(
-                                        tooltip: 'Поиск',
-                                        onPressed: () {
-                                          // TODO: Implement search
-                                        },
-                                        icon: const Icon(Icons.search, size: 24),
-                                      ),
+                                  child: TextField(
+                                    controller: _searchController,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 14,
                                     ),
-                                  ]
-                                : isProfileTab
-                                    ? <Widget>[
-                                        Transform.translate(
-                                          offset: const Offset(0, -8),
-                                          child: IconButton(
-                                            tooltip: 'Настройки',
-                                            onPressed: () {
-                                              _profileKey.currentState?.toggleSettings();
-                                            },
-                                            icon: SvgPicture.asset(
-                                              'assets/icon/Edit.svg',
-                                              width: 24,
-                                              height: 24,
-                                              colorFilter: const ColorFilter.mode(
-                                                Colors.white,
-                                                BlendMode.srcIn,
+                                    decoration: InputDecoration(
+                                      hintText: 'Поиск треков...',
+                                      hintStyle: TextStyle(
+                                        color: Colors.white.withOpacity(0.5),
+                                        fontSize: 14,
+                                      ),
+                                      prefixIcon: Icon(
+                                        Icons.search,
+                                        color: Colors.white.withOpacity(0.6),
+                                        size: 20,
+                                      ),
+                                      suffixIcon: _searchController.text.isNotEmpty
+                                          ? IconButton(
+                                              icon: Icon(
+                                                Icons.clear,
+                                                color: Colors.white.withOpacity(0.6),
+                                                size: 20,
                                               ),
-                                            ),
-                                          ),
-                                        ),
-                                      ]
-                                    : null,
+                                              onPressed: () {
+                                                _searchController.clear();
+                                                final library = Provider.of<LibraryController>(context, listen: false);
+                                                library.setSearchQuery('');
+                                              },
+                                            )
+                                          : null,
+                                      border: InputBorder.none,
+                                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                    ),
+                                    onChanged: (String value) {
+                                      final library = Provider.of<LibraryController>(context, listen: false);
+                                      library.setSearchQuery(value);
+                                    },
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ] else
+                              const Spacer(),
+                            if (isRoomsTab)
+                              IconButton(
+                                tooltip: 'Создать комнату',
+                                onPressed: () {
+                                  _roomsKey.currentState?.showCreateRoomDialog();
+                                },
+                                icon: SvgPicture.asset(
+                                  'assets/icon/Add.svg',
+                                  width: 24,
+                                  height: 24,
+                                  colorFilter: const ColorFilter.mode(
+                                    Colors.white,
+                                    BlendMode.srcIn,
+                                  ),
+                                ),
+                              )
+                            else if (isLibraryTab)
+                              IconButton(
+                                tooltip: 'Настройки',
+                                onPressed: () {
+                                  // TODO: Open settings
+                                },
+                                icon: const Icon(Icons.settings_outlined, size: 24),
+                              )
+                            else if (isProfileTab)
+                              IconButton(
+                                tooltip: 'Настройки',
+                                onPressed: () {
+                                  _profileKey.currentState?.toggleSettings();
+                                },
+                                icon: SvgPicture.asset(
+                                  'assets/icon/Edit.svg',
+                                  width: 24,
+                                  height: 24,
+                                  colorFilter: const ColorFilter.mode(
+                                    Colors.white,
+                                    BlendMode.srcIn,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
               ),
               body: Column(
             children: <Widget>[
@@ -290,7 +330,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                       child: PageView(
                         controller: _pageController,
                         onPageChanged: _onPageChanged,
-                        physics: const ClampingScrollPhysics(), // 🎯 PHYSICS: Отключаем overscroll эффект на PageView
+                        physics: const ClampingScrollPhysics(),
                         children: <Widget>[
                           ProfileScreen(key: _profileKey),
                           RoomsScreen(key: _roomsKey),
@@ -327,7 +367,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
             ),
             // Mini-player внизу
             Positioned(
-              bottom: 92 + MediaQuery.of(context).padding.bottom, // 92 = высота навигации + отступ системной навигации
+              bottom: 92 + MediaQuery.of(context).padding.bottom,
               left: 0,
               right: 0,
               child: Consumer2<RoomController, LocalPlayerController>(
