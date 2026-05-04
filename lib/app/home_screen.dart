@@ -212,22 +212,14 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                           left: 16,
                           right: 16,
                         ),
-                        child: Row(
+                        child: Stack(
                           children: <Widget>[
-                            Transform.translate(
-                              offset: const Offset(3, -6),
-                              child: Text(
-                                'R',
-                                style: TextStyle(
-                                  fontSize: 38,
-                                  fontWeight: FontWeight.w100,
-                                  fontFamily: 'Sonic',
-                                  color: _currentLogoColor,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
+                            // Поле поиска с фиксированными отступами
+                            Positioned(
+                              left: 60,
+                              right: 60,
+                              top: 0,
+                              bottom: 0,
                               child: Transform.translate(
                                 offset: const Offset(0, -6),
                                 child: GestureDetector(
@@ -266,46 +258,63 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            if (isRoomsTab)
-                              Transform.translate(
-                                offset: const Offset(0, -6),
-                                child: GestureDetector(
-                                  onTap: () {
-                                    _roomsKey.currentState?.showCreateRoomDialog();
-                                  },
-                                  child: SvgPicture.asset(
-                                    'assets/icon/Plus.svg',
-                                    width: 28,
-                                    height: 28,
-                                    colorFilter: ColorFilter.mode(
-                                      _currentLogoColor,
-                                      BlendMode.srcIn,
+                            // Иконки поверх
+                            Row(
+                              children: <Widget>[
+                                Transform.translate(
+                                  offset: const Offset(3, -6),
+                                  child: Text(
+                                    'R',
+                                    style: TextStyle(
+                                      fontSize: 38,
+                                      fontWeight: FontWeight.w100,
+                                      fontFamily: 'Sonic',
+                                      color: _currentLogoColor,
                                     ),
                                   ),
                                 ),
-                              )
-                            else
-                              GestureDetector(
-                                onTap: () {
-                                  if (isProfileTab) {
-                                    _profileKey.currentState?.toggleSettings();
-                                  } else {
-                                    // TODO: Open general settings
-                                  }
-                                },
-                                child: isProfileTab
-                                    ? SvgPicture.asset(
-                                        'assets/icon/Edit.svg',
-                                        width: 24,
-                                        height: 24,
-                                        colorFilter: const ColorFilter.mode(
+                                const Spacer(),
+                                if (isRoomsTab)
+                                  Transform.translate(
+                                    offset: const Offset(0, -6),
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        _roomsKey.currentState?.showCreateRoomDialog();
+                                      },
+                                      child: SvgPicture.asset(
+                                        'assets/icon/Plus.svg',
+                                        width: 28,
+                                        height: 28,
+                                        colorFilter: ColorFilter.mode(
+                                          _currentLogoColor,
+                                          BlendMode.srcIn,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  GestureDetector(
+                                    onTap: () {
+                                      if (isProfileTab) {
+                                        _profileKey.currentState?.toggleSettings();
+                                      } else {
+                                        // TODO: Open general settings
+                                      }
+                                    },
+                                    child: isProfileTab
+                                        ? SvgPicture.asset(
+                                            'assets/icon/Edit.svg',
+                                            width: 24,
+                                            height: 24,
+                                            colorFilter: const ColorFilter.mode(
                                           Colors.white,
                                           BlendMode.srcIn,
                                         ),
                                       )
                                     : const Icon(Icons.settings_outlined, size: 24, color: Colors.white),
-                              ),
+                                  ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
