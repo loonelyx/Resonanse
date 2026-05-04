@@ -134,12 +134,15 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     child: child,
                   );
                 },
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                    child: Container(
-                      color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                      child: _buildSearchResults(),
+                child: GestureDetector(
+                  onTap: _closeOverlay,
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      child: Container(
+                        color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
+                        child: _buildSearchResults(),
+                      ),
                     ),
                   ),
                 ),
@@ -156,9 +159,12 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final List<Map<String, String>> recentItems = <Map<String, String>>[];
     // Пример: recentItems = [{'name': 'User 1', 'subtitle': 'Был в комнате "Chill"'}];
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: <Widget>[
+    return GestureDetector(
+      behavior: HitTestBehavior.deferToChild,
+      onTap: () {}, // Пустой обработчик, чтобы не закрывать при тапе на элементы
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: <Widget>[
         // Секция "Недавние" (показывается только если есть реальные данные)
         if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
           _buildSectionHeader('Недавние'),
@@ -214,6 +220,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
           ),
         ],
       ],
+      ),
     );
   }
 

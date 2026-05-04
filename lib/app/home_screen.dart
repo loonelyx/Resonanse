@@ -233,11 +233,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 child: Container(
                                   height: 40,
                                   decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.1),
+                                    color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
                                     borderRadius: BorderRadius.circular(20),
                                     border: Border.all(
-                                      color: Colors.white.withOpacity(0.2),
-                                      width: 1,
+                                      color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                      width: UIConstants.borderWidth,
                                     ),
                                   ),
                                   child: Row(
