@@ -270,14 +270,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             if (isRoomsTab)
                               Transform.translate(
                                 offset: const Offset(0, -6),
-                                child: IconButton(
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  tooltip: 'Создать комнату',
-                                  onPressed: () {
+                                child: GestureDetector(
+                                  onTap: () {
                                     _roomsKey.currentState?.showCreateRoomDialog();
                                   },
-                                  icon: SvgPicture.asset(
+                                  child: SvgPicture.asset(
                                     'assets/icon/Plus.svg',
                                     width: 28,
                                     height: 28,
@@ -289,18 +286,15 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               )
                             else
-                              IconButton(
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(),
-                                tooltip: 'Настройки',
-                                onPressed: () {
+                              GestureDetector(
+                                onTap: () {
                                   if (isProfileTab) {
                                     _profileKey.currentState?.toggleSettings();
                                   } else {
                                     // TODO: Open general settings
                                   }
                                 },
-                                icon: isProfileTab
+                                child: isProfileTab
                                     ? SvgPicture.asset(
                                         'assets/icon/Edit.svg',
                                         width: 24,
@@ -310,7 +304,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                           BlendMode.srcIn,
                                         ),
                                       )
-                                    : const Icon(Icons.settings_outlined, size: 24),
+                                    : const Icon(Icons.settings_outlined, size: 24, color: Colors.white),
                               ),
                           ],
                         ),
