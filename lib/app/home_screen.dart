@@ -218,41 +218,42 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             Positioned(
                               left: 60,
                               right: 60,
-                              top: 0,
-                              bottom: 0,
-                              child: Transform.translate(
-                                offset: const Offset(0, -6),
-                                child: GestureDetector(
-                                  onTap: _openSearchOverlay,
-                                  child: Container(
-                                    height: 40,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
-                                      borderRadius: BorderRadius.circular(20),
-                                      border: Border.all(
-                                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                                        width: UIConstants.borderWidth,
+                              child: Align(
+                                alignment: Alignment.center,
+                                child: Transform.translate(
+                                  offset: const Offset(0, -6),
+                                  child: GestureDetector(
+                                    onTap: _openSearchOverlay,
+                                    child: Container(
+                                      height: 40,
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(
+                                          color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                          width: UIConstants.borderWidth,
+                                        ),
                                       ),
-                                    ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        Padding(
-                                          padding: const EdgeInsets.only(left: 12),
-                                          child: Icon(
-                                            Icons.search,
-                                            color: Colors.white.withOpacity(0.6),
-                                            size: 20,
+                                      child: Row(
+                                        children: <Widget>[
+                                          Padding(
+                                            padding: const EdgeInsets.only(left: 12),
+                                            child: Icon(
+                                              Icons.search,
+                                              color: Colors.white.withOpacity(0.6),
+                                              size: 20,
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          'Поиск...',
-                                          style: TextStyle(
-                                            color: Colors.white.withOpacity(0.5),
-                                            fontSize: 14,
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            'Поиск...',
+                                            style: TextStyle(
+                                              color: Colors.white.withOpacity(0.5),
+                                              fontSize: 14,
+                                            ),
                                           ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
