@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
@@ -32,6 +33,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
   final GlobalKey<ProfileScreenState> _profileKey = GlobalKey<ProfileScreenState>();
   bool _isSearchOverlayOpen = false;
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
 
   List<Color> _albumColors = <Color>[
     const Color(0xFF141414),
@@ -62,6 +65,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   void dispose() {
     _pageController.dispose();
     _ticker.dispose();
+    _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
@@ -137,9 +142,17 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         opaque: false,
       ),
     ).then((_) {
+      _searchFocusNode.unfocus();
       setState(() {
         _isSearchOverlayOpen = false;
       });
+    });
+
+    // Активируем фокус после того как overlay отрисовался
+    Future.delayed(const Duration(milliseconds: 500), () {
+      if (_isSearchOverlayOpen) {
+        _searchFocusNode.requestFocus();
+      }
     });
   }
 
@@ -197,6 +210,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
             ),
             Scaffold(
               backgroundColor: Colors.transparent,
+              resizeToAvoidBottomInset: false, // Игнорируем клавиатуру
               extendBodyBehindAppBar: true,
               extendBody: true,
               appBar: PreferredSize(
@@ -232,43 +246,72 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               top: _isSearchOverlayOpen ? 9 : 12,
                               child: Transform.translate(
                                 offset: const Offset(0, -6),
-                                child: GestureDetector(
-                                  onTap: _openSearchOverlay,
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 250),
-                                    curve: Curves.easeInOut,
-                                    height: _isSearchOverlayOpen ? 46 : 40,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
-                                      borderRadius: BorderRadius.circular(_isSearchOverlayOpen ? 23 : 20),
-                                      border: Border.all(
-                                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                                        width: UIConstants.borderWidth,
-                                      ),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 250),
+                                  curve: Curves.easeInOut,
+                                  height: _isSearchOverlayOpen ? 46 : 40,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                                    borderRadius: BorderRadius.circular(_isSearchOverlayOpen ? 23 : 20),
+                                    border: Border.all(
+                                      color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                      width: UIConstants.borderWidth,
                                     ),
-                                    child: Row(
-                                      children: <Widget>[
-                                        Padding(
-                                          padding: const EdgeInsets.only(left: 12),
-                                          child: Icon(
-                                            Icons.search,
-                                            color: Colors.white.withOpacity(0.6),
-                                            size: 20,
-                                          ),
+                                  ),
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      if (!_isSearchOverlayOpen) {
+                                        _openSearchOverlay();
+                                      }
+                                    },
+                                    child: AbsorbPointer(
+                                      absorbing: !_isSearchOverlayOpen,
+                                  child: Row(
+                                    children: <Widget>[
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 12),
+                                        child: Icon(
+                                          Icons.search,
+                                          color: Colors.white.withOpacity(0.6),
+                                          size: 20,
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          'Поиск...',
-                                          style: TextStyle(
-                                            color: Colors.white.withOpacity(0.5),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: _searchController,
+                                          focusNode: _searchFocusNode,
+                                          readOnly: !_isSearchOverlayOpen,
+                                          enableInteractiveSelection: _isSearchOverlayOpen,
+                                          style: const TextStyle(
+                                            color: Colors.white,
                                             fontSize: 14,
                                           ),
+                                          decoration: const InputDecoration(
+                                            hintText: 'Поиск...',
+                                            hintStyle: TextStyle(
+                                              color: Color(0x80FFFFFF),
+                                              fontSize: 14,
+                                            ),
+                                            border: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                            disabledBorder: InputBorder.none,
+                                            errorBorder: InputBorder.none,
+                                            focusedErrorBorder: InputBorder.none,
+                                            isDense: true,
+                                            contentPadding: EdgeInsets.zero,
+                                            filled: false,
+                                          ),
                                         ),
-                                      ],
-                                    ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
+                            ),
+                            ),
                             ),
                             // Иконки поверх
                             Row(

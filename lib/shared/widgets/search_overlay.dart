@@ -14,8 +14,6 @@ class SearchOverlay extends StatefulWidget {
 }
 
 class _SearchOverlayState extends State<SearchOverlay> {
-  final TextEditingController _searchController = TextEditingController();
-  final FocusNode _focusNode = FocusNode();
   int _selectedCategoryIndex = 0;
 
   final List<String> _categories = <String>[
@@ -30,16 +28,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
   @override
   void initState() {
     super.initState();
-    // Автофокус на поле поиска при открытии
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _focusNode.requestFocus();
-    });
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
-    _focusNode.dispose();
     super.dispose();
   }
 
@@ -51,15 +43,16 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Widget build(BuildContext context) {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
-    final double searchFieldTop = topPadding + 9 - 6; // top padding + позиция AnimatedPositioned + Transform offset
-    final double searchFieldHeight = 46; // Увеличенная высота при открытом overlay
-    final double searchFieldLeft = 16 + 57; // AppBar padding + AnimatedPositioned left
-    final double searchFieldRight = 16 + 57; // AppBar padding + AnimatedPositioned right
+    final double searchFieldTop = topPadding + 9 - 6; // Увеличенное состояние: top 9 + offset -6
+    final double searchFieldHeight = 46; // Увеличенная высота
+    final double searchFieldLeft = 16 + 57; // AppBar padding + left из увеличенного состояния
+    final double searchFieldRight = 16 + 57; // AppBar padding + right из увеличенного состояния
 
     return PopScope(
       canPop: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
+        resizeToAvoidBottomInset: false, // Игнорируем клавиатуру
         body: Stack(
           children: <Widget>[
             // Размытие всего экрана КРОМЕ поля поиска
@@ -90,42 +83,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
-            // Невидимый TextField поверх поля поиска для ввода
-            Positioned(
-              left: searchFieldLeft,
-              right: searchFieldRight,
-              top: searchFieldTop,
-              height: searchFieldHeight,
-              child: AnimatedBuilder(
-                animation: widget.animation,
-                builder: (BuildContext context, Widget? child) {
-                  return Opacity(
-                    opacity: widget.animation.value,
-                    child: child,
-                  );
-                },
-                child: TextField(
-                  controller: _searchController,
-                  focusNode: _focusNode,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 14,
-                  ),
-                  decoration: InputDecoration(
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.only(left: 44, right: 12, top: 12, bottom: 12),
-                    hintText: '',
-                    hintStyle: TextStyle(
-                      color: Colors.white.withOpacity(0.5),
-                      fontSize: 14,
-                    ),
-                  ),
-                  onChanged: (String value) {
-                    setState(() {});
-                  },
                 ),
               ),
             ),
@@ -223,59 +180,37 @@ class _SearchOverlayState extends State<SearchOverlay> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
-            // Секция "Недавние" (показывается только если есть реальные данные)
-            if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
-              _buildSectionHeader('Недавние'),
-              ...recentItems.map((Map<String, String> item) =>
-                _buildResultItem(item['name']!, item['subtitle']!, Icons.person)
-              ),
-              const SizedBox(height: 24),
-            ],
             // Результаты поиска в зависимости от выбранной категории
-            if (_searchController.text.isNotEmpty) ...<Widget>[
-              if (_selectedCategoryIndex == 0) ...<Widget>[
-                // Люди
-                _buildSectionHeader('Люди'),
-                _buildResultItem('User 1', 'В сети', Icons.person),
-                _buildResultItem('User 2', 'Не в сети', Icons.person),
-              ] else if (_selectedCategoryIndex == 1) ...<Widget>[
-                // Треки
-                _buildSectionHeader('Треки'),
-                _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
-                _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
-              ] else if (_selectedCategoryIndex == 2) ...<Widget>[
-                // Комнаты
-                _buildSectionHeader('Комнаты'),
-                _buildResultItem('Room 1', '5 участников', Icons.people),
-                _buildResultItem('Room 2', '3 участника', Icons.people),
-              ] else if (_selectedCategoryIndex == 3) ...<Widget>[
-                // Плейлисты
-                _buildSectionHeader('Плейлисты'),
-                _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
-                _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
-              ] else if (_selectedCategoryIndex == 4) ...<Widget>[
-                // Исполнители
-                _buildSectionHeader('Исполнители'),
-                _buildResultItem('Artist 1', '50 треков', Icons.mic),
-                _buildResultItem('Artist 2', '30 треков', Icons.mic),
-              ] else if (_selectedCategoryIndex == 5) ...<Widget>[
-                // Альбомы
-                _buildSectionHeader('Альбомы'),
-                _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
-                _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
-              ],
-            ] else if (recentItems.isEmpty) ...<Widget>[
-              // Если нет недавних и нет ввода - показываем подсказку
-              const SizedBox(height: 100),
-              Center(
-                child: Text(
-                  'Начните ввод для поиска',
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.5),
-                    fontSize: 16,
-                  ),
-                ),
-              ),
+            if (_selectedCategoryIndex == 0) ...<Widget>[
+              // Люди
+              _buildSectionHeader('Люди'),
+              _buildResultItem('User 1', 'В сети', Icons.person),
+              _buildResultItem('User 2', 'Не в сети', Icons.person),
+            ] else if (_selectedCategoryIndex == 1) ...<Widget>[
+              // Треки
+              _buildSectionHeader('Треки'),
+              _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
+              _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
+            ] else if (_selectedCategoryIndex == 2) ...<Widget>[
+              // Комнаты
+              _buildSectionHeader('Комнаты'),
+              _buildResultItem('Room 1', '5 участников', Icons.people),
+              _buildResultItem('Room 2', '3 участника', Icons.people),
+            ] else if (_selectedCategoryIndex == 3) ...<Widget>[
+              // Плейлисты
+              _buildSectionHeader('Плейлисты'),
+              _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
+              _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
+            ] else if (_selectedCategoryIndex == 4) ...<Widget>[
+              // Исполнители
+              _buildSectionHeader('Исполнители'),
+              _buildResultItem('Artist 1', '50 треков', Icons.mic),
+              _buildResultItem('Artist 2', '30 треков', Icons.mic),
+            ] else if (_selectedCategoryIndex == 5) ...<Widget>[
+              // Альбомы
+              _buildSectionHeader('Альбомы'),
+              _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
+              _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
             ],
           ],
         );
