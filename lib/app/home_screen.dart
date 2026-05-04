@@ -16,6 +16,7 @@ import '../features/rooms/room_controller.dart';
 import '../shared/widgets/mini_player.dart';
 import '../shared/widgets/custom_navigation_bar.dart';
 import '../shared/widgets/shader_background.dart';
+import '../shared/widgets/search_overlay.dart';
 import 'constants.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -30,8 +31,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   int _selectedTabIndex = 1; // Стартуем с Комнат (центр)
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
   final GlobalKey<ProfileScreenState> _profileKey = GlobalKey<ProfileScreenState>();
-  final TextEditingController _searchController = TextEditingController();
-  int _searchCategoryIndex = 0; // 0 = Все, 1 = Первая категория, 2 = Вторая, и т.д.
 
   List<Color> _albumColors = <Color>[
     const Color(0xFF141414),
@@ -62,7 +61,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   void dispose() {
     _pageController.dispose();
     _ticker.dispose();
-    _searchController.dispose();
     super.dispose();
   }
 
@@ -119,52 +117,22 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     setState(() {
       _selectedTabIndex = index;
       print('Page changed to: $index');
-      // Очищаем поиск при смене вкладки
-      _searchController.clear();
-      _searchCategoryIndex = 0;
-      _handleSearchClear();
     });
   }
 
-  List<String> _getSearchCategories() {
-    if (_selectedTabIndex == 0) {
-      // Профиль
-      return <String>['Все', 'Друзья', 'Недавние'];
-    } else if (_selectedTabIndex == 1) {
-      // Комнаты
-      return <String>['Все', 'Активные', 'Мои'];
-    } else {
-      // Библиотека
-      return <String>['Все', 'Треки', 'Плейлисты'];
-    }
-  }
-
-  void _handleSearchChange(String value) {
-    if (_selectedTabIndex == 2) {
-      // Библиотека - поиск треков
-      final library = Provider.of<LibraryController>(context, listen: false);
-      library.setSearchQuery(value);
-    } else if (_selectedTabIndex == 1) {
-      // Комнаты - поиск комнат (TODO)
-      // final rooms = Provider.of<RoomController>(context, listen: false);
-      // rooms.setSearchQuery(value);
-    } else if (_selectedTabIndex == 0) {
-      // Профиль - поиск друзей (TODO)
-      // final profile = Provider.of<ProfileController>(context, listen: false);
-      // profile.setSearchQuery(value);
-    }
-  }
-
-  void _handleSearchClear() {
-    if (_selectedTabIndex == 2) {
-      // Библиотека
-      final library = Provider.of<LibraryController>(context, listen: false);
-      library.setSearchQuery('');
-    } else if (_selectedTabIndex == 1) {
-      // Комнаты (TODO)
-    } else if (_selectedTabIndex == 0) {
-      // Профиль (TODO)
-    }
+  void _openSearchOverlay() {
+    Navigator.of(context).push(
+      PageRouteBuilder<void>(
+        pageBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
+          return const SearchOverlay();
+        },
+        transitionsBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+          return child;
+        },
+        opaque: false,
+        barrierColor: Colors.transparent,
+      ),
+    );
   }
 
   Widget _buildNavIcon(String assetPath, {required bool selected}) {
@@ -259,66 +227,12 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Container(
-                                height: 40,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.1),
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: Colors.white.withOpacity(0.2),
-                                    width: 1,
-                                  ),
-                                ),
-                                child: TextField(
-                                  controller: _searchController,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                  ),
-                                  decoration: InputDecoration(
-                                    hintText: isProfileTab
-                                        ? 'Поиск друзей...'
-                                        : isRoomsTab
-                                            ? 'Поиск комнат...'
-                                            : 'Поиск треков...',
-                                    hintStyle: TextStyle(
-                                      color: Colors.white.withOpacity(0.5),
-                                      fontSize: 14,
-                                    ),
-                                    prefixIcon: Icon(
-                                      Icons.search,
-                                      color: Colors.white.withOpacity(0.6),
-                                      size: 20,
-                                    ),
-                                    suffixIcon: _searchController.text.isNotEmpty
-                                        ? IconButton(
-                                            icon: Icon(
-                                              Icons.clear,
-                                              color: Colors.white.withOpacity(0.6),
-                                              size: 20,
-                                            ),
-                                            onPressed: () {
-                                              setState(() {
-                                                _searchController.clear();
-                                                _searchCategoryIndex = 0;
-                                              });
-                                              _handleSearchClear();
-                                            },
-                                          )
-                                        : null,
-                                    border: InputBorder.none,
-                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                  ),
-                                  onChanged: (String value) {
-                                    setState(() {});
-                                    _handleSearchChange(value);
-                                  },
-                                ),
-                              ),
+                            const Spacer(),
+                            IconButton(
+                              tooltip: 'Поиск',
+                              onPressed: _openSearchOverlay,
+                              icon: const Icon(Icons.search, size: 24),
                             ),
-                            const SizedBox(width: 8),
                             if (isRoomsTab)
                               IconButton(
                                 tooltip: 'Создать комнату',
@@ -366,70 +280,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               ),
               body: Column(
             children: <Widget>[
-              // Категории поиска (показываются только если есть текст в поиске)
-              if (_searchController.text.isNotEmpty)
-                Container(
-                  height: 48,
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                        width: UIConstants.borderWidth,
-                      ),
-                    ),
-                  ),
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                      child: Container(
-                        color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                        child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          itemCount: _getSearchCategories().length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final bool isSelected = _searchCategoryIndex == index;
-                            return Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: GestureDetector(
-                                onTap: () {
-                                  setState(() {
-                                    _searchCategoryIndex = index;
-                                  });
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? Colors.white.withOpacity(0.2)
-                                        : Colors.white.withOpacity(0.05),
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? Colors.white.withOpacity(0.3)
-                                          : Colors.white.withOpacity(0.1),
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      _getSearchCategories()[index],
-                                      style: TextStyle(
-                                        color: isSelected ? Colors.white : Colors.white70,
-                                        fontSize: 14,
-                                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               Expanded(
                 child: Consumer2<RoomController, LocalPlayerController>(
                   builder: (BuildContext context, RoomController roomController, LocalPlayerController localPlayer, Widget? child) {
