@@ -118,7 +118,38 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     setState(() {
       _selectedTabIndex = index;
       print('Page changed to: $index');
+      // Очищаем поиск при смене вкладки
+      _searchController.clear();
+      _handleSearchClear();
     });
+  }
+
+  void _handleSearchChange(String value) {
+    if (_selectedTabIndex == 2) {
+      // Библиотека - поиск треков
+      final library = Provider.of<LibraryController>(context, listen: false);
+      library.setSearchQuery(value);
+    } else if (_selectedTabIndex == 1) {
+      // Комнаты - поиск комнат (TODO)
+      // final rooms = Provider.of<RoomController>(context, listen: false);
+      // rooms.setSearchQuery(value);
+    } else if (_selectedTabIndex == 0) {
+      // Профиль - поиск друзей (TODO)
+      // final profile = Provider.of<ProfileController>(context, listen: false);
+      // profile.setSearchQuery(value);
+    }
+  }
+
+  void _handleSearchClear() {
+    if (_selectedTabIndex == 2) {
+      // Библиотека
+      final library = Provider.of<LibraryController>(context, listen: false);
+      library.setSearchQuery('');
+    } else if (_selectedTabIndex == 1) {
+      // Комнаты (TODO)
+    } else if (_selectedTabIndex == 0) {
+      // Профиль (TODO)
+    }
   }
 
   Widget _buildNavIcon(String assetPath, {required bool selected}) {
@@ -213,63 +244,65 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 ),
                               ),
                             ),
-                            if (isLibraryTab) ...<Widget>[
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Container(
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.1),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                      color: Colors.white.withOpacity(0.2),
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: TextField(
-                                    controller: _searchController,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 14,
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: 'Поиск треков...',
-                                      hintStyle: TextStyle(
-                                        color: Colors.white.withOpacity(0.5),
-                                        fontSize: 14,
-                                      ),
-                                      prefixIcon: Icon(
-                                        Icons.search,
-                                        color: Colors.white.withOpacity(0.6),
-                                        size: 20,
-                                      ),
-                                      suffixIcon: _searchController.text.isNotEmpty
-                                          ? IconButton(
-                                              icon: Icon(
-                                                Icons.clear,
-                                                color: Colors.white.withOpacity(0.6),
-                                                size: 20,
-                                              ),
-                                              onPressed: () {
-                                                _searchController.clear();
-                                                final library = Provider.of<LibraryController>(context, listen: false);
-                                                library.setSearchQuery('');
-                                              },
-                                            )
-                                          : null,
-                                      border: InputBorder.none,
-                                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                                    ),
-                                    onChanged: (String value) {
-                                      final library = Provider.of<LibraryController>(context, listen: false);
-                                      library.setSearchQuery(value);
-                                    },
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Container(
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(0.1),
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(
+                                    color: Colors.white.withOpacity(0.2),
+                                    width: 1,
                                   ),
                                 ),
+                                child: TextField(
+                                  controller: _searchController,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                  ),
+                                  decoration: InputDecoration(
+                                    hintText: isProfileTab
+                                        ? 'Поиск друзей...'
+                                        : isRoomsTab
+                                            ? 'Поиск комнат...'
+                                            : 'Поиск треков...',
+                                    hintStyle: TextStyle(
+                                      color: Colors.white.withOpacity(0.5),
+                                      fontSize: 14,
+                                    ),
+                                    prefixIcon: Icon(
+                                      Icons.search,
+                                      color: Colors.white.withOpacity(0.6),
+                                      size: 20,
+                                    ),
+                                    suffixIcon: _searchController.text.isNotEmpty
+                                        ? IconButton(
+                                            icon: Icon(
+                                              Icons.clear,
+                                              color: Colors.white.withOpacity(0.6),
+                                              size: 20,
+                                            ),
+                                            onPressed: () {
+                                              setState(() {
+                                                _searchController.clear();
+                                              });
+                                              _handleSearchClear();
+                                            },
+                                          )
+                                        : null,
+                                    border: InputBorder.none,
+                                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                  ),
+                                  onChanged: (String value) {
+                                    setState(() {});
+                                    _handleSearchChange(value);
+                                  },
+                                ),
                               ),
-                              const SizedBox(width: 8),
-                            ] else
-                              const Spacer(),
+                            ),
+                            const SizedBox(width: 8),
                             if (isRoomsTab)
                               IconButton(
                                 tooltip: 'Создать комнату',
@@ -286,29 +319,27 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                   ),
                                 ),
                               )
-                            else if (isLibraryTab)
+                            else
                               IconButton(
                                 tooltip: 'Настройки',
                                 onPressed: () {
-                                  // TODO: Open settings
+                                  if (isProfileTab) {
+                                    _profileKey.currentState?.toggleSettings();
+                                  } else {
+                                    // TODO: Open general settings
+                                  }
                                 },
-                                icon: const Icon(Icons.settings_outlined, size: 24),
-                              )
-                            else if (isProfileTab)
-                              IconButton(
-                                tooltip: 'Настройки',
-                                onPressed: () {
-                                  _profileKey.currentState?.toggleSettings();
-                                },
-                                icon: SvgPicture.asset(
-                                  'assets/icon/Edit.svg',
-                                  width: 24,
-                                  height: 24,
-                                  colorFilter: const ColorFilter.mode(
-                                    Colors.white,
-                                    BlendMode.srcIn,
-                                  ),
-                                ),
+                                icon: isProfileTab
+                                    ? SvgPicture.asset(
+                                        'assets/icon/Edit.svg',
+                                        width: 24,
+                                        height: 24,
+                                        colorFilter: const ColorFilter.mode(
+                                          Colors.white,
+                                          BlendMode.srcIn,
+                                        ),
+                                      )
+                                    : const Icon(Icons.settings_outlined, size: 24),
                               ),
                           ],
                         ),
