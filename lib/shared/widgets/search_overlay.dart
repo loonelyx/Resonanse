@@ -226,90 +226,89 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                   ),
                   // Сегментированный контроль (категории)
                   FadeTransition(
-                      opacity: _fadeAnimation,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(
-                              color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                              width: UIConstants.borderWidth,
-                            ),
+                    opacity: _fadeAnimation,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          bottom: BorderSide(
+                            color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                            width: UIConstants.borderWidth,
                           ),
                         ),
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      ),
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                          child: Container(
+                            color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                             child: Container(
-                              color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                              child: Container(
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.05),
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: Colors.white.withOpacity(0.1),
-                                    width: 1,
-                                  ),
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.05),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(0.1),
+                                  width: 1,
                                 ),
-                                child: ListView.builder(
-                                  scrollDirection: Axis.horizontal,
-                                  itemCount: _categories.length,
-                                  itemBuilder: (BuildContext context, int index) {
-                                    final bool isSelected = _selectedCategoryIndex == index;
+                              ),
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: _categories.length,
+                                itemBuilder: (BuildContext context, int index) {
+                                  final bool isSelected = _selectedCategoryIndex == index;
 
-                                    return GestureDetector(
-                                      onTap: () {
-                                        setState(() {
-                                          _selectedCategoryIndex = index;
-                                        });
-                                      },
-                                      child: Container(
-                                        margin: const EdgeInsets.all(2),
-                                        padding: const EdgeInsets.symmetric(horizontal: 20),
-                                        decoration: BoxDecoration(
-                                          color: isSelected
-                                              ? Colors.white.withOpacity(0.2)
-                                              : Colors.transparent,
-                                          borderRadius: BorderRadius.circular(8),
-                                        ),
-                                        child: Center(
-                                          child: Text(
-                                            _categories[index],
-                                            style: TextStyle(
-                                              color: isSelected ? Colors.white : Colors.white60,
-                                              fontSize: 13,
-                                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                                            ),
+                                  return GestureDetector(
+                                    onTap: () {
+                                      setState(() {
+                                        _selectedCategoryIndex = index;
+                                      });
+                                    },
+                                    child: Container(
+                                      margin: const EdgeInsets.all(2),
+                                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? Colors.white.withOpacity(0.2)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          _categories[index],
+                                          style: TextStyle(
+                                            color: isSelected ? Colors.white : Colors.white60,
+                                            fontSize: 13,
+                                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                                           ),
                                         ),
                                       ),
-                                    );
-                                  },
-                                ),
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
+                  ),
                   // Результаты поиска
                   Expanded(
-                      child: FadeTransition(
-                        opacity: _fadeAnimation,
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                            child: Container(
-                              color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                              child: _buildSearchResults(),
-                            ),
+                    child: FadeTransition(
+                      opacity: _fadeAnimation,
+                      child: ClipRect(
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                          child: Container(
+                            color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
+                            child: _buildSearchResults(),
                           ),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
