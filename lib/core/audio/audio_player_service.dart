@@ -43,6 +43,15 @@ class AudioPlayerService {
     _player.playingStream.listen((bool playing) {
       _localPlayerController.updatePlayingState(playing);
     });
+
+    // Подписываемся на завершение трека для автоматического переключения
+    _player.playerStateStream.listen((PlayerState state) {
+      // Когда трек завершился (processingState == completed), автоматически переключаемся на следующий
+      if (state.processingState == ProcessingState.completed) {
+        debugPrint('[AudioPlayerService] Track completed, switching to next');
+        skipToNext();
+      }
+    });
   }
 
   /// Воспроизвести локальный трек
