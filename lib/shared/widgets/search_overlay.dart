@@ -96,19 +96,18 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       child: child,
                     );
                   },
-                  child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                child: Container(
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.05),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                            color: Colors.white.withOpacity(0.1),
-                            width: 1,
-                          ),
-                        ),
-                        child: ListView.builder(
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withOpacity(0.05),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: Colors.white.withOpacity(0.1),
+                        width: 1,
+                      ),
+                    ),
+                    child: ListView.builder(
                           scrollDirection: Axis.horizontal,
                           itemCount: _categories.length,
                           itemBuilder: (BuildContext context, int index) {
@@ -144,8 +143,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                           },
                         ),
                       ),
-                    ),
-                  ),
+                ),
             // Результаты поиска
             Expanded(
               child: AnimatedBuilder(
