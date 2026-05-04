@@ -40,8 +40,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Widget build(BuildContext context) {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
-    final double searchFieldTop = topPadding + 12 - 6; // top padding + позиция в AppBar + Transform offset
+    final double searchFieldTop = topPadding + 12 - 6; // top padding + позиция Positioned + Transform offset
     final double searchFieldHeight = 40;
+    final double searchFieldLeft = 16 + 60; // AppBar padding + Positioned left
+    final double searchFieldRight = 16 + 60; // AppBar padding + Positioned right
 
     return PopScope(
       canPop: true,
@@ -63,8 +65,8 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   clipper: SearchFieldClipper(
                     searchFieldTop: searchFieldTop,
                     searchFieldHeight: searchFieldHeight,
-                    searchFieldLeft: 60,
-                    searchFieldRight: 60,
+                    searchFieldLeft: searchFieldLeft,
+                    searchFieldRight: searchFieldRight,
                   ),
                   child: ClipRect(
                     child: BackdropFilter(
