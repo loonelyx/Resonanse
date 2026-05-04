@@ -293,8 +293,8 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                         ),
                       ),
                     ),
-                    // Результаты поиска
-                    Expanded(
+                  // Результаты поиска
+                  Expanded(
                       child: FadeTransition(
                         opacity: _fadeAnimation,
                         child: ClipRect(
