@@ -58,27 +58,18 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   child: child,
                 );
               },
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(
-                      color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                      width: UIConstants.borderWidth,
-                    ),
-                  ),
-                ),
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+              child: ClipRect(
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                  child: Container(
+                    color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     child: Container(
-                      color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      child: Container(
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.05),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.05),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
                             color: Colors.white.withOpacity(0.1),
                             width: 1,
                           ),
@@ -123,7 +114,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   ),
                 ),
               ),
-            ),
             // Результаты поиска
             Expanded(
               child: AnimatedBuilder(
