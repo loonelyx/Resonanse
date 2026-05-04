@@ -47,10 +47,109 @@ class _SearchOverlayState extends State<SearchOverlay> {
         backgroundColor: Colors.transparent,
         body: Stack(
           children: <Widget>[
+            // Полноэкранное размытие всего что под overlay
+            Positioned.fill(
+              child: AnimatedBuilder(
+                animation: widget.animation,
+                builder: (BuildContext context, Widget? child) {
+                  return Opacity(
+                    opacity: widget.animation.value,
+                    child: child,
+                  );
+                },
+                child: ClipRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(
+                      sigmaX: UIConstants.blurSigma * 2,
+                      sigmaY: UIConstants.blurSigma * 2,
+                    ),
+                    child: Container(
+                      color: Colors.black.withOpacity(0.3),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // Контент overlay поверх размытия
             Column(
               children: <Widget>[
-                // Пустое место под AppBar (он остаётся на месте)
-                SizedBox(height: appBarHeight),
+                // AppBar с полем поиска
+                Container(
+                  height: appBarHeight,
+                  padding: EdgeInsets.only(
+                    top: topPadding,
+                    left: 16,
+                    right: 16,
+                  ),
+                  child: AnimatedBuilder(
+                    animation: widget.animation,
+                    builder: (BuildContext context, Widget? child) {
+                      return Opacity(
+                        opacity: widget.animation.value,
+                        child: child,
+                      );
+                    },
+                    child: Row(
+                      children: <Widget>[
+                        const SizedBox(width: 44), // Место под лого
+                        Expanded(
+                          child: Transform.translate(
+                            offset: const Offset(0, -6),
+                            child: Container(
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                  width: UIConstants.borderWidth,
+                                ),
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Padding(
+                                    padding: const EdgeInsets.only(left: 12),
+                                    child: Icon(
+                                      Icons.search,
+                                      color: Colors.white.withOpacity(0.6),
+                                      size: 20,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _searchController,
+                                      autofocus: true,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 14,
+                                      ),
+                                      decoration: InputDecoration(
+                                        hintText: 'Поиск...',
+                                        hintStyle: TextStyle(
+                                          color: Colors.white.withOpacity(0.5),
+                                          fontSize: 14,
+                                        ),
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                      ),
+                                      onChanged: (String value) {
+                                        setState(() {});
+                                      },
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 44), // Место под иконку
+                      ],
+                    ),
+                  ),
+                ),
                 // Сегментированный контроль (категории)
                 AnimatedBuilder(
                   animation: widget.animation,
@@ -135,33 +234,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
               ),
             ),
           ],
-        ),
-        // Размытие AppBar (кроме поля поиска)
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: appBarHeight,
-          child: AnimatedBuilder(
-            animation: widget.animation,
-            builder: (BuildContext context, Widget? child) {
-              return Opacity(
-                opacity: widget.animation.value,
-                child: child,
-              );
-            },
-            child: ClipRect(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: UIConstants.blurSigma * 2,
-                  sigmaY: UIConstants.blurSigma * 2,
-                ),
-                child: Container(
-                  color: Colors.black.withOpacity(0.1),
-                ),
-              ),
-            ),
-          ),
         ),
       ],
     ),
