@@ -156,15 +156,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                 },
                 child: GestureDetector(
                   onTap: _closeOverlay,
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                      child: Container(
-                        color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                        child: _buildSearchResults(),
-                      ),
-                    ),
-                  ),
+                  child: _buildSearchResults(),
                 ),
               ),
             ),
