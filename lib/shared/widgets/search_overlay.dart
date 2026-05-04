@@ -225,6 +225,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
             ],
           ],
         ),
+      ],
     );
   }
 
