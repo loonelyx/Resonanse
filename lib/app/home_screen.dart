@@ -31,6 +31,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
   final GlobalKey<ProfileScreenState> _profileKey = GlobalKey<ProfileScreenState>();
   final TextEditingController _searchController = TextEditingController();
+  int _searchCategoryIndex = 0; // 0 = Все, 1 = Первая категория, 2 = Вторая, и т.д.
 
   List<Color> _albumColors = <Color>[
     const Color(0xFF141414),
@@ -120,8 +121,22 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
       print('Page changed to: $index');
       // Очищаем поиск при смене вкладки
       _searchController.clear();
+      _searchCategoryIndex = 0;
       _handleSearchClear();
     });
+  }
+
+  List<String> _getSearchCategories() {
+    if (_selectedTabIndex == 0) {
+      // Профиль
+      return <String>['Все', 'Друзья', 'Недавние'];
+    } else if (_selectedTabIndex == 1) {
+      // Комнаты
+      return <String>['Все', 'Активные', 'Мои'];
+    } else {
+      // Библиотека
+      return <String>['Все', 'Треки', 'Плейлисты'];
+    }
   }
 
   void _handleSearchChange(String value) {
@@ -287,6 +302,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                             onPressed: () {
                                               setState(() {
                                                 _searchController.clear();
+                                                _searchCategoryIndex = 0;
                                               });
                                               _handleSearchClear();
                                             },
@@ -350,6 +366,70 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
               ),
               body: Column(
             children: <Widget>[
+              // Категории поиска (показываются только если есть текст в поиске)
+              if (_searchController.text.isNotEmpty)
+                Container(
+                  height: 48,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                        width: UIConstants.borderWidth,
+                      ),
+                    ),
+                  ),
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                      child: Container(
+                        color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                        child: ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                          itemCount: _getSearchCategories().length,
+                          itemBuilder: (BuildContext context, int index) {
+                            final bool isSelected = _searchCategoryIndex == index;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: GestureDetector(
+                                onTap: () {
+                                  setState(() {
+                                    _searchCategoryIndex = index;
+                                  });
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: isSelected
+                                        ? Colors.white.withOpacity(0.2)
+                                        : Colors.white.withOpacity(0.05),
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(
+                                      color: isSelected
+                                          ? Colors.white.withOpacity(0.3)
+                                          : Colors.white.withOpacity(0.1),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Center(
+                                    child: Text(
+                                      _getSearchCategories()[index],
+                                      style: TextStyle(
+                                        color: isSelected ? Colors.white : Colors.white70,
+                                        fontSize: 14,
+                                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Expanded(
                 child: Consumer2<RoomController, LocalPlayerController>(
                   builder: (BuildContext context, RoomController roomController, LocalPlayerController localPlayer, Widget? child) {
