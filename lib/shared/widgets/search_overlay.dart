@@ -15,7 +15,8 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   late AnimationController _animationController;
-  late Animation<double> _slideAnimation;
+  late Animation<double> _expandAnimation;
+  late Animation<double> _fadeAnimation;
   int _selectedCategoryIndex = 0;
 
   final List<String> _categories = <String>[
@@ -32,17 +33,28 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
     super.initState();
     _animationController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 300),
+      duration: const Duration(milliseconds: 350),
     );
-    _slideAnimation = CurvedAnimation(
+
+    // Анимация расширения от поля ввода
+    _expandAnimation = CurvedAnimation(
       parent: _animationController,
       curve: Curves.easeOutCubic,
     );
+
+    // Анимация появления контента с задержкой
+    _fadeAnimation = CurvedAnimation(
+      parent: _animationController,
+      curve: const Interval(0.3, 1.0, curve: Curves.easeOut),
+    );
+
     _animationController.forward();
 
-    // Автофокус на поле ввода
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _focusNode.requestFocus();
+    // Автофокус на поле ввода с небольшой задержкой
+    Future.delayed(const Duration(milliseconds: 400), () {
+      if (mounted) {
+        _focusNode.requestFocus();
+      }
     });
   }
 
@@ -64,6 +76,10 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
 
   @override
   Widget build(BuildContext context) {
+    final double topPadding = MediaQuery.of(context).padding.top;
+    final double searchBarTop = topPadding + 8;
+    final double searchBarHeight = 40;
+
     return PopScope(
       canPop: false,
       onPopInvoked: (bool didPop) async {
@@ -71,35 +87,38 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
           await _closeOverlay();
         }
       },
-      child: GestureDetector(
-        onVerticalDragUpdate: (DragUpdateDetails details) {
-          if (details.primaryDelta! > 10) {
-            _closeOverlay();
-          }
-        },
-        child: Stack(
-          children: <Widget>[
-            // Затемнённый фон
-            AnimatedBuilder(
-              animation: _slideAnimation,
-              builder: (BuildContext context, Widget? child) {
-                return Opacity(
-                  opacity: _slideAnimation.value * 0.5,
-                  child: Container(
-                    color: Colors.black,
-                  ),
-                );
-              },
-            ),
-            // Основной контент поиска
-            AnimatedBuilder(
-              animation: _slideAnimation,
-              builder: (BuildContext context, Widget? child) {
-                return Transform.translate(
-                  offset: Offset(0, (1 - _slideAnimation.value) * MediaQuery.of(context).size.height),
-                  child: child,
-                );
-              },
+      child: Stack(
+        children: <Widget>[
+          // Затемнённый фон
+          AnimatedBuilder(
+            animation: _fadeAnimation,
+            builder: (BuildContext context, Widget? child) {
+              return Opacity(
+                opacity: _fadeAnimation.value * 0.5,
+                child: Container(
+                  color: Colors.black,
+                ),
+              );
+            },
+          ),
+          // Основной контент поиска - разворачивается от поля ввода
+          AnimatedBuilder(
+            animation: _expandAnimation,
+            builder: (BuildContext context, Widget? child) {
+              final double screenHeight = MediaQuery.of(context).size.height;
+              final double expandedHeight = screenHeight * _expandAnimation.value;
+              final double currentTop = searchBarTop + (searchBarHeight / 2) - (expandedHeight / 2);
+
+              return Positioned(
+                top: currentTop,
+                left: 16 * (1 - _expandAnimation.value),
+                right: 16 * (1 - _expandAnimation.value),
+                height: expandedHeight,
+                child: child!,
+              );
+            },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20 * (1 - _expandAnimation.value)),
               child: Scaffold(
                 backgroundColor: Colors.transparent,
                 body: Column(
@@ -191,65 +210,68 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                       ),
                     ),
                     // Сегментированный контроль (категории)
-                    Container(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                            width: UIConstants.borderWidth,
+                    FadeTransition(
+                      opacity: _fadeAnimation,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(
+                              color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                              width: UIConstants.borderWidth,
+                            ),
                           ),
                         ),
-                      ),
-                      child: ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                          child: Container(
-                            color: Colors.black.withOpacity(UIConstants.blurOpacity),
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
                             child: Container(
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.05),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: Colors.white.withOpacity(0.1),
-                                  width: 1,
+                              color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                              child: Container(
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withOpacity(0.05),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: Colors.white.withOpacity(0.1),
+                                    width: 1,
+                                  ),
                                 ),
-                              ),
-                              child: ListView.builder(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: _categories.length,
-                                itemBuilder: (BuildContext context, int index) {
-                                  final bool isSelected = _selectedCategoryIndex == index;
+                                child: ListView.builder(
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: _categories.length,
+                                  itemBuilder: (BuildContext context, int index) {
+                                    final bool isSelected = _selectedCategoryIndex == index;
 
-                                  return GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        _selectedCategoryIndex = index;
-                                      });
-                                    },
-                                    child: Container(
-                                      margin: const EdgeInsets.all(2),
-                                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                                      decoration: BoxDecoration(
-                                        color: isSelected
-                                            ? Colors.white.withOpacity(0.2)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Center(
-                                        child: Text(
-                                          _categories[index],
-                                          style: TextStyle(
-                                            color: isSelected ? Colors.white : Colors.white60,
-                                            fontSize: 13,
-                                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                                    return GestureDetector(
+                                      onTap: () {
+                                        setState(() {
+                                          _selectedCategoryIndex = index;
+                                        });
+                                      },
+                                      child: Container(
+                                        margin: const EdgeInsets.all(2),
+                                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                                        decoration: BoxDecoration(
+                                          color: isSelected
+                                              ? Colors.white.withOpacity(0.2)
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Center(
+                                          child: Text(
+                                            _categories[index],
+                                            style: TextStyle(
+                                              color: isSelected ? Colors.white : Colors.white60,
+                                              fontSize: 13,
+                                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  );
-                                },
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ),
@@ -258,12 +280,15 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                     ),
                     // Результаты поиска
                     Expanded(
-                      child: ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
-                          child: Container(
-                            color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
-                            child: _buildSearchResults(),
+                      child: FadeTransition(
+                        opacity: _fadeAnimation,
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+                            child: Container(
+                              color: Colors.black.withOpacity(UIConstants.blurOpacity * 0.8),
+                              child: _buildSearchResults(),
+                            ),
                           ),
                         ),
                       ),
@@ -272,8 +297,8 @@ class _SearchOverlayState extends State<SearchOverlay> with SingleTickerProvider
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
