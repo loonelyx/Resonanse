@@ -219,7 +219,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               child: Text(
                                 'R',
                                 style: TextStyle(
-                                  fontSize: 36,
+                                  fontSize: 38,
                                   fontWeight: FontWeight.w100,
                                   fontFamily: 'Sonic',
                                   color: _currentLogoColor,
@@ -229,11 +229,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             const SizedBox(width: 12),
                             Expanded(
                               child: Transform.translate(
-                                offset: const Offset(0, -4),
+                                offset: const Offset(0, -6),
                                 child: GestureDetector(
                                   onTap: _openSearchOverlay,
                                   child: Container(
-                                    height: 36,
+                                    height: 40,
                                     decoration: BoxDecoration(
                                       color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
                                       borderRadius: BorderRadius.circular(20),
@@ -268,18 +268,21 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             ),
                             const SizedBox(width: 8),
                             if (isRoomsTab)
-                              IconButton(
-                                tooltip: 'Создать комнату',
-                                onPressed: () {
-                                  _roomsKey.currentState?.showCreateRoomDialog();
-                                },
-                                icon: SvgPicture.asset(
-                                  'assets/icon/Add.svg',
-                                  width: 24,
-                                  height: 24,
-                                  colorFilter: const ColorFilter.mode(
-                                    Colors.white,
-                                    BlendMode.srcIn,
+                              Transform.translate(
+                                offset: const Offset(0, -4),
+                                child: IconButton(
+                                  tooltip: 'Создать комнату',
+                                  onPressed: () {
+                                    _roomsKey.currentState?.showCreateRoomDialog();
+                                  },
+                                  icon: SvgPicture.asset(
+                                    'assets/icon/Plus.svg',
+                                    width: 24,
+                                    height: 24,
+                                    colorFilter: const ColorFilter.mode(
+                                      Colors.white,
+                                      BlendMode.srcIn,
+                                    ),
                                   ),
                                 ),
                               )
