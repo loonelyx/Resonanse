@@ -227,38 +227,41 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               ),
                             ),
                             const SizedBox(width: 12),
-                            Expanded(
-                              child: GestureDetector(
-                                onTap: _openSearchOverlay,
-                                child: Container(
-                                  height: 40,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
-                                    borderRadius: BorderRadius.circular(20),
-                                    border: Border.all(
-                                      color: Colors.white.withOpacity(UIConstants.borderOpacity),
-                                      width: UIConstants.borderWidth,
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Expanded(
+                                child: GestureDetector(
+                                  onTap: _openSearchOverlay,
+                                  child: Container(
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                        width: UIConstants.borderWidth,
+                                      ),
                                     ),
-                                  ),
-                                  child: Row(
-                                    children: <Widget>[
-                                      Padding(
-                                        padding: const EdgeInsets.only(left: 12),
-                                        child: Icon(
-                                          Icons.search,
-                                          color: Colors.white.withOpacity(0.6),
-                                          size: 20,
+                                    child: Row(
+                                      children: <Widget>[
+                                        Padding(
+                                          padding: const EdgeInsets.only(left: 12),
+                                          child: Icon(
+                                            Icons.search,
+                                            color: Colors.white.withOpacity(0.6),
+                                            size: 20,
+                                          ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        'Поиск...',
-                                        style: TextStyle(
-                                          color: Colors.white.withOpacity(0.5),
-                                          fontSize: 14,
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'Поиск...',
+                                          style: TextStyle(
+                                            color: Colors.white.withOpacity(0.5),
+                                            fontSize: 14,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
