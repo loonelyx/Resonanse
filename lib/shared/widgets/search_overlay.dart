@@ -40,6 +40,8 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Widget build(BuildContext context) {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
+    final double searchFieldTop = topPadding + 12 - 6; // top padding + позиция в AppBar + Transform offset
+    final double searchFieldHeight = 40;
 
     return PopScope(
       canPop: true,
@@ -47,7 +49,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
         backgroundColor: Colors.transparent,
         body: Stack(
           children: <Widget>[
-            // Полноэкранное размытие всего что под overlay
+            // Размытие всего экрана КРОМЕ поля поиска
             Positioned.fill(
               child: AnimatedBuilder(
                 animation: widget.animation,
@@ -57,14 +59,22 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     child: child,
                   );
                 },
-                child: ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                      sigmaX: UIConstants.blurSigma * 2,
-                      sigmaY: UIConstants.blurSigma * 2,
-                    ),
-                    child: Container(
-                      color: Colors.black.withOpacity(0.3),
+                child: ClipPath(
+                  clipper: SearchFieldClipper(
+                    searchFieldTop: searchFieldTop,
+                    searchFieldHeight: searchFieldHeight,
+                    searchFieldLeft: 60,
+                    searchFieldRight: 60,
+                  ),
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: UIConstants.blurSigma * 2,
+                        sigmaY: UIConstants.blurSigma * 2,
+                      ),
+                      child: Container(
+                        color: Colors.black.withOpacity(0.3),
+                      ),
                     ),
                   ),
                 ),
@@ -294,5 +304,53 @@ class _SearchOverlayState extends State<SearchOverlay> {
         ),
       ),
     );
+  }
+}
+
+// CustomClipper для вырезания области поля поиска из размытия
+class SearchFieldClipper extends CustomClipper<Path> {
+  SearchFieldClipper({
+    required this.searchFieldTop,
+    required this.searchFieldHeight,
+    required this.searchFieldLeft,
+    required this.searchFieldRight,
+  });
+
+  final double searchFieldTop;
+  final double searchFieldHeight;
+  final double searchFieldLeft;
+  final double searchFieldRight;
+
+  @override
+  Path getClip(Size size) {
+    final Path path = Path();
+
+    // Весь экран
+    path.addRect(Rect.fromLTWH(0, 0, size.width, size.height));
+
+    // Вырезаем прямоугольник поля поиска
+    final double searchFieldWidth = size.width - searchFieldLeft - searchFieldRight;
+    path.addRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          searchFieldLeft,
+          searchFieldTop,
+          searchFieldWidth,
+          searchFieldHeight,
+        ),
+        const Radius.circular(20),
+      ),
+    );
+
+    path.fillType = PathFillType.evenOdd;
+    return path;
+  }
+
+  @override
+  bool shouldReclip(SearchFieldClipper oldClipper) {
+    return searchFieldTop != oldClipper.searchFieldTop ||
+        searchFieldHeight != oldClipper.searchFieldHeight ||
+        searchFieldLeft != oldClipper.searchFieldLeft ||
+        searchFieldRight != oldClipper.searchFieldRight;
   }
 }
