@@ -169,62 +169,62 @@ class _SearchOverlayState extends State<SearchOverlay> {
         ListView(
           padding: const EdgeInsets.all(16),
           children: <Widget>[
-        // Секция "Недавние" (показывается только если есть реальные данные)
-        if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
-          _buildSectionHeader('Недавние'),
-          ...recentItems.map((Map<String, String> item) =>
-            _buildResultItem(item['name']!, item['subtitle']!, Icons.person)
-          ),
-          const SizedBox(height: 24),
-        ],
-        // Результаты поиска в зависимости от выбранной категории
-        if (_searchController.text.isNotEmpty) ...<Widget>[
-          if (_selectedCategoryIndex == 0) ...<Widget>[
-            // Люди
-            _buildSectionHeader('Люди'),
-            _buildResultItem('User 1', 'В сети', Icons.person),
-            _buildResultItem('User 2', 'Не в сети', Icons.person),
-          ] else if (_selectedCategoryIndex == 1) ...<Widget>[
-            // Треки
-            _buildSectionHeader('Треки'),
-            _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
-            _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
-          ] else if (_selectedCategoryIndex == 2) ...<Widget>[
-            // Комнаты
-            _buildSectionHeader('Комнаты'),
-            _buildResultItem('Room 1', '5 участников', Icons.people),
-            _buildResultItem('Room 2', '3 участника', Icons.people),
-          ] else if (_selectedCategoryIndex == 3) ...<Widget>[
-            // Плейлисты
-            _buildSectionHeader('Плейлисты'),
-            _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
-            _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
-          ] else if (_selectedCategoryIndex == 4) ...<Widget>[
-            // Исполнители
-            _buildSectionHeader('Исполнители'),
-            _buildResultItem('Artist 1', '50 треков', Icons.mic),
-            _buildResultItem('Artist 2', '30 треков', Icons.mic),
-          ] else if (_selectedCategoryIndex == 5) ...<Widget>[
-            // Альбомы
-            _buildSectionHeader('Альбомы'),
-            _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
-            _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
-          ],
-        ] else if (recentItems.isEmpty) ...<Widget>[
-          // Если нет недавних и нет ввода - показываем подсказку
-          const SizedBox(height: 100),
-          Center(
-            child: Text(
-              'Начните ввод для поиска',
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.5),
-                fontSize: 16,
+            // Секция "Недавние" (показывается только если есть реальные данные)
+            if ((_searchController.text.isEmpty || _searchController.text.length < 2) && recentItems.isNotEmpty) ...<Widget>[
+              _buildSectionHeader('Недавние'),
+              ...recentItems.map((Map<String, String> item) =>
+                _buildResultItem(item['name']!, item['subtitle']!, Icons.person)
               ),
-            ),
-          ),
-        ],
+              const SizedBox(height: 24),
+            ],
+            // Результаты поиска в зависимости от выбранной категории
+            if (_searchController.text.isNotEmpty) ...<Widget>[
+              if (_selectedCategoryIndex == 0) ...<Widget>[
+                // Люди
+                _buildSectionHeader('Люди'),
+                _buildResultItem('User 1', 'В сети', Icons.person),
+                _buildResultItem('User 2', 'Не в сети', Icons.person),
+              ] else if (_selectedCategoryIndex == 1) ...<Widget>[
+                // Треки
+                _buildSectionHeader('Треки'),
+                _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
+                _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
+              ] else if (_selectedCategoryIndex == 2) ...<Widget>[
+                // Комнаты
+                _buildSectionHeader('Комнаты'),
+                _buildResultItem('Room 1', '5 участников', Icons.people),
+                _buildResultItem('Room 2', '3 участника', Icons.people),
+              ] else if (_selectedCategoryIndex == 3) ...<Widget>[
+                // Плейлисты
+                _buildSectionHeader('Плейлисты'),
+                _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
+                _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
+              ] else if (_selectedCategoryIndex == 4) ...<Widget>[
+                // Исполнители
+                _buildSectionHeader('Исполнители'),
+                _buildResultItem('Artist 1', '50 треков', Icons.mic),
+                _buildResultItem('Artist 2', '30 треков', Icons.mic),
+              ] else if (_selectedCategoryIndex == 5) ...<Widget>[
+                // Альбомы
+                _buildSectionHeader('Альбомы'),
+                _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
+                _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
+              ],
+            ] else if (recentItems.isEmpty) ...<Widget>[
+              // Если нет недавних и нет ввода - показываем подсказку
+              const SizedBox(height: 100),
+              Center(
+                child: Text(
+                  'Начните ввод для поиска',
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(0.5),
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
-      ],
     );
   }
 
