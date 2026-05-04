@@ -215,7 +215,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         child: Row(
                           children: <Widget>[
                             Transform.translate(
-                              offset: const Offset(2, -6),
+                              offset: const Offset(3, -6),
                               child: Text(
                                 'R',
                                 style: TextStyle(
@@ -271,6 +271,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               Transform.translate(
                                 offset: const Offset(0, -6),
                                 child: IconButton(
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
                                   tooltip: 'Создать комнату',
                                   onPressed: () {
                                     _roomsKey.currentState?.showCreateRoomDialog();
@@ -288,6 +290,8 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                               )
                             else
                               IconButton(
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
                                 tooltip: 'Настройки',
                                 onPressed: () {
                                   if (isProfileTab) {
