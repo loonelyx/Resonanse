@@ -224,10 +224,12 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                         child: Stack(
                           children: <Widget>[
                             // Поле поиска с фиксированными отступами
-                            Positioned(
-                              left: 60,
-                              right: 60,
-                              top: 12,
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 250),
+                              curve: Curves.easeInOut,
+                              left: _isSearchOverlayOpen ? 58 : 60,
+                              right: _isSearchOverlayOpen ? 58 : 60,
+                              top: _isSearchOverlayOpen ? 10 : 12,
                               child: Transform.translate(
                                 offset: const Offset(0, -6),
                                 child: GestureDetector(
