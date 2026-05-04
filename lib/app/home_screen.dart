@@ -124,13 +124,13 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
-          return const SearchOverlay();
+          return SearchOverlay(animation: animation);
         },
         transitionsBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
           return child;
         },
         opaque: false,
-        barrierColor: Colors.transparent,
+        barrierColor: Colors.black.withOpacity(0.5 * animation.value),
       ),
     );
   }
