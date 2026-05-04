@@ -31,6 +31,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   int _selectedTabIndex = 1; // Стартуем с Комнат (центр)
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
   final GlobalKey<ProfileScreenState> _profileKey = GlobalKey<ProfileScreenState>();
+  bool _isSearchOverlayOpen = false;
 
   List<Color> _albumColors = <Color>[
     const Color(0xFF141414),
@@ -121,6 +122,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   }
 
   void _openSearchOverlay() {
+    setState(() {
+      _isSearchOverlayOpen = true;
+    });
+
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
@@ -131,7 +136,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
         },
         opaque: false,
       ),
-    );
+    ).then((_) {
+      setState(() {
+        _isSearchOverlayOpen = false;
+      });
+    });
   }
 
   Widget _buildNavIcon(String assetPath, {required bool selected}) {
@@ -223,8 +232,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 offset: const Offset(0, -6),
                                 child: GestureDetector(
                                   onTap: _openSearchOverlay,
-                                  child: Container(
-                                    height: 40,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 250),
+                                    curve: Curves.easeInOut,
+                                    height: _isSearchOverlayOpen ? 44 : 40,
                                     decoration: BoxDecoration(
                                       color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
                                       borderRadius: BorderRadius.circular(20),
@@ -261,11 +272,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                             Row(
                               children: <Widget>[
                                 Transform.translate(
-                                  offset: const Offset(3, -6),
+                                  offset: const Offset(6, 0),
                                   child: Text(
                                     'R',
                                     style: TextStyle(
-                                      fontSize: 38,
+                                      fontSize: 36,
                                       fontWeight: FontWeight.w100,
                                       fontFamily: 'Sonic',
                                       color: _currentLogoColor,
@@ -275,15 +286,15 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                 const Spacer(),
                                 if (isRoomsTab)
                                   Transform.translate(
-                                    offset: const Offset(0, -6),
+                                    offset: const Offset(-6, 0),
                                     child: GestureDetector(
                                       onTap: () {
                                         _roomsKey.currentState?.showCreateRoomDialog();
                                       },
                                       child: SvgPicture.asset(
                                         'assets/icon/Plus.svg',
-                                        width: 28,
-                                        height: 28,
+                                        width: 30,
+                                        height: 30,
                                         colorFilter: ColorFilter.mode(
                                           _currentLogoColor,
                                           BlendMode.srcIn,
@@ -306,11 +317,11 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                             width: 24,
                                             height: 24,
                                             colorFilter: const ColorFilter.mode(
-                                          Colors.white,
-                                          BlendMode.srcIn,
-                                        ),
-                                      )
-                                    : const Icon(Icons.settings_outlined, size: 24, color: Colors.white),
+                                              Colors.white,
+                                              BlendMode.srcIn,
+                                            ),
+                                          )
+                                        : const Icon(Icons.settings_outlined, size: 24, color: Colors.white),
                                   ),
                               ],
                             ),

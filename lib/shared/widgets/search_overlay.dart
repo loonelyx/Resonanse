@@ -41,7 +41,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
     final double searchFieldTop = topPadding + 12 - 6; // top padding + позиция Positioned + Transform offset
-    final double searchFieldHeight = 40;
+    final double searchFieldHeight = 44; // Увеличенная высота при открытом overlay
     final double searchFieldLeft = 16 + 60; // AppBar padding + Positioned left
     final double searchFieldRight = 16 + 60; // AppBar padding + Positioned right
 
