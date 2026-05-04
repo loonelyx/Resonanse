@@ -130,7 +130,6 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
           return child;
         },
         opaque: false,
-        barrierColor: Colors.black.withOpacity(0.5 * animation.value),
       ),
     );
   }
