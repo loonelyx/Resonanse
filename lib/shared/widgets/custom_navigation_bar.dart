@@ -110,7 +110,7 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
                           width: itemWidth,
                           child: Container(
                             decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                              color: Colors.white.withValues(alpha: UIConstants.navBarSelectedOpacity),
                               borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
                               border: Border.all(
                                 color: Colors.white.withOpacity(UIConstants.borderOpacity),

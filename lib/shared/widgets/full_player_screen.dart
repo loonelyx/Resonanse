@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:http/http.dart' as http;
@@ -12,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/local_player_controller.dart';
 import '../../core/utils/api_config.dart';
+import '../../core/utils/resonanse_api_client.dart';
 import '../../core/utils/user_utils.dart';
 import '../../features/rooms/room_controller.dart';
 
@@ -85,7 +87,7 @@ class FullPlayerScreen extends StatelessWidget {
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
                   child: Container(
-                    color: Colors.black.withOpacity(0.3),
+                    color: Colors.black.withValues(alpha: 0.3),
                   ),
                 ),
               ),
@@ -180,7 +182,9 @@ class _PlayerBodyState extends State<_PlayerBody> {
                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                     ),
-                    child: widget.localPlayer.currentArtworkPath != null || widget.roomController.currentTrackArtworkPath != null
+                    child: (widget.isRoomMode
+                            ? widget.roomController.currentTrackArtworkPath != null
+                            : widget.localPlayer.currentArtworkPath != null)
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                             child: Image.file(
@@ -190,10 +194,14 @@ class _PlayerBodyState extends State<_PlayerBody> {
                               fit: BoxFit.cover,
                             ),
                           )
-                        : Icon(
-                            Icons.music_note_rounded,
-                            size: 80, // 🎯 SIZE: Размер иконки-заглушки
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        : SvgPicture.asset(
+                            'assets/icon/Note.svg',
+                            width: 80,
+                            height: 80,
+                            colorFilter: ColorFilter.mode(
+                              Theme.of(context).colorScheme.onSurfaceVariant,
+                              BlendMode.srcIn,
+                            ),
                           ),
                   ),
                 ),
@@ -229,6 +237,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
                     final Duration? duration = widget.isRoomMode
                         ? widget.roomController.currentDuration
                         : widget.localPlayer.duration;
+                    final bool canSeek = !widget.isRoomMode || widget.roomController.isRoomLeader;
 
                     return Column(
                       children: <Widget>[
@@ -242,23 +251,27 @@ class _PlayerBodyState extends State<_PlayerBody> {
                             value: duration != null && duration.inMilliseconds > 0
                                 ? (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0)
                                 : 0.0,
-                            onChanged: widget.isRoomMode ? null : (double value) {
+                            onChanged: canSeek ? (double value) {
                               if (duration != null) {
                                 setState(() {
                                   _isSeeking = true;
                                   _seekPosition = Duration(milliseconds: (value * duration.inMilliseconds).round());
                                 });
                               }
-                            },
-                            onChangeEnd: widget.isRoomMode ? null : (double value) async {
+                            } : null,
+                            onChangeEnd: canSeek ? (double value) async {
                               if (duration != null) {
                                 final Duration newPosition = Duration(milliseconds: (value * duration.inMilliseconds).round());
-                                await AudioPlayerService.instance.seek(newPosition);
+                                if (widget.isRoomMode) {
+                                  widget.roomController.seekRoom(newPosition);
+                                } else {
+                                  await AudioPlayerService.instance.seek(newPosition);
+                                }
                                 setState(() {
                                   _isSeeking = false;
                                 });
                               }
-                            },
+                            } : null,
                           ),
                         ),
                         Padding(
@@ -525,7 +538,15 @@ class _PlayerBodyState extends State<_PlayerBody> {
       final String endpoint = uploadEndpoint;
       debugPrint('[Upload] Uploading to: $endpoint');
 
-      final http.MultipartRequest request = http.MultipartRequest('POST', Uri.parse(endpoint));
+      final String? uploadToken = widget.roomController.uploadToken;
+      if (uploadToken == null || uploadToken.isEmpty) {
+        throw Exception('Нет прав на загрузку трека в эту комнату');
+      }
+
+      final http.MultipartRequest request = ResonanseApiClient.multipartPost(
+        endpoint,
+        headers: <String, String>{'x-upload-token': uploadToken},
+      );
       request.files.add(await http.MultipartFile.fromPath('file', file.path));
 
       final http.StreamedResponse response = await request.send();
@@ -586,6 +607,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
   String _formatDuration(Duration duration) {
     final int minutes = duration.inMinutes;
     final int seconds = duration.inSeconds % 60;
-    return '${minutes.toString().padLeft(1, '0')}:${seconds.toString().padLeft(2, '0')}';
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 }

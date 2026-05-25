@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/local_player_controller.dart';
+import '../../core/utils/error_log_service.dart';
 import '../../shared/widgets/blurred_container.dart';
 import '../rooms/room_controller.dart';
 import 'library_controller.dart';
@@ -162,11 +163,13 @@ class _LibraryScreenState extends State<LibraryScreen> {
               // TODO: Navigate to all tracks
             }
           },
-          child: library.filteredTracks.isNotEmpty
-              ? _buildTrackList(context, library.filteredTracks.take(9).toList())
-              : library.searchQuery.isNotEmpty
-                  ? _buildEmptyMessage('Ничего не найдено')
-                  : _buildEmptyMessage('Нажмите для сканирования устройства'),
+          child: library.isLoading
+              ? _buildScanProgress(library)
+              : library.filteredTracks.isNotEmpty
+                  ? _buildTrackList(context, library.filteredTracks.take(9).toList())
+                  : library.searchQuery.isNotEmpty
+                      ? _buildEmptyMessage('Ничего не найдено')
+                      : _buildEmptyMessage(library.lastError ?? 'Нажмите для сканирования устройства'),
         ),
         const SizedBox(height: 14), // 🎯 SPACING: Отступ между секциями
         // Загруженные (оффлайн) - всегда в конце
@@ -215,6 +218,33 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildScanProgress(LibraryController library) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 8, 18, 22),
+      child: Column(
+        children: <Widget>[
+          const LinearProgressIndicator(minHeight: 2),
+          const SizedBox(height: 12),
+          Text(
+            library.scanProgressMessage ?? 'Сканирование устройства...',
+            style: const TextStyle(
+              color: Colors.white70,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 10),
+          TextButton.icon(
+            onPressed: library.cancelScan,
+            icon: const Icon(Icons.stop_circle_outlined, size: 18),
+            label: const Text('Остановить'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -387,6 +417,20 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
             // Воспроизводим трек локально через AudioPlayerService
             try {
+              final bool fileExists = await File(track.filePath).exists();
+              if (!fileExists) {
+                await ErrorLogService.record(
+                  'LibraryScreen.playLocalTrack',
+                  'Файл трека не найден: ${track.filePath}',
+                );
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Файл трека не найден. Пересканируйте библиотеку.')),
+                  );
+                }
+                return;
+              }
+
               // Устанавливаем текущий плейлист
               final LibraryController library = Provider.of<LibraryController>(context, listen: false);
 
@@ -401,6 +445,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 album: track.album,
                 artworkPath: track.artworkPath,
               );
+              await library.markAsPlayed(track.id);
             } catch (e) {
               debugPrint('[LibraryScreen] Error playing track: $e');
               if (context.mounted) {
@@ -600,7 +645,7 @@ class _WaveformIndicatorState extends State<_WaveformIndicator> with TickerProvi
               height: 12 + (6 * _controllers[index].value),
               margin: EdgeInsets.symmetric(horizontal: 1.5),
               decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.7),
+                color: Colors.white.withValues(alpha: 0.7),
                 borderRadius: BorderRadius.circular(2),
               ),
             );

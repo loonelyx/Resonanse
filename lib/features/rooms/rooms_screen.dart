@@ -7,7 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
 import '../../core/audio/local_player_controller.dart';
-import '../../core/utils/api_config.dart';
+import '../../core/utils/resonanse_api_client.dart';
 import '../../core/utils/user_utils.dart';
 import '../../shared/widgets/blurred_container.dart';
 import '../../shared/widgets/full_player_screen.dart';
@@ -98,23 +98,9 @@ class RoomsScreenState extends State<RoomsScreen> {
       });
     }
     try {
-      http.Response? response;
-      Object? lastError;
-      for (final String baseUrl in apiBaseUrlCandidates()) {
-        try {
-          final http.Response candidate = await http.get(Uri.parse('$baseUrl/rooms'));
-          if (candidate.statusCode == 200) {
-            response = candidate;
-            pinBaseUrlsFromApi(baseUrl);
-            break;
-          }
-          lastError = Exception('Не удалось загрузить комнаты: ${candidate.statusCode}');
-        } catch (e) {
-          lastError = e;
-        }
-      }
-      if (response == null) {
-        throw (lastError ?? Exception('Не удалось подключиться к серверу'));
+      final http.Response response = await ResonanseApiClient.get('/rooms');
+      if (response.statusCode != 200) {
+        throw Exception('Не удалось загрузить комнаты: ${response.statusCode}');
       }
       final dynamic decoded = jsonDecode(response.body);
       final List<dynamic> roomsJson = decoded['rooms'] as List<dynamic>? ?? <dynamic>[];
@@ -173,31 +159,16 @@ class RoomsScreenState extends State<RoomsScreen> {
       _error = null;
     });
     try {
-      http.Response? response;
-      Object? lastError;
-      for (final String baseUrl in apiBaseUrlCandidates()) {
-        try {
-          final http.Response candidate = await http.post(
-            Uri.parse('$baseUrl/rooms'),
-            headers: <String, String>{'Content-Type': 'application/json'},
-            body: jsonEncode(<String, dynamic>{
-              'ownerId': _userId,
-              'name': roomName,
-              'isPrivate': isPrivate,
-              'password': isPrivate ? (password ?? '') : null,
-              'slowModeSeconds': slowModeSeconds,
-            }),
-          );
-          response = candidate;
-          pinBaseUrlsFromApi(baseUrl);
-          break;
-        } catch (e) {
-          lastError = e;
-        }
-      }
-      if (response == null) {
-        throw (lastError ?? Exception('Не удалось подключиться к серверу'));
-      }
+      final http.Response response = await ResonanseApiClient.postJson(
+        '/rooms',
+        <String, dynamic>{
+          'ownerId': _userId,
+          'name': roomName,
+          'isPrivate': isPrivate,
+          'password': isPrivate ? (password ?? '') : null,
+          'slowModeSeconds': slowModeSeconds,
+        },
+      );
       if (response.statusCode == 409) {
         final dynamic conflict = jsonDecode(response.body);
         final String existingRoomId = conflict['roomId']?.toString() ?? '';
@@ -241,9 +212,15 @@ class RoomsScreenState extends State<RoomsScreen> {
         userId: _userId!,
         username: _username!,
         nickname: _nickname!,
+        password: isPrivate ? password : null,
       );
 
       if (!mounted) return;
+      if (!controller.hasActiveRoom) {
+        _showRoomError(controller.lastError ?? 'Не удалось войти в комнату');
+        return;
+      }
+
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (BuildContext context) => const FullPlayerScreen(),
@@ -496,8 +473,91 @@ class RoomsScreenState extends State<RoomsScreen> {
     );
   }
 
+  Future<String?> _askPrivateRoomPassword(RoomSummary room) async {
+    String password = '';
+    return showDialog<String?>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.5),
+      builder: (BuildContext context) {
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          child: BlurredContainer(
+            sigma: UIConstants.blurSigma,
+            opacity: UIConstants.blurOpacity,
+            borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+            border: Border.all(
+              color: Colors.white.withOpacity(UIConstants.borderOpacity),
+              width: UIConstants.borderWidth,
+            ),
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  'Приватная комната',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  room.name,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                ),
+                const SizedBox(height: 18),
+                TextField(
+                  autofocus: true,
+                  obscureText: true,
+                  onChanged: (String value) => password = value,
+                  decoration: const InputDecoration(
+                    labelText: 'Пароль',
+                    hintText: 'Введите пароль комнаты',
+                  ),
+                  onSubmitted: (_) => Navigator.of(context).pop(password),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).pop(null),
+                        child: const Text('Отмена'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(context).pop(password),
+                        child: const Text('Войти'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showRoomError(String message) {
+    if (!mounted || message.isEmpty) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Future<void> _openRoom(RoomSummary room) async {
     final RoomController controller = context.read<RoomController>();
+    final String? password = room.isPrivate ? await _askPrivateRoomPassword(room) : null;
+    if (room.isPrivate && (password == null || password.isEmpty)) {
+      return;
+    }
 
     await controller.joinRoom(
       roomId: room.id,
@@ -505,9 +565,15 @@ class RoomsScreenState extends State<RoomsScreen> {
       userId: _userId!,
       username: _username!,
       nickname: _nickname!,
+      password: password,
     );
 
     if (!mounted) return;
+    if (!controller.hasActiveRoom) {
+      _showRoomError(controller.lastError ?? 'Не удалось войти в комнату');
+      return;
+    }
+
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (BuildContext context) => const FullPlayerScreen(),
@@ -605,7 +671,7 @@ class RoomsScreenState extends State<RoomsScreen> {
                                       width: 48,
                                       height: 48,
                                       decoration: BoxDecoration(
-                                        color: Colors.white.withOpacity(0.1),
+                                        color: Colors.white.withValues(alpha: 0.1),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: Icon(

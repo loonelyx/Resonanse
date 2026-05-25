@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
@@ -82,17 +83,11 @@ class _MiniPlayerState extends State<MiniPlayer> {
                   height: 72,
                   child: Stack(
                     children: <Widget>[
-                        // Прогресс-бар вверху
-                        Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
+                      // Прогресс-бар как фон всего мини-плеера
+                      Positioned.fill(
                         child: ClipRRect(
-                          borderRadius: const BorderRadius.only(
-                            topLeft: Radius.circular(12),
-                            topRight: Radius.circular(12),
-                          ),
-                          child: _SmoothProgressBar(
+                          borderRadius: BorderRadius.circular(12),
+                          child: _SmoothProgressBackground(
                             showRoomPlayer: showRoomPlayer,
                             roomController: roomController,
                             localPlayer: localPlayer,
@@ -108,8 +103,8 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             ClipRRect(
                               borderRadius: BorderRadius.circular(8),
                               child: Container(
-                                width: 48,
-                                height: 48,
+                                width: 50,
+                                height: 50,
                                 decoration: BoxDecoration(
                                   color: Colors.white.withOpacity(0.1),
                                 ),
@@ -120,13 +115,17 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                             ? roomController.currentTrackArtworkPath!
                                             : localPlayer.currentArtworkPath!),
                                         fit: BoxFit.cover,
-                                        width: 48,
-                                        height: 48,
+                                        width: 50,
+                                        height: 50,
                                       )
-                                    : Icon(
-                                        Icons.music_note_rounded,
-                                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                        size: 24,
+                                    : SvgPicture.asset(
+                                        'assets/icon/Note.svg',
+                                        width: 14,
+                                        height: 14,
+                                        colorFilter: ColorFilter.mode(
+                                          Theme.of(context).colorScheme.onSurfaceVariant,
+                                          BlendMode.srcIn,
+                                        ),
                                       ),
                               ),
                             ),
@@ -141,14 +140,15 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     text: trackName,
                                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                                           fontWeight: FontWeight.w500,
+                                          color: Colors.white,
                                         ),
                                   ),
                                   const SizedBox(height: 2),
                                   _ScrollingTextLine(
                                     text: subtitle,
                                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                                          fontSize: 14,
+                                          color: Colors.white60,
+                                          fontSize: 12,
                                         ),
                                   ),
                                 ],
@@ -236,8 +236,8 @@ class _ScrollingTextLineState extends State<_ScrollingTextLine> {
   }
 }
 
-class _SmoothProgressBar extends StatefulWidget {
-  const _SmoothProgressBar({
+class _SmoothProgressBackground extends StatefulWidget {
+  const _SmoothProgressBackground({
     required this.showRoomPlayer,
     required this.roomController,
     required this.localPlayer,
@@ -248,20 +248,20 @@ class _SmoothProgressBar extends StatefulWidget {
   final LocalPlayerController localPlayer;
 
   @override
-  State<_SmoothProgressBar> createState() => _SmoothProgressBarState();
+  State<_SmoothProgressBackground> createState() => _SmoothProgressBackgroundState();
 }
 
-class _SmoothProgressBarState extends State<_SmoothProgressBar> with SingleTickerProviderStateMixin {
+class _SmoothProgressBackgroundState extends State<_SmoothProgressBackground> with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _animation;
-  double _lastProgress = 0.0;
+  double _targetProgress = 0.0;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1111),
+      duration: const Duration(milliseconds: 300),
     );
     _animation = Tween<double>(begin: 0.0, end: 0.0).animate(_controller);
   }
@@ -288,32 +288,68 @@ class _SmoothProgressBarState extends State<_SmoothProgressBar> with SingleTicke
           progress = progress.clamp(0.0, 1.0);
         }
 
-        if (progress != _lastProgress) {
+        if ((progress - _targetProgress).abs() > 0.002) {
+          _targetProgress = progress;
           _animation = Tween<double>(
-            begin: _lastProgress,
+            begin: _animation.value,
             end: progress,
           ).animate(CurvedAnimation(
             parent: _controller,
             curve: Curves.linear,
           ));
-          _controller.forward(from: 0.0);
-          _lastProgress = progress;
+          // Перезапускаем только если контроллер не в середине анимации.
+          if (!_controller.isAnimating) {
+            _controller.forward(from: 0.0);
+          } else {
+            // Уже анимируется — просто обновляем tween, он подхватится.
+            _controller.value = 0.0;
+            _controller.forward();
+          }
         }
 
         return AnimatedBuilder(
           animation: _animation,
           builder: (BuildContext context, Widget? child) {
-            return LinearProgressIndicator(
-              value: _animation.value,
-              minHeight: 2,
-              backgroundColor: Colors.white.withOpacity(0.1),
-              valueColor: AlwaysStoppedAnimation<Color>(
-                Theme.of(context).colorScheme.primary,
+            return CustomPaint(
+              painter: _ProgressBackgroundPainter(
+                progress: _animation.value,
               ),
             );
           },
         );
       },
     );
+  }
+}
+
+class _ProgressBackgroundPainter extends CustomPainter {
+  _ProgressBackgroundPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Заполненная часть (прогресс) - используем тот же opacity что и в навбаре
+    final Paint progressPaint = Paint()
+      ..color = Colors.white.withOpacity(0.03)
+      ..style = PaintingStyle.fill;
+
+    final double progressWidth = size.width * progress;
+    final Rect progressRect = Rect.fromLTWH(0, 0, progressWidth, size.height);
+
+    canvas.drawRect(progressRect, progressPaint);
+
+    // Добавляем border как у selected rectangle в навбаре
+    final Paint borderPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.04)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8;
+
+    canvas.drawRect(progressRect, borderPaint);
+  }
+
+  @override
+  bool shouldRepaint(_ProgressBackgroundPainter oldDelegate) {
+    return oldDelegate.progress != progress;
   }
 }

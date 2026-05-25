@@ -7,11 +7,15 @@ import 'package:provider/provider.dart';
 import 'app/app.dart';
 import 'core/audio/audio_player_service.dart';
 import 'core/audio/local_player_controller.dart';
+import 'core/utils/auth_service.dart';
+import 'core/utils/backend_status_service.dart';
+import 'core/utils/error_log_service.dart';
 import 'features/library/library_controller.dart';
 import 'features/rooms/room_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  ErrorLogService.installGlobalHandlers();
 
   // Edge-to-Edge: мягкий вариант без принудительных флагов
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -21,6 +25,11 @@ Future<void> main() async {
     const SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
       systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarContrastEnforced: false,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarIconBrightness: Brightness.light,
     ),
   );
 
@@ -37,9 +46,15 @@ Future<void> main() async {
   // Инициализация аудио сервиса
   await AudioPlayerService.instance.initialize();
 
+  // Загружаем сохранённый токен аутентификации
+  await AuthService.instance.load();
+
   runApp(
     MultiProvider(
       providers: <ChangeNotifierProvider<dynamic>>[
+        ChangeNotifierProvider<BackendStatusService>(
+          create: (_) => BackendStatusService()..check(),
+        ),
         ChangeNotifierProvider<RoomController>(create: (_) => RoomController()),
         ChangeNotifierProvider<LibraryController>(
           create: (_) {

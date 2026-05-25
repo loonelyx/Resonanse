@@ -128,7 +128,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                                 padding: const EdgeInsets.symmetric(horizontal: 20),
                                 decoration: BoxDecoration(
                                   color: isSelected
-                                      ? Colors.white.withOpacity(0.2)
+                                      ? Colors.white.withValues(alpha: 0.2)
                                       : Colors.transparent,
                                   borderRadius: BorderRadius.circular(8),
                                 ),
@@ -222,7 +222,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
       child: Text(
         title,
         style: TextStyle(
-          color: Colors.white.withOpacity(0.7),
+          color: Colors.white.withValues(alpha: 0.7),
           fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.5,
@@ -256,7 +256,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
             ),
             child: Icon(
               icon,
-              color: Colors.white.withOpacity(0.6),
+              color: Colors.white.withValues(alpha: 0.6),
               size: 24,
             ),
           ),
@@ -271,7 +271,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
           subtitle: Text(
             subtitle,
             style: TextStyle(
-              color: Colors.white.withOpacity(0.6),
+              color: Colors.white.withValues(alpha: 0.6),
               fontSize: 13,
             ),
           ),

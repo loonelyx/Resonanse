@@ -4,4 +4,8 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- Разрешаем HTTP для локальной разработки и LAN-автообнаружения.
+         В production (main) этот флаг отключён — только HTTPS. -->
+    <application android:usesCleartextTraffic="true" />
 </manifest>

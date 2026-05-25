@@ -9,6 +9,7 @@ class Track {
     this.artworkPath,
     this.isLiked = false,
     this.lastPlayed,
+    this.isLocal = true,
   });
 
   final String id;
@@ -20,6 +21,7 @@ class Track {
   final String? artworkPath;
   bool isLiked;
   DateTime? lastPlayed;
+  final bool isLocal;
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
@@ -32,6 +34,7 @@ class Track {
       'artworkPath': artworkPath,
       'isLiked': isLiked,
       'lastPlayed': lastPlayed?.toIso8601String(),
+      'isLocal': isLocal,
     };
   }
 
@@ -46,6 +49,7 @@ class Track {
       artworkPath: json['artworkPath'] as String?,
       isLiked: json['isLiked'] as bool? ?? false,
       lastPlayed: json['lastPlayed'] != null ? DateTime.parse(json['lastPlayed'] as String) : null,
+      isLocal: json['isLocal'] as bool? ?? true,
     );
   }
 }

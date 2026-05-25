@@ -1,0 +1,114 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ErrorLogEntry {
+  ErrorLogEntry({
+    required this.timestamp,
+    required this.source,
+    required this.message,
+    this.stackTrace,
+  });
+
+  final DateTime timestamp;
+  final String source;
+  final String message;
+  final String? stackTrace;
+
+  String serialize() {
+    return <String>[
+      timestamp.toIso8601String(),
+      source.replaceAll('|', '/'),
+      message.replaceAll('\n', ' ').replaceAll('|', '/'),
+      (stackTrace ?? '').replaceAll('\n', '\\n').replaceAll('|', '/'),
+    ].join('|');
+  }
+
+  static ErrorLogEntry? tryParse(String raw) {
+    final List<String> parts = raw.split('|');
+    if (parts.length < 3) return null;
+    final DateTime? timestamp = DateTime.tryParse(parts[0]);
+    if (timestamp == null) return null;
+    return ErrorLogEntry(
+      timestamp: timestamp,
+      source: parts[1],
+      message: parts[2],
+      stackTrace: parts.length > 3 && parts[3].isNotEmpty
+          ? parts[3].replaceAll('\\n', '\n')
+          : null,
+    );
+  }
+}
+
+class ErrorLogService {
+  ErrorLogService._();
+
+  static const String _storageKey = 'error_log_entries';
+  static const int _maxEntries = 80;
+
+  static Future<void> record(
+    String source,
+    Object error, [
+    StackTrace? stackTrace,
+  ]) async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final List<String> entries = prefs.getStringList(_storageKey) ?? <String>[];
+      entries.add(
+        ErrorLogEntry(
+          timestamp: DateTime.now(),
+          source: source,
+          message: error.toString(),
+          stackTrace: stackTrace?.toString(),
+        ).serialize(),
+      );
+
+      final List<String> trimmed = entries.length > _maxEntries
+          ? entries.sublist(entries.length - _maxEntries)
+          : entries;
+      await prefs.setStringList(_storageKey, trimmed);
+    } catch (loggingError) {
+      debugPrint('[ErrorLogService] Failed to record error: $loggingError');
+    }
+  }
+
+  static Future<List<ErrorLogEntry>> readEntries() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final List<String> rawEntries = prefs.getStringList(_storageKey) ?? <String>[];
+    return rawEntries
+        .map(ErrorLogEntry.tryParse)
+        .whereType<ErrorLogEntry>()
+        .toList(growable: false);
+  }
+
+  static Future<String> exportText() async {
+    final List<ErrorLogEntry> entries = await readEntries();
+    if (entries.isEmpty) return 'No errors recorded.';
+    return entries.map((ErrorLogEntry entry) {
+      return '[${entry.timestamp.toIso8601String()}] ${entry.source}: ${entry.message}'
+          '${entry.stackTrace == null ? '' : '\n${entry.stackTrace}'}';
+    }).join('\n\n');
+  }
+
+  static Future<void> clear() async {
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_storageKey);
+  }
+
+  static void installGlobalHandlers() {
+    FlutterError.onError = (FlutterErrorDetails details) {
+      FlutterError.presentError(details);
+      unawaited(record(
+        'FlutterError',
+        details.exception,
+        details.stack,
+      ));
+    };
+
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stackTrace) {
+      unawaited(record('PlatformDispatcher', error, stackTrace));
+      return true;
+    };
+  }
+}

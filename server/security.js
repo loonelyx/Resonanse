@@ -63,6 +63,15 @@ const roomsListLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Rate limiter для auth-эндпоинтов
+const authLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 минута
+  max: 20, // максимум 20 запросов в минуту
+  message: { error: 'Слишком много попыток. Попробуйте позже.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // WebSocket rate limiter (в памяти)
 class WebSocketRateLimiter {
   constructor(maxMessages = 20, windowMs = 10000) {
@@ -127,5 +136,6 @@ module.exports = {
   createRoomLimiter,
   uploadLimiter,
   roomsListLimiter,
+  authLimiter,
   wsRateLimiter,
 };

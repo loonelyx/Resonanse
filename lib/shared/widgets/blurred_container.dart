@@ -34,7 +34,7 @@ class BlurredContainer extends StatelessWidget {
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
-            color: Colors.black.withOpacity(opacity),
+            color: Colors.black.withValues(alpha: opacity),
             borderRadius: borderRadius,
             border: border,
           ),

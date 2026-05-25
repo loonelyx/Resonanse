@@ -25,6 +25,20 @@ class NetworkSyncManager {
     };
   }
 
+  // Записать RTT, измеренный серверным heartbeat.
+  recordRTT(userId, rtt) {
+    const serverTimestamp = Date.now();
+    if (!userId || !Number.isFinite(rtt)) {
+      return;
+    }
+    if (rtt > 0 && rtt < 5000) {
+      this.userRTT.set(userId, {
+        rtt,
+        lastMeasured: serverTimestamp,
+      });
+    }
+  }
+
   // Получить RTT пользователя
   getUserRTT(userId) {
     const data = this.userRTT.get(userId);
@@ -40,27 +54,10 @@ class NetworkSyncManager {
     return data.rtt;
   }
 
-  // Компенсировать позицию воспроизведения с учётом RTT
-  compensatePosition(position, isPlaying, lastStartedAt, userId) {
-    if (!isPlaying || !lastStartedAt) {
-      return position;
-    }
-
-    const now = Date.now();
-    const elapsed = now - lastStartedAt;
-    let compensatedPosition = position + elapsed;
-
-    // Добавляем половину RTT для компенсации задержки
-    const rtt = this.getUserRTT(userId);
-    if (rtt) {
-      compensatedPosition += Math.floor(rtt / 2);
-    }
-
-    return compensatedPosition;
-  }
-
-  // Создать sync payload с серверным временем
-  createSyncPayload(roomState, userId) {
+  // Создать sync payload с серверным временем.
+  // Сервер является источником истины: клиентам нельзя принимать локальные
+  // решения о позиции без stateVersion/playbackVersion.
+  createSyncPayload(roomState, userId, reason = "periodic") {
     const serverTime = Date.now();
     const rtt = this.getUserRTT(userId);
 
@@ -70,12 +67,18 @@ class NetworkSyncManager {
     }
 
     return {
-      type: 'sync',
+      type: "sync",
+      reason,
       state: {
+        roomId: roomState.roomId,
         isPlaying: roomState.isPlaying,
         currentTrack: roomState.currentTrack,
         position,
+        lastStartedAt: roomState.lastStartedAt,
         leaderId: roomState.leaderId,
+        stateVersion: roomState.stateVersion || 0,
+        trackVersion: roomState.trackVersion || 0,
+        playbackVersion: roomState.playbackVersion || 0,
       },
       serverTime,
       rtt: rtt || null,

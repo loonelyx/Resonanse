@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../app/app.dart';
 import '../../app/constants.dart';
+import '../../core/utils/error_log_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../shared/widgets/blurred_container.dart';
+import 'widgets/marquee_text.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -115,7 +118,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (normalized.isEmpty) {
         _usernameError = 'Юзернейм не может быть пустым';
       } else if (!isValidUsername(normalized)) {
-        _usernameError = 'Юзернейм: 3-20 символов, только буквы, цифры, _';
+        _usernameError = 'Юзернейм: 4-32 символа, только буквы, цифры, _';
       } else {
         _usernameError = null;
       }
@@ -225,6 +228,23 @@ class _ProfilePageState extends State<ProfilePage> {
     return '${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year}';
   }
 
+  Future<void> _copyErrorReport() async {
+    final String report = await ErrorLogService.exportText();
+    await Clipboard.setData(ClipboardData(text: report));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Отчёт ошибок скопирован')),
+    );
+  }
+
+  Future<void> _clearErrorReport() async {
+    await ErrorLogService.clear();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Журнал ошибок очищен')),
+    );
+  }
+
   void toggleSettings() {
     setState(() {
       _showSettings = !_showSettings;
@@ -238,9 +258,10 @@ class _ProfilePageState extends State<ProfilePage> {
     }
 
     return SafeArea(
+      bottom: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(14), // 🎯 PADDING: Основной отступ контента от краёв
-        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()), // 🎯 PHYSICS: iOS-стиль отскока для вертикального скролла
+        padding: const EdgeInsets.only(left: 14, right: 14, top: 14, bottom: 14),
+        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -262,7 +283,7 @@ class _ProfilePageState extends State<ProfilePage> {
                           width: 80, // 🎯 SIZE: Размер аватара
                           height: 80, // 🎯 SIZE: Размер аватара
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.1),
+                            color: Colors.white.withValues(alpha: 0.1),
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
@@ -283,7 +304,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                 MarqueeText(
                                   text: _currentNickname,
                                   style: const TextStyle(
-                                    fontSize: 17,
+                                    fontSize: 16,
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
@@ -376,6 +397,24 @@ class _ProfilePageState extends State<ProfilePage> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _copyErrorReport,
+                            icon: const Icon(Icons.copy_rounded, size: 18),
+                            label: const Text('Скопировать отчёт'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        IconButton(
+                          tooltip: 'Очистить журнал ошибок',
+                          onPressed: _clearErrorReport,
+                          icon: const Icon(Icons.delete_outline_rounded),
+                        ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -441,119 +480,4 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 }
 
-class MarqueeText extends StatefulWidget {
-  const MarqueeText({
-    required this.text,
-    required this.style,
-    this.maxVisibleLength = 20,
-    super.key,
-  });
 
-  final String text;
-  final TextStyle? style;
-  final int maxVisibleLength;
-
-  @override
-  State<MarqueeText> createState() => _MarqueeTextState();
-}
-
-class _MarqueeTextState extends State<MarqueeText> with SingleTickerProviderStateMixin {
-  late ScrollController _scrollController;
-  late AnimationController _animationController;
-  bool _needsScrolling = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _scrollController = ScrollController();
-    _animationController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 8),
-    );
-
-    // Проверяем длину текста
-    if (widget.text.length > widget.maxVisibleLength) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _checkIfNeedsScrolling();
-      });
-    }
-  }
-
-  void _checkIfNeedsScrolling() {
-    if (!mounted) return;
-
-    if (_scrollController.hasClients) {
-      final double maxScroll = _scrollController.position.maxScrollExtent;
-      if (maxScroll > 0) {
-        setState(() {
-          _needsScrolling = true;
-        });
-        _startScrolling();
-      }
-    }
-  }
-
-  void _startScrolling() async {
-    if (!mounted || !_needsScrolling) return;
-
-    await Future<void>.delayed(const Duration(seconds: 2));
-    if (!mounted) return;
-
-    while (mounted && _needsScrolling) {
-      // Прокрутка вправо
-      await _animationController.forward(from: 0);
-      if (!mounted) return;
-
-      await _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent,
-        duration: Duration(milliseconds: (widget.text.length * 100).clamp(3000, 8000)),
-        curve: Curves.linear,
-      );
-
-      await Future<void>.delayed(const Duration(seconds: 2));
-      if (!mounted) return;
-
-      // Прокрутка влево
-      await _scrollController.animateTo(
-        0,
-        duration: Duration(milliseconds: (widget.text.length * 100).clamp(3000, 8000)),
-        curve: Curves.linear,
-      );
-
-      await Future<void>.delayed(const Duration(seconds: 2));
-    }
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    _animationController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    // Если текст короткий - просто отображаем
-    if (widget.text.length <= widget.maxVisibleLength) {
-      return Text(
-        widget.text,
-        style: widget.style,
-        maxLines: 1,
-        overflow: TextOverflow.visible,
-      );
-    }
-
-    // Если длинный - используем прокрутку
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      controller: _scrollController,
-      physics: const NeverScrollableScrollPhysics(),
-      child: Text(
-        widget.text,
-        style: widget.style,
-        maxLines: 1,
-        overflow: TextOverflow.visible,
-      ),
-    );
-  }
-}

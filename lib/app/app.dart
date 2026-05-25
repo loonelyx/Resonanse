@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../core/utils/auth_service.dart';
+import '../core/utils/backend_status_service.dart';
 import '../core/utils/user_utils.dart';
 import 'home_screen.dart';
 import 'theme.dart';
@@ -14,7 +17,108 @@ class ResonanseApp extends StatelessWidget {
       theme: buildResonanseDarkTheme(),
       themeMode: ThemeMode.dark,
       debugShowCheckedModeBanner: false,
-      home: const UsernameGate(),
+      home: const BackendStatusGate(),
+    );
+  }
+}
+
+class BackendStatusGate extends StatelessWidget {
+  const BackendStatusGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<BackendStatusService>(
+      builder: (BuildContext context, BackendStatusService service, Widget? child) {
+        final BackendStatus? status = service.status;
+        if (service.isChecking && status == null) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        if (status != null && !status.isProtocolSupported) {
+          return Scaffold(
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const Icon(Icons.system_update_rounded, size: 56),
+                    const SizedBox(height: 20),
+                    Text(
+                      'Нужно обновить приложение',
+                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      service.error ?? 'Эта сборка несовместима с текущим сервером.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
+                    FilledButton(
+                      onPressed: service.check,
+                      child: const Text('Проверить снова'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        final Widget content = child ?? const UsernameGate();
+        if (status != null && service.shouldShowUpdateNotice) {
+          return Stack(
+            children: <Widget>[
+              content,
+              Positioned(
+                left: 16,
+                right: 16,
+                top: MediaQueryData.fromView(View.of(context)).padding.top + 12,
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Theme.of(context).colorScheme.outlineVariant,
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.system_update_rounded, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Доступна новая сборка ${status.latestAppBuild}',
+                            style: Theme.of(context).textTheme.bodyMedium,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: service.dismissUpdateNotice,
+                          child: const Text('Ок'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        return content;
+      },
+      child: const UsernameGate(),
     );
   }
 }
@@ -29,6 +133,7 @@ class UsernameGate extends StatefulWidget {
 class _UsernameGateState extends State<UsernameGate> {
   bool _isLoading = true;
   String? _username;
+  bool _authFailed = false;
 
   @override
   void initState() {
@@ -55,6 +160,35 @@ class _UsernameGateState extends State<UsernameGate> {
     });
   }
 
+  Future<void> _authenticateAndProceed() async {
+    setState(() {
+      _isLoading = true;
+      _authFailed = false;
+    });
+
+    final String userId = await getUserId();
+
+    // Если уже аутентифицированы под тем же userId — пропускаем
+    if (AuthService.instance.isAuthenticated && AuthService.instance.userId == userId) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      return;
+    }
+
+    final bool ok = await AuthService.instance.authenticate(userId);
+    if (!mounted) return;
+
+    if (!ok) {
+      setState(() {
+        _isLoading = false;
+        _authFailed = true;
+      });
+      return;
+    }
+
+    setState(() => _isLoading = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -62,15 +196,69 @@ class _UsernameGateState extends State<UsernameGate> {
         body: Center(child: CircularProgressIndicator()),
       );
     }
-    if (_username == null || _username!.isEmpty) {
-      return const UsernameSetupScreen();
+
+    if (_authFailed) {
+      return Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                const Icon(Icons.cloud_off_rounded, size: 56),
+                const SizedBox(height: 20),
+                Text(
+                  'Нет подключения к серверу',
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Не удалось авторизоваться. Проверьте подключение к интернету.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                FilledButton(
+                  onPressed: _authenticateAndProceed,
+                  child: const Text('Попробовать снова'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
     }
+
+    if (_username == null || _username!.isEmpty) {
+      return UsernameSetupScreen(
+        onCompleted: (String username) {
+          setState(() {
+            _username = username;
+          });
+        },
+      );
+    }
+
+    // Запускаем аутентификацию при первом входе
+    if (!AuthService.instance.isAuthenticated) {
+      // Вызываем асинхронно, но не блокируем рендер
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _authenticateAndProceed();
+      });
+      // Показываем HomeScreen сразу — аутентификация произойдёт в фоне
+    }
+
     return const HomeScreen();
   }
 }
 
 class UsernameSetupScreen extends StatefulWidget {
-  const UsernameSetupScreen({super.key});
+  const UsernameSetupScreen({super.key, required this.onCompleted});
+
+  final ValueChanged<String> onCompleted;
 
   @override
   State<UsernameSetupScreen> createState() => _UsernameSetupScreenState();
@@ -99,7 +287,7 @@ class _UsernameSetupScreenState extends State<UsernameSetupScreen> {
     }
     if (!isValidUsername(normalized)) {
       setState(() {
-        _usernameError = 'Только латиница, цифры и _ (3-20 символов)';
+        _usernameError = 'Только латиница, цифры и _ (4-32 символа)';
       });
       return;
     }
@@ -121,7 +309,7 @@ class _UsernameSetupScreenState extends State<UsernameSetupScreen> {
 
     if (!isValidUsername(username)) {
       setState(() {
-        _usernameError = 'Только латиница, цифры и _ (3-20 символов)';
+        _usernameError = 'Только латиница, цифры и _ (4-32 символа)';
       });
       return;
     }
@@ -137,11 +325,7 @@ class _UsernameSetupScreenState extends State<UsernameSetupScreen> {
 
     if (!mounted) return;
 
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => const HomeScreen(),
-      ),
-    );
+    widget.onCompleted(username);
   }
 
   @override

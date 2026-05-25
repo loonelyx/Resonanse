@@ -23,8 +23,7 @@ void main() {
     });
 
     test('filteredTracks should return all tracks when query is empty', () {
-      // Добавляем тестовые треки напрямую
-      controller.tracks.addAll([
+      controller.addTracks([
         Track(
           id: '1',
           title: 'Song One',
@@ -43,7 +42,7 @@ void main() {
     });
 
     test('filteredTracks should filter by title', () {
-      controller.tracks.addAll([
+      controller.addTracks([
         Track(
           id: '1',
           title: 'Rock Song',
@@ -64,7 +63,7 @@ void main() {
     });
 
     test('filteredTracks should filter by artist', () {
-      controller.tracks.addAll([
+      controller.addTracks([
         Track(
           id: '1',
           title: 'Song One',
@@ -91,7 +90,7 @@ void main() {
         artist: 'Test Artist',
         filePath: '/path/1.mp3',
       );
-      controller.tracks.add(track);
+      controller.addTracks([track]);
 
       expect(track.isLiked, false);
 
@@ -130,7 +129,7 @@ void main() {
         artist: 'Test Artist',
         filePath: '/path/1.mp3',
       );
-      controller.tracks.add(track);
+      controller.addTracks([track]);
 
       expect(track.lastPlayed, isNull);
 
@@ -145,6 +144,7 @@ void main() {
         title: 'Song One',
         artist: 'Artist A',
         filePath: '/path/1.mp3',
+        isLocal: false,
       )..lastPlayed = now.subtract(const Duration(hours: 2));
 
       final track2 = Track(
@@ -152,6 +152,7 @@ void main() {
         title: 'Song Two',
         artist: 'Artist B',
         filePath: '/path/2.mp3',
+        isLocal: false,
       )..lastPlayed = now.subtract(const Duration(hours: 1));
 
       final track3 = Track(
@@ -159,14 +160,40 @@ void main() {
         title: 'Song Three',
         artist: 'Artist C',
         filePath: '/path/3.mp3',
+        isLocal: false,
       );
 
-      controller.tracks.addAll([track1, track2, track3]);
+      controller.addTracks([track1, track2, track3]);
 
       final recent = controller.recentlyPlayed;
       expect(recent.length, 2);
       expect(recent.first.id, '2'); // Самый недавний
       expect(recent.last.id, '1');
+    });
+
+    test('recentlyPlayed should exclude local tracks', () {
+      final now = DateTime.now();
+      final localTrack = Track(
+        id: 'local1',
+        title: 'Local Song',
+        artist: 'Local Artist',
+        filePath: '/local/path.mp3',
+        isLocal: true,
+      )..lastPlayed = now.subtract(const Duration(hours: 1));
+
+      final serverTrack = Track(
+        id: 'server1',
+        title: 'Server Song',
+        artist: 'Server Artist',
+        filePath: '/server/path.mp3',
+        isLocal: false,
+      )..lastPlayed = now.subtract(const Duration(hours: 2));
+
+      controller.addTracks([localTrack, serverTrack]);
+
+      final recent = controller.recentlyPlayed;
+      expect(recent.length, 1);
+      expect(recent.first.id, 'server1');
     });
 
     test('setCurrentPlaylist should set playlist and track index', () {

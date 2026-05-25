@@ -3,12 +3,15 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+/// Отрисовывает фрагментный шейдер фона.
+/// Цвета передаются уже интерполированными — родитель управляет всей плавностью,
+/// чтобы логотип и фон никогда не расходились.
 class ShaderBackground extends StatefulWidget {
   const ShaderBackground({
-    this.color1 = const Color(0xFF141414),
-    this.color2 = const Color(0xFF0A0A0A),
-    this.color3 = const Color(0xFF1A1A1A),
-    this.colorMix = 0.0,
+    required this.color1,
+    required this.color2,
+    required this.color3,
+    required this.colorMix,
     super.key,
   });
 
@@ -24,46 +27,24 @@ class ShaderBackground extends StatefulWidget {
 class _ShaderBackgroundState extends State<ShaderBackground>
     with SingleTickerProviderStateMixin {
   ui.FragmentShader? _shader;
-  late Ticker _ticker;
+  late final Ticker _ticker;
   Duration _elapsed = Duration.zero;
-
-  // Для плавной интерполяции цветов
-  Color _currentColor1 = const Color(0xFF141414);
-  Color _currentColor2 = const Color(0xFF0A0A0A);
-  Color _currentColor3 = const Color(0xFF1A1A1A);
-  double _currentColorMix = 0.0;
 
   @override
   void initState() {
     super.initState();
-    _currentColor1 = widget.color1;
-    _currentColor2 = widget.color2;
-    _currentColor3 = widget.color3;
-    _currentColorMix = widget.colorMix;
     _loadShader();
     _ticker = createTicker((Duration elapsed) {
-      setState(() {
-        _elapsed = elapsed;
-        _updateColors();
-      });
+      setState(() => _elapsed = elapsed);
     });
     _ticker.start();
-  }
-
-  void _updateColors() {
-    // Плавная интерполяция к целевым цветам (очень медленно)
-    const double lerpSpeed = 0.008; // Очень медленная интерполяция
-
-    _currentColor1 = Color.lerp(_currentColor1, widget.color1, lerpSpeed) ?? widget.color1;
-    _currentColor2 = Color.lerp(_currentColor2, widget.color2, lerpSpeed) ?? widget.color2;
-    _currentColor3 = Color.lerp(_currentColor3, widget.color3, lerpSpeed) ?? widget.color3;
-    _currentColorMix += (widget.colorMix - _currentColorMix) * lerpSpeed;
   }
 
   Future<void> _loadShader() async {
     final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
       'shaders/background.frag',
     );
+    if (!mounted) return;
     setState(() {
       _shader = program.fragmentShader();
     });
@@ -72,7 +53,6 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   @override
   void dispose() {
     _ticker.dispose();
-    _shader?.dispose();
     super.dispose();
   }
 
@@ -86,10 +66,10 @@ class _ShaderBackgroundState extends State<ShaderBackground>
       painter: _ShaderPainter(
         shader: _shader!,
         time: _elapsed.inMilliseconds / 1000.0,
-        color1: _currentColor1,
-        color2: _currentColor2,
-        color3: _currentColor3,
-        colorMix: _currentColorMix,
+        color1: widget.color1,
+        color2: widget.color2,
+        color3: widget.color3,
+        colorMix: widget.colorMix,
       ),
       child: const SizedBox.expand(),
     );

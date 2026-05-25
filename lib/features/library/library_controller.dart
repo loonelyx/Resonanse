@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/utils/error_log_service.dart';
 import 'models/track.dart';
 
 class LibraryController extends ChangeNotifier {
@@ -14,6 +15,10 @@ class LibraryController extends ChangeNotifier {
   List<Playlist> _playlists = <Playlist>[];
   String _searchQuery = '';
   bool _isLoading = false;
+  String? _lastError;
+  String? _scanProgressMessage;
+  int _scanRunId = 0;
+  bool _isScanCancelled = false;
 
   // Текущий плейлист и индекс трека
   List<Track> _currentPlaylist = <Track>[];
@@ -23,6 +28,8 @@ class LibraryController extends ChangeNotifier {
   List<Playlist> get playlists => _playlists;
   String get searchQuery => _searchQuery;
   bool get isLoading => _isLoading;
+  String? get lastError => _lastError;
+  String? get scanProgressMessage => _scanProgressMessage;
   List<Track> get currentPlaylist => _currentPlaylist;
   int get currentTrackIndex => _currentTrackIndex;
 
@@ -35,7 +42,8 @@ class LibraryController extends ChangeNotifier {
 
   List<Track> get likedTracks => _tracks.where((Track t) => t.isLiked).toList();
   List<Track> get recentlyPlayed {
-    final List<Track> recent = _tracks.where((Track t) => t.lastPlayed != null).toList();
+    // Исключаем локальные треки из недавно прослушанных
+    final List<Track> recent = _tracks.where((Track t) => t.lastPlayed != null && !t.isLocal).toList();
     recent.sort((Track a, Track b) {
       final DateTime? aTime = a.lastPlayed;
       final DateTime? bTime = b.lastPlayed;
@@ -61,132 +69,267 @@ class LibraryController extends ChangeNotifier {
 
   Future<bool> requestPermissions() async {
     if (Platform.isAndroid) {
-      final PermissionStatus status = await Permission.audio.request();
-      return status.isGranted;
+      // Android 13+ (API 33): READ_MEDIA_AUDIO
+      // Android 10-12 (API 29-32): READ_EXTERNAL_STORAGE
+      final PermissionStatus audioStatus = await Permission.audio.request();
+      if (!audioStatus.isGranted && !audioStatus.isLimited) {
+        return false;
+      }
+      // Для обложек встроенных в теги доп. разрешение не нужно,
+      // но для внешних изображений обложек на Android 13+ запрашиваем images.
+      final PermissionStatus imagesStatus = await Permission.photos.request();
+      return imagesStatus.isGranted || imagesStatus.isLimited || audioStatus.isGranted;
     }
     return true;
   }
 
+  static const int _maxAudioFilesPerScan = 5000;
+  static const int _progressNotifyEveryFiles = 25;
+
+  static const Set<String> _supportedExtensions = <String>{
+    'mp3',
+    'wav',
+    'ogg',
+    'm4a',
+    'flac',
+  };
+
+  /// Возвращает платформенно-зависимые пути для сканирования музыки.
+  /// Android — стандартные директории, iOS — документы/Downloads,
+  /// десктоп — домашняя музыкальная папка.
+  static List<String> _platformMusicPaths() {
+    if (Platform.isAndroid) {
+      return <String>[
+        '/storage/emulated/0/Music',
+        '/storage/emulated/0/Download',
+        '/storage/emulated/0/Downloads',
+        '/storage/emulated/0/DCIM',
+        '/storage/emulated/0/Alarms',
+        '/storage/emulated/0/Notifications',
+        '/storage/emulated/0/Ringtones',
+      ];
+    }
+    if (Platform.isIOS) {
+      // iOS: песочница приложения, пользователь может импортировать через file_selector.
+      // App Documents — единственное место, куда можно положить музыку без iTunes.
+      return <String>[
+        '${Platform.environment['HOME'] ?? ''}/Documents',
+        '${Platform.environment['HOME'] ?? ''}/Downloads',
+      ];
+    }
+    // Desktop: Windows / macOS / Linux
+    final String home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
+    return <String>[
+      if (home.isNotEmpty) '$home/Music',
+      if (home.isNotEmpty) '$home/Downloads',
+      if (home.isNotEmpty) '$home/Desktop',
+    ];
+  }
+
+  String _stableTrackId(String path, int size, DateTime modified) {
+    final String raw = '$path|$size|${modified.millisecondsSinceEpoch}';
+    return base64Url.encode(utf8.encode(raw)).replaceAll('=', '');
+  }
+
+  bool _isSupportedAudioFile(File file) {
+    final int dotIndex = file.path.lastIndexOf('.');
+    if (dotIndex < 0 || dotIndex == file.path.length - 1) return false;
+    final String ext = file.path.substring(dotIndex + 1).toLowerCase();
+    return _supportedExtensions.contains(ext);
+  }
+
+  void cancelScan() {
+    if (!_isLoading) return;
+    _isScanCancelled = true;
+    _lastError = 'Сканирование остановлено';
+    _scanProgressMessage = 'Останавливаем сканирование...';
+    notifyListeners();
+  }
+
   Future<void> scanLocalMusic() async {
+    if (_isLoading) return;
+
+    final int scanId = ++_scanRunId;
     _isLoading = true;
+    _isScanCancelled = false;
+    _lastError = null;
+    _scanProgressMessage = 'Подготовка к сканированию...';
     notifyListeners();
 
     try {
       final bool hasPermission = await requestPermissions();
 
       if (!hasPermission) {
+        _lastError = 'Нет разрешения на чтение аудио';
+        _scanProgressMessage = null;
         debugPrint('[LibraryController] Permission denied');
-        _isLoading = false;
-        notifyListeners();
         return;
       }
 
-      // Получаем директорию для сохранения обложек
       final Directory appDir = await getApplicationDocumentsDirectory();
       final Directory artworkDir = Directory('${appDir.path}/artworks');
-      if (!artworkDir.existsSync()) {
-        artworkDir.createSync(recursive: true);
+      if (!await artworkDir.exists()) {
+        await artworkDir.create(recursive: true);
       }
 
-      // Сканируем папки в порядке приоритета (Music > Download > Downloads > DCIM)
-      final List<String> musicPaths = <String>[
-        '/storage/emulated/0/Music',
-        '/storage/emulated/0/Download',
-        '/storage/emulated/0/Downloads',
-        '/storage/emulated/0/DCIM',
-      ];
-
-      // Временный Map для отслеживания уникальных треков по содержимому
+      final Map<String, Track> existingById = <String, Track>{
+        for (final Track track in _tracks) track.id: track,
+      };
       final Map<String, Track> uniqueTracks = <String, Track>{};
+      int skippedErrors = 0;
+      int scannedFiles = 0;
+      int foundAudioFiles = 0;
+      bool reachedLimit = false;
+      bool shouldStop = false;
 
+      final List<String> musicPaths = _platformMusicPaths();
       for (final String path in musicPaths) {
+        if (_isScanCancelled || scanId != _scanRunId || shouldStop) break;
+        _scanProgressMessage = 'Проверяем ${path.split('/').last}...';
+        notifyListeners();
         final Directory musicDir = Directory(path);
+        try {
+          if (!await musicDir.exists()) continue;
+        } catch (e, stackTrace) {
+          skippedErrors++;
+          await ErrorLogService.record('LibraryController.exists:$path', e, stackTrace);
+          continue;
+        }
 
-        if (!musicDir.existsSync()) continue;
+        Stream<FileSystemEntity> entities;
+        try {
+          entities = musicDir.list(recursive: true, followLinks: false);
+        } catch (e, stackTrace) {
+          skippedErrors++;
+          await ErrorLogService.record('LibraryController.list:$path', e, stackTrace);
+          continue;
+        }
 
-        final List<FileSystemEntity> files = musicDir.listSync(recursive: true);
+        await for (final FileSystemEntity entity in entities.handleError((Object error, StackTrace stackTrace) async {
+          skippedErrors++;
+          await ErrorLogService.record('LibraryController.scanStream:$path', error, stackTrace);
+        })) {
+          if (_isScanCancelled || scanId != _scanRunId) {
+            shouldStop = true;
+            break;
+          }
+          if (entity is! File || !_isSupportedAudioFile(entity)) continue;
 
-        for (final FileSystemEntity entity in files) {
-          if (entity is File) {
-            final String ext = entity.path.split('.').last.toLowerCase();
-            if (<String>['mp3', 'wav', 'ogg', 'm4a', 'flac'].contains(ext)) {
-              try {
-                // Создаём уникальный ключ на основе размера файла и имени
-                final int fileSize = entity.lengthSync();
-                final String fileName = _getFileNameWithoutExtension(entity.path);
-                final String uniqueKey = '$fileName-$fileSize';
+          scannedFiles++;
+          if (scannedFiles % _progressNotifyEveryFiles == 0) {
+            _scanProgressMessage = 'Найдено $foundAudioFiles треков • проверено $scannedFiles файлов';
+            notifyListeners();
+          }
 
-                // Если трек с таким ключом уже есть, пропускаем (приоритет у первой найденной папки)
-                if (uniqueTracks.containsKey(uniqueKey)) {
-                  continue;
+          if (scannedFiles > _maxAudioFilesPerScan) {
+            reachedLimit = true;
+            shouldStop = true;
+            break;
+          }
+
+          try {
+            final FileStat stat = await entity.stat();
+            final int fileSize = stat.size;
+            if (fileSize <= 0) continue;
+
+            final String fileName = _getFileNameWithoutExtension(entity.path);
+            final String id = _stableTrackId(entity.path, fileSize, stat.modified);
+            final String uniqueKey = '${entity.path.toLowerCase()}-$fileSize';
+
+            if (uniqueTracks.containsKey(uniqueKey)) continue;
+            foundAudioFiles++;
+
+            String title = fileName;
+            String artist = 'Неизвестный исполнитель';
+            String? album;
+            String? artworkPath;
+
+            try {
+              final Metadata metadata = await MetadataGod.readMetadata(file: entity.path);
+              title = metadata.title?.isNotEmpty == true ? metadata.title! : fileName;
+              artist = metadata.artist?.isNotEmpty == true
+                  ? metadata.artist!
+                  : 'Неизвестный исполнитель';
+              album = metadata.album;
+
+              final Picture? picture = metadata.picture;
+              if (picture != null && picture.data.isNotEmpty) {
+                final File artworkFile = File('${artworkDir.path}/$id.jpg');
+                if (!await artworkFile.exists()) {
+                  await artworkFile.writeAsBytes(picture.data, flush: false);
                 }
-
-                final String id = entity.path.hashCode.toString();
-
-                // Извлекаем метаданные
-                String title = fileName;
-                String artist = 'Неизвестный исполнитель';
-                String? album;
-                String? artworkPath;
-
-                try {
-                  final Metadata metadata = await MetadataGod.readMetadata(file: entity.path);
-
-                  title = metadata.title?.isNotEmpty == true ? metadata.title! : fileName;
-                  artist = metadata.artist?.isNotEmpty == true
-                      ? metadata.artist!
-                      : 'Неизвестный исполнитель';
-                  album = metadata.album;
-
-                  // Извлекаем обложку
-                  final Picture? picture = metadata.picture;
-                  if (picture != null && picture.data.isNotEmpty) {
-                    final String artworkFileName = '$id.jpg';
-                    final File artworkFile = File('${artworkDir.path}/$artworkFileName');
-                    await artworkFile.writeAsBytes(picture.data);
-                    artworkPath = artworkFile.path;
-                    debugPrint('[LibraryController] Saved artwork for $title: $artworkPath (${picture.data.length} bytes)');
-                  } else {
-                    debugPrint('[LibraryController] No artwork found for $title');
-                  }
-                } catch (e) {
-                  debugPrint('[LibraryController] Error reading metadata: $e');
-                  // Если не удалось прочитать метаданные, используем парсинг имени файла
-                  final List<String> parts = fileName.split(' - ');
-                  if (parts.length > 1) {
-                    artist = parts[0];
-                    title = parts[1];
-                  }
-                }
-
-                final Track track = Track(
-                  id: id,
-                  title: title,
-                  artist: artist,
-                  album: album,
-                  filePath: entity.path,
-                  artworkPath: artworkPath,
-                );
-
-                uniqueTracks[uniqueKey] = track;
-              } catch (e) {
-                debugPrint('[LibraryController] Error processing file: $e');
+                artworkPath = artworkFile.path;
+              }
+            } catch (e, stackTrace) {
+              skippedErrors++;
+              await ErrorLogService.record('LibraryController.metadata', e, stackTrace);
+              final List<String> parts = fileName.split(' - ');
+              if (parts.length > 1) {
+                artist = parts.first.trim();
+                title = parts.sublist(1).join(' - ').trim();
               }
             }
+
+            final Track? existing = existingById[id];
+            uniqueTracks[uniqueKey] = Track(
+              id: id,
+              title: title,
+              artist: artist,
+              album: album,
+              filePath: entity.path,
+              artworkPath: artworkPath ?? existing?.artworkPath,
+              isLiked: existing?.isLiked ?? false,
+              lastPlayed: existing?.lastPlayed,
+            );
+          } catch (e, stackTrace) {
+            skippedErrors++;
+            await ErrorLogService.record('LibraryController.file', e, stackTrace);
           }
         }
       }
 
-      // Заменяем список треков на уникальные
-      _tracks = uniqueTracks.values.toList();
-      debugPrint('[LibraryController] Scan complete: ${_tracks.length} tracks found');
+      _tracks = uniqueTracks.values.toList()
+        ..sort((Track a, Track b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+
+      if (_isScanCancelled) {
+        _lastError = 'Сканирование остановлено';
+      } else if (reachedLimit) {
+        _lastError = 'Сканирование остановлено после $_maxAudioFilesPerScan аудиофайлов';
+      } else if (_tracks.isEmpty) {
+        _lastError = skippedErrors > 0
+            ? 'Музыка не найдена. Некоторые папки были недоступны.'
+            : 'Музыка не найдена';
+      } else if (skippedErrors > 0) {
+        _lastError = 'Сканирование завершено, но часть файлов была пропущена';
+      }
+
+      _scanProgressMessage = _tracks.isEmpty
+          ? null
+          : 'Готово: найдено ${_tracks.length} треков';
+
+      debugPrint('[LibraryController] Scan complete: ${_tracks.length} tracks found, skippedErrors=$skippedErrors, reachedLimit=$reachedLimit, cancelled=$_isScanCancelled');
       await _saveToStorage();
-    } catch (e) {
+    } catch (e, stackTrace) {
+      _lastError = 'Ошибка сканирования музыки';
+      _scanProgressMessage = null;
       debugPrint('[LibraryController] Error scanning music: $e');
+      await ErrorLogService.record('LibraryController.scanLocalMusic', e, stackTrace);
     } finally {
-      _isLoading = false;
-      notifyListeners();
+      if (scanId == _scanRunId) {
+        _isLoading = false;
+        if (_scanProgressMessage != null && !_scanProgressMessage!.startsWith('Готово')) {
+          _scanProgressMessage = null;
+        }
+        notifyListeners();
+      }
     }
+  }
+
+  void addTracks(List<Track> tracks) {
+    _tracks.addAll(tracks);
+    notifyListeners();
   }
 
   void setSearchQuery(String query) {
@@ -194,26 +337,26 @@ class LibraryController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleLike(String trackId) {
+  Future<void> toggleLike(String trackId) async {
     final Track? track = _tracks.cast<Track?>().firstWhere(
           (Track? t) => t?.id == trackId,
           orElse: () => null,
         );
     if (track != null) {
       track.isLiked = !track.isLiked;
-      _saveToStorage();
+      await _saveToStorage();
       notifyListeners();
     }
   }
 
-  void markAsPlayed(String trackId) {
+  Future<void> markAsPlayed(String trackId) async {
     final Track? track = _tracks.cast<Track?>().firstWhere(
           (Track? t) => t?.id == trackId,
           orElse: () => null,
         );
     if (track != null) {
       track.lastPlayed = DateTime.now();
-      _saveToStorage();
+      await _saveToStorage();
       notifyListeners();
     }
   }
@@ -301,12 +444,12 @@ class LibraryController extends ChangeNotifier {
         _tracks = decoded.map((dynamic e) => Track.fromJson(e as Map<String, dynamic>)).toList();
         debugPrint('[LibraryController] Loaded ${_tracks.length} tracks from storage');
 
-        // Проверяем первые 3 трека на наличие обложек
+        // Проверяем первые 3 трека на наличие обложек (асинхронно)
         for (int i = 0; i < _tracks.length && i < 3; i++) {
           final Track track = _tracks[i];
           debugPrint('[LibraryController] Track: ${track.title}, artworkPath: ${track.artworkPath}');
           if (track.artworkPath != null) {
-            final bool exists = File(track.artworkPath!).existsSync();
+            final bool exists = await File(track.artworkPath!).exists();
             debugPrint('[LibraryController] Artwork file exists: $exists');
           }
         }
@@ -318,8 +461,9 @@ class LibraryController extends ChangeNotifier {
       }
 
       notifyListeners();
-    } catch (e) {
+    } catch (e, stackTrace) {
       debugPrint('[LibraryController] Error loading from storage: $e');
+      await ErrorLogService.record('LibraryController._loadFromStorage', e, stackTrace);
     }
   }
 
@@ -328,8 +472,9 @@ class LibraryController extends ChangeNotifier {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       await prefs.setString('library_tracks', jsonEncode(_tracks.map((Track t) => t.toJson()).toList()));
       await prefs.setString('library_playlists', jsonEncode(_playlists.map((Playlist p) => p.toJson()).toList()));
-    } catch (e) {
+    } catch (e, stackTrace) {
       debugPrint('[LibraryController] Error saving to storage: $e');
+      await ErrorLogService.record('LibraryController._saveToStorage', e, stackTrace);
     }
   }
 }

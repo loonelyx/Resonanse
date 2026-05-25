@@ -30,8 +30,8 @@ function validateUsername(username) {
   if (!username || typeof username !== 'string') {
     return { valid: false, error: 'username обязателен' };
   }
-  if (username.length < 3 || username.length > 20) {
-    return { valid: false, error: 'username должен быть от 3 до 20 символов' };
+  if (username.length < 4 || username.length > 32) {
+    return { valid: false, error: 'username должен быть от 4 до 32 символов' };
   }
   if (!/^[a-zA-Z0-9_]+$/.test(username)) {
     return { valid: false, error: 'username может содержать только буквы, цифры и _' };

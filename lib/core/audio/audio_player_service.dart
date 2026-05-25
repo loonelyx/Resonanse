@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -5,6 +7,8 @@ import 'package:just_audio_background/just_audio_background.dart';
 import '../../features/library/library_controller.dart';
 import '../../features/library/models/track.dart';
 import 'local_player_controller.dart';
+
+enum PlaybackMode { idle, local, room }
 
 /// Единый сервис для управления аудио воспроизведением
 /// Управляет как локальным воспроизведением, так и синхронизированным (комнаты)
@@ -17,9 +21,21 @@ class AudioPlayerService {
   late final LocalPlayerController _localPlayerController;
   LibraryController? _libraryController;
   DateTime? _lastPreviousPress;
+  PlaybackMode _mode = PlaybackMode.idle;
 
   AudioPlayer get player => _player;
   LocalPlayerController get localPlayer => _localPlayerController;
+  PlaybackMode get mode => _mode;
+
+  void enterRoomMode() {
+    _mode = PlaybackMode.room;
+  }
+
+  void leaveRoomMode() {
+    if (_mode == PlaybackMode.room) {
+      _mode = _localPlayerController.hasTrack ? PlaybackMode.local : PlaybackMode.idle;
+    }
+  }
 
   void setLibraryController(LibraryController controller) {
     _libraryController = controller;
@@ -46,9 +62,11 @@ class AudioPlayerService {
 
     // Подписываемся на завершение трека для автоматического переключения
     _player.playerStateStream.listen((PlayerState state) {
-      // Когда трек завершился (processingState == completed), автоматически переключаемся на следующий
-      if (state.processingState == ProcessingState.completed) {
-        debugPrint('[AudioPlayerService] Track completed, switching to next');
+      // Автопереход разрешён только для локального режима.
+      // В комнатах окончание трека должен обрабатывать лидер/сервер, иначе локальная библиотека
+      // может внезапно переключиться поверх синхронного прослушивания.
+      if (state.processingState == ProcessingState.completed && _mode == PlaybackMode.local) {
+        debugPrint('[AudioPlayerService] Local track completed, switching to next');
         skipToNext();
       }
     });
@@ -64,6 +82,7 @@ class AudioPlayerService {
     String? artworkPath,
   }) async {
     try {
+      _mode = PlaybackMode.local;
       // Сначала устанавливаем информацию о треке
       _localPlayerController.setTrack(
         trackId: trackId,
@@ -94,6 +113,7 @@ class AudioPlayerService {
   /// Воспроизвести трек из URL (для комнат)
   Future<void> playUrl(String url) async {
     try {
+      _mode = PlaybackMode.room;
       await _player.setUrl(url);
       await _player.play();
     } catch (e) {
@@ -114,9 +134,12 @@ class AudioPlayerService {
     await _player.seek(position);
   }
 
-  Future<void> stop() async {
+  Future<void> stop({bool clearLocalState = true}) async {
     await _player.stop();
-    _localPlayerController.clear();
+    if (clearLocalState) {
+      _localPlayerController.clear();
+      _mode = PlaybackMode.idle;
+    }
   }
 
   Future<void> skipToNext() async {
@@ -125,8 +148,13 @@ class AudioPlayerService {
       return;
     }
 
-    final Track? nextTrack = _libraryController!.getNextTrack();
-    if (nextTrack != null) {
+    for (int attempts = 0; attempts < _libraryController!.currentPlaylist.length; attempts++) {
+      final Track? nextTrack = _libraryController!.getNextTrack();
+      if (nextTrack == null) return;
+      if (!await File(nextTrack.filePath).exists()) {
+        debugPrint('[AudioPlayerService] Missing next track file: ${nextTrack.filePath}');
+        continue;
+      }
       await playLocalTrack(
         trackId: nextTrack.id,
         filePath: nextTrack.filePath,
@@ -135,6 +163,7 @@ class AudioPlayerService {
         album: nextTrack.album,
         artworkPath: nextTrack.artworkPath,
       );
+      return;
     }
   }
 
@@ -159,8 +188,13 @@ class AudioPlayerService {
       return;
     }
 
-    final Track? previousTrack = _libraryController!.getPreviousTrack();
-    if (previousTrack != null) {
+    for (int attempts = 0; attempts < _libraryController!.currentPlaylist.length; attempts++) {
+      final Track? previousTrack = _libraryController!.getPreviousTrack();
+      if (previousTrack == null) return;
+      if (!await File(previousTrack.filePath).exists()) {
+        debugPrint('[AudioPlayerService] Missing previous track file: ${previousTrack.filePath}');
+        continue;
+      }
       await playLocalTrack(
         trackId: previousTrack.id,
         filePath: previousTrack.filePath,
@@ -169,6 +203,7 @@ class AudioPlayerService {
         album: previousTrack.album,
         artworkPath: previousTrack.artworkPath,
       );
+      return;
     }
   }
 

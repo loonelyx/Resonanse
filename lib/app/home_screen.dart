@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
 import '../core/audio/local_player_controller.dart';
+import '../core/utils/backend_status_service.dart';
 import '../core/utils/color_extractor.dart';
 import '../features/library/library_controller.dart';
 import '../features/library/library_screen.dart';
@@ -42,38 +43,61 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     const Color(0xFF1A1A1A),
   ];
   String? _lastArtworkPath;
+  String? _pendingArtworkPath; // ожидает обработки в post-frame callback
 
-  // Для плавной интерполяции цвета буквы "R"
-  static const Color _defaultLogoColor = Color(0xFF141414);
-  Color _currentLogoColor = _defaultLogoColor;
-  Color _targetLogoColor = _defaultLogoColor;
-  late Ticker _ticker;
+  static const Color _defaultColor = Color(0xFF141414);
+  static const Color _defaultColor2 = Color(0xFF0A0A0A);
+  static const Color _defaultColor3 = Color(0xFF1A1A1A);
+  static const double _defaultColorMix = 0.0;
+
+  // Единый тикер для плавной интерполяции всех цветов.
+  // И шейдер, и логотип питаются из одних полей — рассинхрон невозможен.
+  Color _lerpColor1 = _defaultColor;
+  Color _lerpColor2 = _defaultColor2;
+  Color _lerpColor3 = _defaultColor3;
+  double _lerpColorMix = _defaultColorMix;
+
+  Color _targetColor1 = _defaultColor;
+  Color _targetColor2 = _defaultColor2;
+  Color _targetColor3 = _defaultColor3;
+  double _targetColorMix = _defaultColorMix;
+
+  late final Ticker _colorTicker;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _selectedTabIndex);
-    _ticker = createTicker((Duration elapsed) {
-      setState(() {
-        _updateLogoColor();
-      });
-    });
-    _ticker.start();
+    _colorTicker = createTicker(_onColorTick);
+    _colorTicker.start();
+  }
+
+  void _onColorTick(Duration elapsed) {
+    const double lerpSpeed = 0.008;
+    bool changed = false;
+
+    Color lerped = Color.lerp(_lerpColor1, _targetColor1, lerpSpeed) ?? _targetColor1;
+    if (lerped != _lerpColor1) { _lerpColor1 = lerped; changed = true; }
+
+    lerped = Color.lerp(_lerpColor2, _targetColor2, lerpSpeed) ?? _targetColor2;
+    if (lerped != _lerpColor2) { _lerpColor2 = lerped; changed = true; }
+
+    lerped = Color.lerp(_lerpColor3, _targetColor3, lerpSpeed) ?? _targetColor3;
+    if (lerped != _lerpColor3) { _lerpColor3 = lerped; changed = true; }
+
+    final double mixLerp = _lerpColorMix + (_targetColorMix - _lerpColorMix) * lerpSpeed;
+    if ((mixLerp - _lerpColorMix).abs() > 0.0001) { _lerpColorMix = mixLerp; changed = true; }
+
+    if (changed) setState(() {});
   }
 
   @override
   void dispose() {
+    _colorTicker.dispose();
     _pageController.dispose();
-    _ticker.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
-  }
-
-  void _updateLogoColor() {
-    // Плавная интерполяция к целевому цвету (та же скорость что и шейдер)
-    const double lerpSpeed = 0.008;
-    _currentLogoColor = Color.lerp(_currentLogoColor, _targetLogoColor, lerpSpeed) ?? _targetLogoColor;
   }
 
   Future<void> _extractColorsFromArtwork(String? artworkPath) async {
@@ -156,6 +180,25 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
     });
   }
 
+  String _searchPlaceholder(RoomController roomController, BackendStatusService backendStatus) {
+    if (roomController.isConnecting) {
+      return 'Подключение к комнате...';
+    }
+    if (roomController.hasActiveRoom && !roomController.isConnected) {
+      return 'Восстанавливаем комнату...';
+    }
+    if (roomController.hasActiveRoom && !roomController.isLocallyInSync) {
+      return 'Синхронизация...';
+    }
+    if (backendStatus.isChecking) {
+      return 'Проверка сервера...';
+    }
+    if (backendStatus.error != null) {
+      return 'Сервер недоступен';
+    }
+    return 'Поиск...';
+  }
+
   Widget _buildNavIcon(String assetPath, {required bool selected}) {
     return SvgPicture.asset(
       assetPath,
@@ -169,43 +212,68 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _scheduleColorExtraction();
+  }
+
+  bool _colorExtractionScheduled = false;
+
+  void _scheduleColorExtraction() {
+    // Защита от повторного вызова didChangeDependencies (каскадный вызов при смене темы/локали/MediaQuery).
+    if (_colorExtractionScheduled) return;
+    _colorExtractionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+      _colorExtractionScheduled = false;
+      if (!mounted) return;
+      final LocalPlayerController localPlayer = context.read<LocalPlayerController>();
+      final RoomController roomController = context.read<RoomController>();
+      final String? artworkPath = roomController.hasActiveRoom
+          ? roomController.currentTrackArtworkPath
+          : localPlayer.currentArtworkPath;
+      if (artworkPath != _lastArtworkPath) {
+        _extractColorsFromArtwork(artworkPath);
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final bool isProfileTab = _selectedTabIndex == 0;
     final bool isRoomsTab = _selectedTabIndex == 1;
     final bool isLibraryTab = _selectedTabIndex == 2;
 
-    return Consumer2<LocalPlayerController, RoomController>(
-      builder: (BuildContext context, LocalPlayerController localPlayer, RoomController roomController, Widget? child) {
-        // Извлекаем цвета из обложки при смене трека
+    return Consumer3<LocalPlayerController, RoomController, BackendStatusService>(
+      builder: (BuildContext context, LocalPlayerController localPlayer, RoomController roomController, BackendStatusService backendStatus, Widget? child) {
+        // Планируем извлечение цветов при смене трека (не в билде)
         final String? artworkPath = roomController.hasActiveRoom
             ? roomController.currentTrackArtworkPath
             : localPlayer.currentArtworkPath;
 
         if (artworkPath != _lastArtworkPath) {
-          _extractColorsFromArtwork(artworkPath);
+          _scheduleColorExtraction();
         }
 
         final bool isPlaying = localPlayer.hasTrack || roomController.hasActiveRoom;
-        final double colorMix = isPlaying ? 1.0 : 0.0;
+        final double targetMix = isPlaying ? 1.0 : 0.0;
 
-        // Обновляем целевой цвет для буквы "R"
-        _targetLogoColor = isPlaying && _albumColors.isNotEmpty
-            ? _albumColors[0]
-            : _defaultLogoColor;
+        // Задаём цели для интерполяции. _onColorTick плавно подтянет _lerp* к _target*.
+        _targetColor1 = isPlaying && _albumColors.isNotEmpty ? _albumColors[0] : _defaultColor;
+        _targetColor2 = isPlaying && _albumColors.length > 1 ? _albumColors[1] : _defaultColor2;
+        _targetColor3 = isPlaying && _albumColors.length > 2 ? _albumColors[2] : _defaultColor3;
+        _targetColorMix = targetMix;
+
+        final String searchPlaceholder = _searchPlaceholder(roomController, backendStatus);
 
         return Stack(
           children: <Widget>[
-            // Shader background with animated color transition
+            // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
             Positioned.fill(
-              child: AnimatedSwitcher(
-                duration: const Duration(seconds: 2),
-                child: ShaderBackground(
-                  key: ValueKey<String>(_lastArtworkPath ?? 'default'),
-                  color1: _albumColors.isNotEmpty ? _albumColors[0] : const Color(0xFF141414),
-                  color2: _albumColors.length > 1 ? _albumColors[1] : const Color(0xFF0A0A0A),
-                  color3: _albumColors.length > 2 ? _albumColors[2] : const Color(0xFF1A1A1A),
-                  colorMix: colorMix,
-                ),
+              child: ShaderBackground(
+                color1: _lerpColor1,
+                color2: _lerpColor2,
+                color3: _lerpColor3,
+                colorMix: _lerpColorMix,
               ),
             ),
             Scaffold(
@@ -220,7 +288,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                   decoration: BoxDecoration(
                     border: Border(
                       bottom: BorderSide(
-                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                        color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
                         width: UIConstants.borderWidth,
                       ),
                     ),
@@ -229,7 +297,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                     child: BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
                       child: Container(
-                        color: Colors.black.withOpacity(UIConstants.blurOpacity),
+                        color: Colors.black.withValues(alpha: UIConstants.blurOpacity),
                         padding: EdgeInsets.only(
                           top: MediaQuery.of(context).padding.top,
                           left: 16,
@@ -251,10 +319,10 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                   curve: Curves.easeInOut,
                                   height: _isSearchOverlayOpen ? 46 : 40,
                                   decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(UIConstants.navBarSelectedOpacity),
+                                    color: Colors.white.withValues(alpha: UIConstants.navBarSelectedOpacity),
                                     borderRadius: BorderRadius.circular(_isSearchOverlayOpen ? 23 : 20),
                                     border: Border.all(
-                                      color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                      color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
                                       width: UIConstants.borderWidth,
                                     ),
                                   ),
@@ -273,7 +341,7 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                         padding: const EdgeInsets.only(left: 12),
                                         child: Icon(
                                           Icons.search,
-                                          color: Colors.white.withOpacity(0.6),
+                                          color: Colors.white.withValues(alpha: 0.6),
                                           size: 20,
                                         ),
                                       ),
@@ -288,9 +356,9 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                             color: Colors.white,
                                             fontSize: 14,
                                           ),
-                                          decoration: const InputDecoration(
-                                            hintText: 'Поиск...',
-                                            hintStyle: TextStyle(
+                                          decoration: InputDecoration(
+                                            hintText: searchPlaceholder,
+                                            hintStyle: const TextStyle(
                                               color: Color(0x80FFFFFF),
                                               fontSize: 14,
                                             ),
@@ -324,24 +392,24 @@ class _HomeScreenState extends State<HomeScreen> with SingleTickerProviderStateM
                                       fontSize: 36,
                                       fontWeight: FontWeight.w100,
                                       fontFamily: 'Sonic',
-                                      color: _currentLogoColor,
+                                      color: _lerpColor1,
                                     ),
                                   ),
                                 ),
                                 const Spacer(),
                                 if (isRoomsTab)
                                   Transform.translate(
-                                    offset: const Offset(-6, 0),
+                                    offset: const Offset(-3, 0),
                                     child: GestureDetector(
                                       onTap: () {
                                         _roomsKey.currentState?.showCreateRoomDialog();
                                       },
                                       child: SvgPicture.asset(
                                         'assets/icon/Plus.svg',
-                                        width: 30,
-                                        height: 30,
+                                        width: 36,
+                                        height: 36,
                                         colorFilter: ColorFilter.mode(
-                                          _currentLogoColor,
+                                          _lerpColor1,
                                           BlendMode.srcIn,
                                         ),
                                       ),

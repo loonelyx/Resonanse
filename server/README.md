@@ -36,8 +36,8 @@ npm start
 ```
 
 Сервер запустится на:
-- HTTP API: `http://0.0.0.0:3000`
-- WebSocket: `ws://0.0.0.0:8080`
+- HTTP API: `http://0.0.0.0:444`
+- WebSocket: `ws://0.0.0.0:444`
 
 ## База данных
 
@@ -140,7 +140,7 @@ SQLite база создаётся автоматически при перво�
 **Response**:
 ```json
 {
-  "url": "http://localhost:3000/uploads/1234567890-abc123.mp3",
+  "url": "http://localhost:444/uploads/1234567890-abc123.mp3",
   "filename": "1234567890-abc123.mp3",
   "size": 5242880
 }

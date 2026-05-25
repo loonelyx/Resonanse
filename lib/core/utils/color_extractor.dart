@@ -47,15 +47,37 @@ class ColorExtractor {
 
   static Future<ui.Image> _loadImage(ImageProvider provider) async {
     final ImageStream stream = provider.resolve(const ImageConfiguration());
-    final completer = Completer<ui.Image>();
+    final Completer<ui.Image> completer = Completer<ui.Image>();
     late ImageStreamListener listener;
+    Timer? timeout;
 
-    listener = ImageStreamListener((ImageInfo info, bool _) {
-      completer.complete(info.image);
-      stream.removeListener(listener);
-    });
+    listener = ImageStreamListener(
+      (ImageInfo info, bool synchronousCall) {
+        timeout?.cancel();
+        if (!completer.isCompleted) {
+          completer.complete(info.image);
+        }
+        stream.removeListener(listener);
+      },
+      onError: (Object error, StackTrace? stackTrace) {
+        timeout?.cancel();
+        stream.removeListener(listener);
+        if (!completer.isCompleted) {
+          completer.completeError(error, stackTrace);
+        }
+      },
+    );
 
     stream.addListener(listener);
+
+    // Таймаут: если изображение не загрузилось за 5 секунд — отменяем.
+    timeout = Timer(const Duration(seconds: 5), () {
+      stream.removeListener(listener);
+      if (!completer.isCompleted) {
+        completer.completeError(TimeoutException('Image load timed out'));
+      }
+    });
+
     return completer.future;
   }
 

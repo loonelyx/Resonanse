@@ -62,8 +62,8 @@ app.*.map.json
 
 # Server
 server/node_modules/
-server/package-lock.json
 server/*.log
+server/*.db
 server/dist/
 server/uploads/
 
@@ -73,6 +73,7 @@ server/uploads/
 *.key
 keystore.*
 secrets.dart
+server/.token_secret
 
 # Old project folders (temporary)
 android_old/

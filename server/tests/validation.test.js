@@ -1,0 +1,118 @@
+const validation = require('../validation');
+
+describe('validation', () => {
+  describe('validateRoomId', () => {
+    test('accepts valid roomId', () => {
+      const result = validation.validateRoomId('room_abc123');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects empty roomId', () => {
+      const result = validation.validateRoomId('');
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain('roomId обязателен');
+    });
+
+    test('rejects roomId with invalid characters', () => {
+      const result = validation.validateRoomId('room with spaces');
+      expect(result.valid).toBe(false);
+    });
+
+    test('rejects too long roomId', () => {
+      const result = validation.validateRoomId('a'.repeat(51));
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateUserId', () => {
+    test('accepts valid userId', () => {
+      const result = validation.validateUserId('user_123');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects empty userId', () => {
+      const result = validation.validateUserId('');
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateUsername', () => {
+    test('accepts valid username', () => {
+      const result = validation.validateUsername('john_doe');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects username with spaces', () => {
+      const result = validation.validateUsername('john doe');
+      expect(result.valid).toBe(false);
+    });
+
+    test('rejects too short username', () => {
+      const result = validation.validateUsername('ab');
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateNickname', () => {
+    test('accepts valid nickname', () => {
+      const result = validation.validateNickname('John');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects empty nickname', () => {
+      const result = validation.validateNickname('');
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateChatMessage', () => {
+    test('accepts valid message', () => {
+      const result = validation.validateChatMessage('Hello world');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects empty message', () => {
+      const result = validation.validateChatMessage('');
+      expect(result.valid).toBe(false);
+    });
+
+    test('rejects too long message', () => {
+      const result = validation.validateChatMessage('a'.repeat(1001));
+      expect(result.valid).toBe(false);
+    });
+
+    test('rejects XSS attempts', () => {
+      const result = validation.validateChatMessage('<script>alert(1)</script>');
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateRoomName', () => {
+    test('accepts valid room name', () => {
+      const result = validation.validateRoomName('My Room');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects empty room name', () => {
+      const result = validation.validateRoomName('');
+      expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateTrackUrl', () => {
+    test('accepts valid URL', () => {
+      const result = validation.validateTrackUrl('http://localhost:444/media/token/file.mp3');
+      expect(result.valid).toBe(true);
+    });
+
+    test('rejects invalid URL', () => {
+      const result = validation.validateTrackUrl('not-a-url');
+      expect(result.valid).toBe(false);
+    });
+
+    test('rejects empty URL', () => {
+      const result = validation.validateTrackUrl('');
+      expect(result.valid).toBe(false);
+    });
+  });
+});

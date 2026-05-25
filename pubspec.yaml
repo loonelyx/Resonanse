@@ -12,7 +12,7 @@ dependencies:
   flutter_svg: ^2.0.10+1
   web_socket_channel: ^3.0.1
   just_audio: ^0.9.42
-  just_audio_background: ^0.0.1-beta.17
+  just_audio_background: 0.0.1-beta.17
   http: ^1.2.2
   file_selector: ^1.0.3
   adaptive_platform_ui: ^0.1.104
