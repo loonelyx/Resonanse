@@ -133,12 +133,14 @@ Future<DateTime> getRegistrationDate() async {
   return now;
 }
 
-Future<void> clearUserData() async {
+Future<void> clearUserData({bool preserveIdentity = false}) async {
   final SharedPreferences prefs = await SharedPreferences.getInstance();
-  await prefs.remove('userId');
+  if (!preserveIdentity) {
+    await prefs.remove('userId');
+  }
   await prefs.remove('nickname');
   await prefs.remove('username');
-  _cachedUserId = null;
+  if (!preserveIdentity) _cachedUserId = null;
   _cachedNickname = null;
   _cachedUsername = null;
 }

@@ -88,6 +88,22 @@ describe('sync', () => {
       const payload = syncManager.createSyncPayload(roomState, 'test_user');
       expect(payload.state.position).toBe(0);
     });
+
+    test('includes measured RTT without relying on client wall clock', () => {
+      syncManager.recordRTT('test_user', 120);
+      const payload = syncManager.createSyncPayload({
+        roomId: 'room_123',
+        isPlaying: false,
+        currentTrack: null,
+        position: 0,
+        lastStartedAt: null,
+        leaderId: null,
+        stateVersion: 0,
+        trackVersion: 0,
+        playbackVersion: 0,
+      }, 'test_user');
+      expect(payload.rtt).toBe(120);
+    });
   });
 
   describe('cleanup', () => {

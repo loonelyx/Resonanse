@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "jest --verbose"
+    "test": "jest --verbose --runInBand"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",

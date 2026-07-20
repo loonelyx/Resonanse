@@ -214,8 +214,24 @@ class RoomController extends ChangeNotifier {
     // Слушаем сообщения ДО отправки join — чтобы не потерять sync/roomState.
     _wsSubscription = channel.stream.listen(
       (dynamic payload) async {
-        _log('recv: $payload');
-        final dynamic data = jsonDecode(payload as String);
+        if (payload is! String) {
+          _log('ignored non-text WebSocket payload');
+          return;
+        }
+
+        Map<String, dynamic> data;
+        try {
+          final dynamic decoded = jsonDecode(payload);
+          if (decoded is! Map) {
+            _log('ignored non-object WebSocket payload');
+            return;
+          }
+          data = Map<String, dynamic>.from(decoded as Map<dynamic, dynamic>);
+        } catch (e) {
+          _log('ignored malformed WebSocket payload: $e');
+          return;
+        }
+        _log('recv type=${data['type']}');
         final String type = data['type']?.toString() ?? '';
 
         _touchHeartbeat();
@@ -301,6 +317,24 @@ class RoomController extends ChangeNotifier {
         await leaveRoom();
         break;
 
+      case 'joinAccepted':
+        final String acceptedRoomId = data['roomId']?.toString() ?? '';
+        if (acceptedRoomId != activeRoomId) {
+          lastError = 'Сервер подтвердил другую комнату.';
+          if (_joinCompleter?.isCompleted == false) {
+            _joinCompleter?.complete(false);
+          }
+          await leaveRoom();
+          break;
+        }
+        isConnected = true;
+        _reconnectAttempts = 0;
+        if (_joinCompleter?.isCompleted == false) {
+          _joinCompleter?.complete(true);
+        }
+        notifyListeners();
+        break;
+
       case 'error':
         lastError = data['message']?.toString() ?? 'Ошибка комнаты';
         _log('Server error: $lastError');
@@ -374,10 +408,6 @@ class RoomController extends ChangeNotifier {
         break;
 
       case 'sync':
-        isConnected = true;
-        if (_joinCompleter?.isCompleted == false) {
-          _joinCompleter?.complete(true);
-        }
         final Map<String, dynamic> state = Map<String, dynamic>.from(
           data['state'] as Map<dynamic, dynamic>? ?? <dynamic, dynamic>{},
         );
@@ -401,13 +431,9 @@ class RoomController extends ChangeNotifier {
         break;
 
       case 'roomState':
-        isConnected = true;
         final List<dynamic> users = data['users'] as List<dynamic>? ?? <dynamic>[];
         participants = users.map((dynamic u) => u.toString()).toList();
         leaderId = data['leaderId']?.toString();
-        if (_joinCompleter?.isCompleted == false) {
-          _joinCompleter?.complete(true);
-        }
         notifyListeners();
         break;
 
@@ -481,17 +507,16 @@ class RoomController extends ChangeNotifier {
     Map<String, dynamic>? rootPayload,
   }) {
     final int positionMs = (payload['position'] as num?)?.round() ?? 0;
-    final int? serverTime = ((rootPayload ?? payload)['serverTime'] as num?)?.round();
+    final int? rttMs = ((rootPayload ?? payload)['rtt'] as num?)?.round();
     int compensatedMs = positionMs;
 
-    if (isPlaying && serverTime != null) {
-      final int elapsedMs = DateTime.now().millisecondsSinceEpoch - serverTime;
-      if (elapsedMs > 0) {
-        compensatedMs += elapsedMs;
-      }
+    // Позиция вычислена сервером непосредственно перед отправкой. Добавляем
+    // только оценку пути server -> client, не сравнивая несинхронные часы.
+    if (isPlaying && rttMs != null && rttMs > 0) {
+      compensatedMs += rttMs ~/ 2;
     }
 
-    return Duration(milliseconds: compensatedMs.clamp(0, 1 << 31));
+    return Duration(milliseconds: compensatedMs.clamp(0, 1 << 31).toInt());
   }
 
   Future<void> _seekToRoomPosition(Duration targetPosition) async {

@@ -4,6 +4,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../app/app.dart';
 import '../../app/constants.dart';
+import '../../core/utils/auth_service.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../shared/widgets/blurred_container.dart';
@@ -212,7 +213,8 @@ class _ProfilePageState extends State<ProfilePage> {
       },
     );
     if (confirm == true && mounted) {
-      await clearUserData();
+      await AuthService.instance.clear();
+      await clearUserData(preserveIdentity: true);
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute<void>(
@@ -479,5 +481,3 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 }
-
-

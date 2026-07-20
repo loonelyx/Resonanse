@@ -12,7 +12,7 @@ Resonanse — экспериментальное кроссплатформен�
 - синхронизация позиции с учётом RTT и периодической коррекцией состояния;
 - WebSocket-чат с историей последних сообщений;
 - загрузка аудиофайла лидером комнаты и временные ссылки на медиа;
-- Flutter-платформы: Android, iOS, Web, Windows, macOS и Linux;
+- Flutter-платформы: Android, iOS, Windows, macOS и Linux;
 - CI-сборки Android и iOS через Codemagic.
 
 ## Архитектура
@@ -57,7 +57,7 @@ third_party/           локально переопределённые зав�
 
 ## Требования
 
-- Flutter SDK с Dart `>=3.3.0 <4.0.0`;
+- Flutter SDK с Dart `>=3.9.2 <4.0.0`;
 - Node.js 18+ и npm;
 - Rust toolchain для Flutter-компонентов, использующих `flutter_rust_bridge`;
 - Android Studio/SDK, Xcode или desktop toolchain — в зависимости от целевой платформы.
@@ -105,8 +105,8 @@ flutter build apk --release \
 | `WS_PORT` | дополнительный legacy WebSocket-порт | значение `HTTP_PORT` |
 | `HOST` | адрес прослушивания | `0.0.0.0` |
 | `RESONANSE_EDGE_SECRET` | секрет между доверенным proxy и сервером | пусто |
-| `RESONANSE_ALLOWED_ORIGINS` | CORS origins через запятую | пусто, разрешены все |
-| `TRUST_PROXY_HOPS` | число доверенных proxy hops | `1` |
+| `RESONANSE_ALLOWED_ORIGINS` | CORS origins через запятую | пусто в development; обязательно в production |
+| `TRUST_PROXY_HOPS` | число доверенных proxy hops | `0` |
 | `SYNC_BROADCAST_INTERVAL_MS` | период синхронизации комнат | `2000` |
 | `MIN_SUPPORTED_PROTOCOL_VERSION` | минимальная версия протокола | `1` |
 | `LATEST_APP_BUILD` | актуальная версия приложения | `1.0.0+1` |
@@ -156,9 +156,10 @@ npm test -- --runInBand
 
 - Проект не проходил независимый security-аудит.
 - Access-токен и ключ владения на клиенте пока хранятся в `SharedPreferences`. Для production их следует перенести в Keychain/Keystore, например через `flutter_secure_storage`.
-- Если `RESONANSE_ALLOWED_ORIGINS` не задан, CORS разрешает любой origin. В production задайте явный список.
+- В `NODE_ENV=production` сервер не запускается без `RESONANSE_ALLOWED_ORIGINS` и `RESONANSE_EDGE_SECRET`.
 - `RESONANSE_EDGE_SECRET` необязателен локально, но рекомендуется при публикации сервера за reverse proxy.
 - Автопоиск сервера сканирует локальную `/24` сеть и предназначен только для разработки.
+- Web пока не поддерживается: клиент использует нативные файловые и аудио API через `dart:io`.
 - SQLite-файл, загруженные треки и серверные логи не должны попадать в Git.
 - Клиентские заголовки и версия протокола являются проверкой совместимости, а не самостоятельной аутентификацией.
 

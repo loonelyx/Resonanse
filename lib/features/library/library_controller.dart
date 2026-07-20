@@ -11,6 +11,8 @@ import '../../core/utils/error_log_service.dart';
 import 'models/track.dart';
 
 class LibraryController extends ChangeNotifier {
+  static const String _librarySnapshotKey = 'library_snapshot_v1';
+  static const String _libraryBackupKey = 'library_snapshot_v1_backup';
   List<Track> _tracks = <Track>[];
   List<Playlist> _playlists = <Playlist>[];
   String _searchQuery = '';
@@ -290,8 +292,23 @@ class LibraryController extends ChangeNotifier {
         }
       }
 
-      _tracks = uniqueTracks.values.toList()
+      final bool completeScan = !_isScanCancelled && !reachedLimit && skippedErrors == 0;
+      final Map<String, Track> mergedTracks = <String, Track>{
+        for (final Track track in uniqueTracks.values) track.id: track,
+      };
+      if (!completeScan) {
+        // При частичном/ошибочном обходе сохраняем ранее известные записи:
+        // отсутствие файла в таком проходе ещё не означает, что он удалён.
+        for (final Track track in _tracks) {
+          mergedTracks.putIfAbsent(track.id, () => track);
+        }
+      }
+      _tracks = mergedTracks.values.toList()
         ..sort((Track a, Track b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+
+      if (completeScan) {
+        await _deleteOrphanedArtwork(artworkDir);
+      }
 
       if (_isScanCancelled) {
         _lastError = 'Сканирование остановлено';
@@ -433,11 +450,35 @@ class LibraryController extends ChangeNotifier {
     return fileName.substring(0, fileName.lastIndexOf('.'));
   }
 
+  Future<void> _deleteOrphanedArtwork(Directory artworkDir) async {
+    final Set<String> referenced = _tracks
+        .map((Track track) => track.artworkPath)
+        .whereType<String>()
+        .toSet();
+    try {
+      await for (final FileSystemEntity entity in artworkDir.list()) {
+        if (entity is File && !referenced.contains(entity.path)) {
+          await entity.delete();
+        }
+      }
+    } catch (e, stackTrace) {
+      await ErrorLogService.record('LibraryController.cleanupArtwork', e, stackTrace);
+    }
+  }
+
   Future<void> _loadFromStorage() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      final String? tracksJson = prefs.getString('library_tracks');
-      final String? playlistsJson = prefs.getString('library_playlists');
+      String? tracksJson = prefs.getString('library_tracks');
+      String? playlistsJson = prefs.getString('library_playlists');
+      final String? snapshot = prefs.getString(_librarySnapshotKey) ??
+          prefs.getString(_libraryBackupKey);
+      if (snapshot != null) {
+        final Map<String, dynamic> decoded =
+            Map<String, dynamic>.from(jsonDecode(snapshot) as Map<dynamic, dynamic>);
+        tracksJson = jsonEncode(decoded['tracks'] ?? <dynamic>[]);
+        playlistsJson = jsonEncode(decoded['playlists'] ?? <dynamic>[]);
+      }
 
       if (tracksJson != null) {
         final List<dynamic> decoded = jsonDecode(tracksJson) as List<dynamic>;
@@ -470,8 +511,19 @@ class LibraryController extends ChangeNotifier {
   Future<void> _saveToStorage() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      await prefs.setString('library_tracks', jsonEncode(_tracks.map((Track t) => t.toJson()).toList()));
-      await prefs.setString('library_playlists', jsonEncode(_playlists.map((Playlist p) => p.toJson()).toList()));
+      final String snapshot = jsonEncode(<String, dynamic>{
+        'version': 1,
+        'tracks': _tracks.map((Track t) => t.toJson()).toList(),
+        'playlists': _playlists.map((Playlist p) => p.toJson()).toList(),
+      });
+      final String? previous = prefs.getString(_librarySnapshotKey);
+      if (previous != null) {
+        await prefs.setString(_libraryBackupKey, previous);
+      }
+      await prefs.setString(_librarySnapshotKey, snapshot);
+      // Удаляем legacy-ключи только после успешной записи snapshot.
+      await prefs.remove('library_tracks');
+      await prefs.remove('library_playlists');
     } catch (e, stackTrace) {
       debugPrint('[LibraryController] Error saving to storage: $e');
       await ErrorLogService.record('LibraryController._saveToStorage', e, stackTrace);

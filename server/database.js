@@ -456,23 +456,19 @@ function cleanupOldRooms(daysOld = 7) {
 
 // --- Пользователи ---
 
-// Зарегистрировать нового пользователя или получить существующего.
-// Используем INSERT ... ON CONFLICT DO UPDATE вместо INSERT OR REPLACE,
-// т.к. REPLACE сначала удаляет строку — подзапрос COALESCE всегда получал NULL
-// и created_at перезаписывался при каждом входе.
-function registerUser(userId, tokenSecret) {
+// Атомарно зарегистрировать только нового пользователя. Существующая
+// идентичность никогда не перезаписывается конкурирующим запросом.
+function registerUser(userId, tokenSecret, ownershipHash = null) {
   return new Promise((resolve, reject) => {
     const now = new Date().toISOString();
     db.run(
-      `INSERT INTO users (user_id, token_secret, created_at, last_login_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         token_secret = excluded.token_secret,
-         last_login_at = excluded.last_login_at`,
-      [userId, tokenSecret, now, now],
-      (err) => {
+      `INSERT INTO users (user_id, token_secret, ownership_hash, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO NOTHING`,
+      [userId, tokenSecret, ownershipHash, now, now],
+      function (err) {
         if (err) reject(err);
-        else resolve({ userId, tokenSecret });
+        else resolve({ userId, tokenSecret, created: this.changes === 1 });
       },
     );
   });

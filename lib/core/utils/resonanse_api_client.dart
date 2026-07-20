@@ -241,11 +241,8 @@ class ResonanseApiClient {
           Uri.parse('$baseUrl$path'),
           headers: baseHeaders(extra: headers, skipAuth: skipAuth),
         );
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          pinBaseUrlsFromApi(baseUrl);
-          return response;
-        }
-        lastError = Exception('HTTP ${response.statusCode}');
+        pinBaseUrlsFromApi(baseUrl);
+        return response;
       } catch (e) {
         lastError = e;
       }
@@ -260,30 +257,25 @@ class ResonanseApiClient {
     bool skipAuth = false,
   }) async {
     await ensureResolved();
-    Object? lastError;
-    for (final String baseUrl in apiBaseUrlCandidates()) {
-      try {
-        final http.Response response = await http.post(
-          Uri.parse('$baseUrl$path'),
-          headers: baseHeaders(
-            extra: <String, String>{
-              'Content-Type': 'application/json',
-              if (headers != null) ...headers,
-            },
-            skipAuth: skipAuth,
-          ),
-          body: jsonEncode(body),
-        );
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          pinBaseUrlsFromApi(baseUrl);
-          return response;
-        }
-        lastError = Exception('HTTP ${response.statusCode}');
-      } catch (e) {
-        lastError = e;
-      }
-    }
-    throw lastError ?? Exception('Не удалось подключиться к серверу');
+    final List<String> candidates = apiBaseUrlCandidates();
+    if (candidates.isEmpty) throw Exception('Не настроен адрес сервера');
+
+    // POST может менять состояние сервера, поэтому никогда не повторяем его
+    // автоматически на другом обнаруженном адресе.
+    final String baseUrl = candidates.first;
+    final http.Response response = await http.post(
+      Uri.parse('$baseUrl$path'),
+      headers: baseHeaders(
+        extra: <String, String>{
+          'Content-Type': 'application/json',
+          if (headers != null) ...headers,
+        },
+        skipAuth: skipAuth,
+      ),
+      body: jsonEncode(body),
+    );
+    pinBaseUrlsFromApi(baseUrl);
+    return response;
   }
 
   static http.MultipartRequest multipartPost(

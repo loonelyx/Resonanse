@@ -28,7 +28,7 @@ const ALLOWED_ORIGINS = String(process.env.RESONANSE_ALLOWED_ORIGINS || "")
   .map((origin) => origin.trim())
   .filter(Boolean);
 const TRUST_PROXY_HOPS = Number.parseInt(
-  process.env.TRUST_PROXY_HOPS || "1",
+  process.env.TRUST_PROXY_HOPS || "0",
   10,
 );
 
@@ -242,8 +242,26 @@ function revokeUploadToken(token) {
 function createMediaUrl(req, filename) {
   const token = crypto.randomBytes(24).toString("hex");
   const roomId = req.roomId || null;
-  mediaTokens.set(token, { filename, roomId, createdAt: Date.now() });
-  return `${req.protocol}://${req.headers.host}/media/${token}/${encodeURIComponent(filename)}`;
+  const origin = `${req.protocol}://${req.headers.host}`;
+  mediaTokens.set(token, { filename, roomId, origin, createdAt: Date.now() });
+  return `${origin}/media/${token}/${encodeURIComponent(filename)}`;
+}
+
+function isManagedMediaUrl(trackUrl) {
+  try {
+    const parsed = new URL(trackUrl);
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length !== 3 || parts[0] !== "media") return false;
+    const [token, filename] = [parts[1], path.basename(decodeURIComponent(parts[2]))];
+    const mediaState = mediaTokens.get(token);
+    return Boolean(
+      mediaState &&
+      mediaState.filename === filename &&
+      mediaState.origin === parsed.origin,
+    );
+  } catch (_err) {
+    return false;
+  }
 }
 
 function revokeRoomMediaTokens(roomId) {
@@ -457,7 +475,7 @@ const upload = multer({
 
 app.set(
   "trust proxy",
-  Number.isFinite(TRUST_PROXY_HOPS) ? TRUST_PROXY_HOPS : 1,
+  Number.isFinite(TRUST_PROXY_HOPS) ? TRUST_PROXY_HOPS : 0,
 );
 app.disable("x-powered-by");
 app.use(
@@ -557,8 +575,15 @@ app.post("/auth/register", security.authLimiter, async (req, res) => {
       await db.updateUserLastLogin(userId);
     } else {
       tokenSecret = auth.generateUserSecret();
-      await db.registerUser(userId, tokenSecret);
-      await db.setUserOwnershipHash(userId, await security.hashPassword(ownershipKey));
+      const ownershipHash = await security.hashPassword(ownershipKey);
+      const registration = await db.registerUser(userId, tokenSecret, ownershipHash);
+      if (!registration.created) {
+        const winner = await db.getUserAuth(userId);
+        if (!winner?.ownership_hash || !(await security.verifyPassword(ownershipKey, winner.ownership_hash))) {
+          return res.status(409).json({ error: "Пользователь уже существует" });
+        }
+        tokenSecret = winner.token_secret;
+      }
     }
 
     const token = auth.createToken(userId, tokenSecret);
@@ -923,6 +948,13 @@ async function handleWsMessage(ws, raw) {
 
     log("WS join", `room=${roomId} user=${effectiveUserId} users=${room.users.length}`);
 
+    safeSend(ws, {
+      type: "joinAccepted",
+      roomId,
+      userId: effectiveUserId,
+      serverTime: Date.now(),
+    });
+
     try {
       const chatHistory = await db.getChatHistory(roomId, 100);
       if (chatHistory.length > 0)
@@ -957,6 +989,8 @@ async function handleWsMessage(ws, raw) {
       const trackValidation = validation.validateTrackUrl(incomingTrack);
       if (!trackValidation.valid)
         return safeSend(ws, { type: "error", message: trackValidation.error });
+      if (!isManagedMediaUrl(incomingTrack))
+        return safeSend(ws, { type: "error", message: "Разрешены только загруженные на сервер треки" });
       if (incomingTrack !== room.currentTrack) {
         room.position = 0;
         trackChanged = true;
@@ -1117,6 +1151,8 @@ async function handleWsMessage(ws, raw) {
     const trackValidation = validation.validateTrackUrl(trackUrl);
     if (!trackValidation.valid)
       return safeSend(ws, { type: "error", message: trackValidation.error });
+    if (!isManagedMediaUrl(trackUrl))
+      return safeSend(ws, { type: "error", message: "Разрешены только загруженные на сервер треки" });
 
     room.currentTrack = trackUrl;
     room.position = 0;
@@ -1188,6 +1224,14 @@ async function handleWsMessage(ws, raw) {
 
 async function startServer() {
   try {
+    if (process.env.NODE_ENV === "production") {
+      if (ALLOWED_ORIGINS.length === 0) {
+        throw new Error("RESONANSE_ALLOWED_ORIGINS is required in production");
+      }
+      if (!EDGE_SECRET) {
+        throw new Error("RESONANSE_EDGE_SECRET is required in production");
+      }
+    }
     await db.initDatabase();
     log("Database initialized");
     await db.deactivateActiveRoomsOnStartup();
@@ -1265,7 +1309,11 @@ async function startServer() {
         state._authPromise = Promise.resolve();
       }
 
-      ws.on("message", async (raw) => {
+      ws.on("message", async (raw, isBinary) => {
+        if (isBinary) {
+          safeSend(ws, { type: "error", message: "Бинарные сообщения не поддерживаются" });
+          return;
+        }
         try {
           await handleWsMessage(ws, raw);
         } catch (err) {
@@ -1392,4 +1440,8 @@ async function startServer() {
   }
 }
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { app, startServer };

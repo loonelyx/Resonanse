@@ -119,13 +119,15 @@ class AuthService {
   }
 
   /// Сбросить токен (logout).
-  Future<void> clear() async {
+  Future<void> clear({bool forgetAccount = false}) async {
     _token = null;
     _userId = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await prefs.remove('auth_user_id');
-    await prefs.remove('auth_ownership_key');
+    if (forgetAccount) {
+      await prefs.remove('auth_ownership_key');
+    }
   }
 
   /// Получить заголовок Authorization.

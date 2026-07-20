@@ -134,6 +134,7 @@ class _UsernameGateState extends State<UsernameGate> {
   bool _isLoading = true;
   String? _username;
   bool _authFailed = false;
+  bool _authInFlight = false;
 
   @override
   void initState() {
@@ -154,13 +155,17 @@ class _UsernameGateState extends State<UsernameGate> {
     }
 
     if (!mounted) return;
-    setState(() {
-      _username = username;
-      _isLoading = false;
-    });
+    _username = username;
+    if (username != null && username.isNotEmpty) {
+      await _authenticateAndProceed();
+    } else if (mounted) {
+      setState(() => _isLoading = false);
+    }
   }
 
   Future<void> _authenticateAndProceed() async {
+    if (_authInFlight) return;
+    _authInFlight = true;
     setState(() {
       _isLoading = true;
       _authFailed = false;
@@ -170,23 +175,32 @@ class _UsernameGateState extends State<UsernameGate> {
 
     // Если уже аутентифицированы под тем же userId — пропускаем
     if (AuthService.instance.isAuthenticated && AuthService.instance.userId == userId) {
-      if (!mounted) return;
+      if (!mounted) {
+        _authInFlight = false;
+        return;
+      }
       setState(() => _isLoading = false);
+      _authInFlight = false;
       return;
     }
 
     final bool ok = await AuthService.instance.authenticate(userId);
-    if (!mounted) return;
+    if (!mounted) {
+      _authInFlight = false;
+      return;
+    }
 
     if (!ok) {
       setState(() {
         _isLoading = false;
         _authFailed = true;
       });
+      _authInFlight = false;
       return;
     }
 
     setState(() => _isLoading = false);
+    _authInFlight = false;
   }
 
   @override
@@ -238,17 +252,9 @@ class _UsernameGateState extends State<UsernameGate> {
           setState(() {
             _username = username;
           });
+          _authenticateAndProceed();
         },
       );
-    }
-
-    // Запускаем аутентификацию при первом входе
-    if (!AuthService.instance.isAuthenticated) {
-      // Вызываем асинхронно, но не блокируем рендер
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _authenticateAndProceed();
-      });
-      // Показываем HomeScreen сразу — аутентификация произойдёт в фоне
     }
 
     return const HomeScreen();

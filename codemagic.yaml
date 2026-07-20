@@ -11,11 +11,23 @@ workflows:
           source $HOME/.cargo/env
       - name: Get Flutter dependencies
         script: |
+          flutter --version
           flutter pub get
+      - name: Analyze and test
+        script: |
+          flutter analyze
+          flutter test
+          cd server
+          npm ci
+          npm test
       - name: Build Android APK
         script: |
           source $HOME/.cargo/env
-          flutter build apk --release
+          test -n "$API_BASE_URL"
+          test -n "$WS_URL"
+          flutter build apk --release \
+            --dart-define=API_BASE_URL="$API_BASE_URL" \
+            --dart-define=WS_URL="$WS_URL"
     artifacts:
       - build/app/outputs/flutter-apk/*.apk
 
@@ -32,7 +44,15 @@ workflows:
           source $HOME/.cargo/env
       - name: Get Flutter dependencies
         script: |
+          flutter --version
           flutter pub get
+      - name: Analyze and test
+        script: |
+          flutter analyze
+          flutter test
+          cd server
+          npm ci
+          npm test
       - name: Install CocoaPods dependencies
         script: |
           cd ios
@@ -41,6 +61,10 @@ workflows:
       - name: Build iOS
         script: |
           source $HOME/.cargo/env
-          flutter build ios --release --no-codesign
+          test -n "$API_BASE_URL"
+          test -n "$WS_URL"
+          flutter build ios --release --no-codesign \
+            --dart-define=API_BASE_URL="$API_BASE_URL" \
+            --dart-define=WS_URL="$WS_URL"
     artifacts:
       - build/ios/iphoneos/Runner.app
