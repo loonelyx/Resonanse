@@ -14,10 +14,18 @@ function initDatabase() {
         CREATE TABLE IF NOT EXISTS users (
           user_id TEXT PRIMARY KEY,
           token_secret TEXT NOT NULL,
+          ownership_hash TEXT,
           created_at TEXT NOT NULL,
           last_login_at TEXT NOT NULL
         )
       `, (err) => { if (err && !hasError) { hasError = true; reject(err); } });
+
+      db.run("ALTER TABLE users ADD COLUMN ownership_hash TEXT", (err) => {
+        if (err && !String(err.message).includes("duplicate column name") && !hasError) {
+          hasError = true;
+          reject(err);
+        }
+      });
 
       // Таблица комнат
       db.run(`
@@ -499,6 +507,32 @@ function updateUserLastLogin(userId) {
   });
 }
 
+function getUserAuth(userId) {
+  return new Promise((resolve, reject) => {
+    db.get(
+      "SELECT token_secret, ownership_hash FROM users WHERE user_id = ?",
+      [userId],
+      (err, row) => {
+        if (err) reject(err);
+        else resolve(row || null);
+      },
+    );
+  });
+}
+
+function setUserOwnershipHash(userId, ownershipHash) {
+  return new Promise((resolve, reject) => {
+    db.run(
+      "UPDATE users SET ownership_hash = ? WHERE user_id = ?",
+      [ownershipHash, userId],
+      function (err) {
+        if (err) reject(err);
+        else resolve(this.changes > 0);
+      },
+    );
+  });
+}
+
 // Обновить токен-секрет пользователя (для сброса всех токенов)
 function resetUserSecret(userId) {
   return new Promise((resolve, reject) => {
@@ -544,6 +578,8 @@ module.exports = {
   registerUser,
   getUserSecret,
   updateUserLastLogin,
+  getUserAuth,
+  setUserOwnershipHash,
   resetUserSecret,
   closeDatabase,
   db,

@@ -44,6 +44,9 @@ async function verifyToken(token, getUserSecret) {
   let decoded;
   try {
     decoded = Buffer.from(token, 'base64url').toString('utf8');
+    if (Buffer.from(decoded, 'utf8').toString('base64url') !== token) {
+      return { valid: false };
+    }
   } catch (_err) {
     return { valid: false };
   }

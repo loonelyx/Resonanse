@@ -193,19 +193,23 @@ class RoomController extends ChangeNotifier {
     await _channel?.sink.close();
     _channel = null;
 
-    // Добавляем токен в query-параметр WebSocket URL
-    final String token = AuthService.instance.token ?? '';
+    final String? ticket = await AuthService.instance.createWebSocketTicket();
+    if (ticket == null) {
+      lastError = 'Не удалось авторизовать WebSocket-соединение.';
+      notifyListeners();
+      return;
+    }
     final Uri wsUri = Uri.parse(wsUrl);
-    final Uri authenticatedUri = token.isNotEmpty
-        ? wsUri.replace(queryParameters: <String, String>{...wsUri.queryParameters, 'token': token})
-        : wsUri;
+    final Uri authenticatedUri = wsUri.replace(
+      queryParameters: <String, String>{...wsUri.queryParameters, 'ticket': ticket},
+    );
 
     final WebSocketChannel channel = IOWebSocketChannel.connect(
       authenticatedUri,
       headers: ResonanseApiClient.baseHeaders(),
     );
     _channel = channel;
-    isConnected = true;
+    isConnected = false;
 
     // Слушаем сообщения ДО отправки join — чтобы не потерять sync/roomState.
     _wsSubscription = channel.stream.listen(
@@ -370,6 +374,7 @@ class RoomController extends ChangeNotifier {
         break;
 
       case 'sync':
+        isConnected = true;
         if (_joinCompleter?.isCompleted == false) {
           _joinCompleter?.complete(true);
         }
@@ -396,6 +401,7 @@ class RoomController extends ChangeNotifier {
         break;
 
       case 'roomState':
+        isConnected = true;
         final List<dynamic> users = data['users'] as List<dynamic>? ?? <dynamic>[];
         participants = users.map((dynamic u) => u.toString()).toList();
         leaderId = data['leaderId']?.toString();

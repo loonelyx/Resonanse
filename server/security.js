@@ -125,9 +125,10 @@ class WebSocketRateLimiter {
 const wsRateLimiter = new WebSocketRateLimiter(20, 10000); // 20 сообщений за 10 секунд
 
 // Очистка каждые 30 секунд
-setInterval(() => {
+const wsCleanupTimer = setInterval(() => {
   wsRateLimiter.cleanup();
 }, 30000);
+wsCleanupTimer.unref();
 
 module.exports = {
   hashPassword,

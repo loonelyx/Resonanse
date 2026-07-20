@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,10 +33,15 @@ class AuthService {
     try {
       await ResonanseApiClient.ensureResolved();
 
+      final prefs = await SharedPreferences.getInstance();
+      String? ownershipKey = prefs.getString('auth_ownership_key');
+      ownershipKey ??= _generateOwnershipKey();
+
       final response = await ResonanseApiClient.postJson(
         '/auth/register',
-        <String, dynamic>{'userId': userId},
-        skipAuth: true, // Не добавляем Authorization заголовок при регистрации
+        <String, dynamic>{'userId': userId, 'ownershipKey': ownershipKey},
+        // Старый валидный токен нужен один раз для безопасной миграции аккаунта.
+        skipAuth: _token == null,
       );
 
       if (response.statusCode != 200) {
@@ -52,15 +58,37 @@ class AuthService {
         return false;
       }
 
-      final prefs = await SharedPreferences.getInstance();
       await prefs.setString('auth_token', _token!);
       await prefs.setString('auth_user_id', _userId!);
+      await prefs.setString('auth_ownership_key', ownershipKey);
 
       debugPrint('[AuthService] Authenticated as $_userId');
       return true;
     } catch (e) {
       debugPrint('[AuthService] Authentication error: $e');
       return false;
+    }
+  }
+
+  String _generateOwnershipKey() {
+    final Random random = Random.secure();
+    final List<int> bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    return base64UrlEncode(bytes).replaceAll('=', '');
+  }
+
+  Future<String?> createWebSocketTicket() async {
+    if (_token == null) return null;
+    try {
+      final response = await ResonanseApiClient.postJson(
+        '/auth/ws-ticket',
+        <String, dynamic>{},
+      );
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      return data['ticket'] as String?;
+    } catch (e) {
+      debugPrint('[AuthService] WebSocket ticket request failed: $e');
+      return null;
     }
   }
 
@@ -97,6 +125,7 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await prefs.remove('auth_user_id');
+    await prefs.remove('auth_ownership_key');
   }
 
   /// Получить заголовок Authorization.

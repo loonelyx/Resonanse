@@ -41,6 +41,7 @@ const SYNC_BROADCAST_INTERVAL_MS = Number.parseInt(
 const MAX_SYNC_POSITION_MS = 24 * 60 * 60 * 1000;
 const UPLOAD_TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 const MEDIA_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const WS_TICKET_TTL_MS = 60 * 1000;
 const PROTOCOL_VERSION = 1;
 const MIN_SUPPORTED_PROTOCOL_VERSION = Number.parseInt(
   process.env.MIN_SUPPORTED_PROTOCOL_VERSION || "1",
@@ -69,6 +70,7 @@ const userCurrentRoom = new Map();
 const userSockets = new Map();
 const uploadTokens = new Map();
 const mediaTokens = new Map();
+const wsTickets = new Map();
 
 function nowIso() {
   return new Date().toISOString();
@@ -262,6 +264,9 @@ function cleanupEphemeralTokens() {
   for (const [token, tokenState] of mediaTokens.entries()) {
     if (now - tokenState.createdAt > MEDIA_TOKEN_TTL_MS)
       mediaTokens.delete(token);
+  }
+  for (const [ticket, ticketState] of wsTickets.entries()) {
+    if (now - ticketState.createdAt > WS_TICKET_TTL_MS) wsTickets.delete(ticket);
   }
 }
 
@@ -524,27 +529,40 @@ app.get("/status", (_req, res) => {
 // POST /auth/register — регистрирует userId и возвращает токен
 app.post("/auth/register", security.authLimiter, async (req, res) => {
   const userId = String(req.body?.userId || "").trim();
+  const ownershipKey = String(req.body?.ownershipKey || "");
   const userIdValidation = validation.validateUserId(userId);
   if (!userIdValidation.valid) {
     return res.status(400).json({ error: userIdValidation.error });
   }
+  if (ownershipKey.length < 32 || ownershipKey.length > 256) {
+    return res.status(400).json({ error: "Некорректный ключ владения" });
+  }
 
   try {
-    const existingSecret = await db.getUserSecret(userId);
+    const existingUser = await db.getUserAuth(userId);
     let tokenSecret;
 
-    if (existingSecret) {
-      // Пользователь уже существует — используем его секрет
-      tokenSecret = existingSecret;
+    if (existingUser) {
+      if (!existingUser.ownership_hash) {
+        const bearer = auth.extractBearerToken(req);
+        const tokenResult = await auth.verifyToken(bearer, (uid) => db.getUserSecret(uid));
+        if (!tokenResult.valid || tokenResult.userId !== userId) {
+          return res.status(409).json({ error: "Пользователь уже существует" });
+        }
+        await db.setUserOwnershipHash(userId, await security.hashPassword(ownershipKey));
+      } else if (!(await security.verifyPassword(ownershipKey, existingUser.ownership_hash))) {
+        return res.status(401).json({ error: "Неверный ключ владения" });
+      }
+      tokenSecret = existingUser.token_secret;
       await db.updateUserLastLogin(userId);
     } else {
-      // Новый пользователь
       tokenSecret = auth.generateUserSecret();
       await db.registerUser(userId, tokenSecret);
+      await db.setUserOwnershipHash(userId, await security.hashPassword(ownershipKey));
     }
 
     const token = auth.createToken(userId, tokenSecret);
-    log("AUTH register", `user=${userId} new=${!existingSecret}`);
+    log("AUTH register", `user=${userId} new=${!existingUser}`);
 
     return res.json({ token, userId });
   } catch (err) {
@@ -560,6 +578,11 @@ app.post("/auth/refresh", security.authLimiter, async (req, res) => {
     return res.status(401).json({ error: "Токен не передан" });
   }
 
+  const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
+  if (!result.valid) {
+    return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
+  }
+
   const canRefresh = auth.canRefreshToken(token);
   if (!canRefresh) {
     // Если токен нельзя обновить — возвращаем тот же токен (он ещё годен)
@@ -567,11 +590,6 @@ app.post("/auth/refresh", security.authLimiter, async (req, res) => {
   }
 
   // Полная верификация для обновления
-  const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
-  if (!result.valid) {
-    return res.status(401).json({ error: "Недействительный токен" });
-  }
-
   try {
     const userSecret = await db.getUserSecret(result.userId);
     if (!userSecret) {
@@ -604,6 +622,12 @@ async function requireAuth(req, res, next) {
   req.authenticatedUserId = result.userId;
   next();
 }
+
+app.post("/auth/ws-ticket", requireAuth, security.authLimiter, (req, res) => {
+  const ticket = crypto.randomBytes(32).toString("base64url");
+  wsTickets.set(ticket, { userId: req.authenticatedUserId, createdAt: Date.now() });
+  return res.json({ ticket, expiresInMs: WS_TICKET_TTL_MS });
+});
 
 app.get("/rooms", requireAuth, security.roomsListLimiter, async (_req, res) => {
   log("HTTP /rooms", `user=${_req.authenticatedUserId}`);
@@ -1210,7 +1234,9 @@ async function startServer() {
 
       // Извлекаем токен из query-параметра или заголовка
       const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-      const token = url.searchParams.get("token") || "";
+      const ticket = url.searchParams.get("ticket") || "";
+      const ticketState = wsTickets.get(ticket);
+      if (ticket) wsTickets.delete(ticket);
 
       log(
         "WS connected",
@@ -1229,20 +1255,11 @@ async function startServer() {
 
       // Асинхронно проверяем токен.
       // Сохраняем промис, чтобы join-сообщение могло дождаться результата верификации.
-      if (token) {
-        state._authPromise = auth.verifyToken(token, (uid) => db.getUserSecret(uid))
-          .then((authResult) => {
-            if (authResult.valid) {
-              state.userId = authResult.userId;
-              state.authenticated = true;
-              log("WS authenticated", `user=${authResult.userId}`);
-            } else {
-              log("WS auth failed", `reason=${authResult.expired ? "expired" : "invalid"}`);
-            }
-          })
-          .catch((err) => {
-            log("WS auth error", err.message);
-          });
+      if (ticketState && Date.now() - ticketState.createdAt <= WS_TICKET_TTL_MS) {
+        state.userId = ticketState.userId;
+        state.authenticated = true;
+        state._authPromise = Promise.resolve();
+        log("WS authenticated", `user=${ticketState.userId}`);
       } else {
         // Без токена — резолвим сразу, чтобы join не ждал.
         state._authPromise = Promise.resolve();

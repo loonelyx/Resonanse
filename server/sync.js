@@ -106,8 +106,9 @@ class NetworkSyncManager {
 const syncManager = new NetworkSyncManager();
 
 // Очистка каждые 60 секунд
-setInterval(() => {
+const cleanupTimer = setInterval(() => {
   syncManager.cleanup();
 }, 60000);
+cleanupTimer.unref();
 
 module.exports = syncManager;
