@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'resonanse_api_client.dart';
+import 'secure_storage.dart';
+import 'user_utils.dart';
 
 /// Сервис аутентификации.
-/// Хранит токен в SharedPreferences и управляет его жизненным циклом.
+/// Хранит секреты в Android Keystore и управляет их жизненным циклом.
 class AuthService {
   AuthService._();
 
@@ -23,18 +26,55 @@ class AuthService {
   /// Загрузить сохранённый токен из хранилища.
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('auth_token');
+    _token = await _readAndMigrateSecret(prefs, 'auth_token');
     _userId = prefs.getString('auth_user_id');
+    // A token without its identity (or vice versa) is unusable and usually
+    // indicates an interrupted migration/restore. Do not keep a half-authenticated
+    // in-memory state that can produce confusing API failures.
+    if ((_token == null) != (_userId == null)) {
+      _token = null;
+      _userId = null;
+      await SecureStorage.delete('auth_token');
+      await prefs.remove('auth_token');
+      await prefs.remove('auth_user_id');
+    }
+  }
+
+  Future<String?> _readAndMigrateSecret(
+    SharedPreferences prefs,
+    String key,
+  ) async {
+    try {
+      final String? secureValue = await SecureStorage.read(key);
+      if (secureValue != null) return secureValue;
+      final String? legacyValue = prefs.getString(key);
+      if (legacyValue != null) {
+        await SecureStorage.write(key, legacyValue);
+        await prefs.remove(key);
+      }
+      return legacyValue;
+    } on PlatformException catch (error) {
+      debugPrint('[AuthService] Secure storage unavailable: ${error.code}');
+      return prefs.getString(key);
+    }
+  }
+
+  Future<void> _writeSecret(String key, String value) async {
+    await SecureStorage.write(key, value);
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove(key);
   }
 
   /// Зарегистрировать или авторизовать userId на сервере.
-  /// Возвращает true при успехе.
-  Future<bool> authenticate(String userId) async {
+  Future<AuthenticationResult> authenticate(String userId) async {
     try {
       await ResonanseApiClient.ensureResolved();
 
       final prefs = await SharedPreferences.getInstance();
-      String? ownershipKey = prefs.getString('auth_ownership_key');
+      String? ownershipKey = await _readAndMigrateSecret(
+        prefs,
+        'auth_ownership_key',
+      );
       ownershipKey ??= _generateOwnershipKey();
 
       final response = await ResonanseApiClient.postJson(
@@ -46,7 +86,7 @@ class AuthService {
 
       if (response.statusCode != 200) {
         debugPrint('[AuthService] Registration failed: ${response.statusCode}');
-        return false;
+        return AuthenticationResult.authFailed;
       }
 
       final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -55,18 +95,31 @@ class AuthService {
 
       if (_token == null || _userId == null) {
         debugPrint('[AuthService] Invalid registration response');
-        return false;
+        return AuthenticationResult.authFailed;
       }
 
-      await prefs.setString('auth_token', _token!);
+      await _writeSecret('auth_token', _token!);
       await prefs.setString('auth_user_id', _userId!);
-      await prefs.setString('auth_ownership_key', ownershipKey);
+      await _writeSecret('auth_ownership_key', ownershipKey);
+
+      final String? username = await getUsername();
+      final String nickname = await getNickname() ?? '';
+      if (username != null && username.isNotEmpty) {
+        final ProfileSaveResult profileResult =
+            await saveServerProfile(username, nickname);
+        if (profileResult == ProfileSaveResult.usernameTaken) {
+          return AuthenticationResult.usernameTaken;
+        }
+        if (profileResult != ProfileSaveResult.success) {
+          return AuthenticationResult.profileSyncFailed;
+        }
+      }
 
       debugPrint('[AuthService] Authenticated as $_userId');
-      return true;
+      return AuthenticationResult.success;
     } catch (e) {
       debugPrint('[AuthService] Authentication error: $e');
-      return false;
+      return AuthenticationResult.authFailed;
     }
   }
 
@@ -108,8 +161,7 @@ class AuthService {
         final newToken = data['token'] as String?;
         if (newToken != null && newToken != _token) {
           _token = newToken;
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('auth_token', _token!);
+          await _writeSecret('auth_token', _token!);
           debugPrint('[AuthService] Token refreshed');
         }
       }
@@ -123,9 +175,11 @@ class AuthService {
     _token = null;
     _userId = null;
     final prefs = await SharedPreferences.getInstance();
+    await SecureStorage.delete('auth_token');
     await prefs.remove('auth_token');
     await prefs.remove('auth_user_id');
     if (forgetAccount) {
+      await SecureStorage.delete('auth_ownership_key');
       await prefs.remove('auth_ownership_key');
     }
   }
@@ -135,4 +189,11 @@ class AuthService {
     if (_token == null) return null;
     return 'Bearer $_token';
   }
+}
+
+enum AuthenticationResult {
+  success,
+  authFailed,
+  usernameTaken,
+  profileSyncFailed,
 }

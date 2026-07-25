@@ -48,7 +48,19 @@ const MIN_SUPPORTED_PROTOCOL_VERSION = Number.parseInt(
   10,
 );
 const LATEST_APP_BUILD = process.env.LATEST_APP_BUILD || "1.0.0+1";
-const UPDATE_URL = process.env.RESONANSE_UPDATE_URL || null;
+const UPDATE_URL =
+  process.env.RESONANSE_UPDATE_URL || "https://t.me/resonanse_app";
+const PUBLIC_BASE_URL = String(process.env.RESONANSE_PUBLIC_BASE_URL || "")
+  .trim()
+  .replace(/\/$/, "");
+const MINIMUM_APP_BUILD = process.env.MINIMUM_APP_BUILD || "1.0.0+1";
+const UPDATE_MESSAGE = process.env.RESONANSE_UPDATE_MESSAGE || null;
+const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
+const MAX_WS_CLIENTS = Number.parseInt(process.env.MAX_WS_CLIENTS || "1000", 10);
+const MAX_UPLOADS_PER_ROOM = Number.parseInt(
+  process.env.MAX_UPLOADS_PER_ROOM || "20",
+  10,
+);
 
 const uploadsDir = path.join(__dirname, "uploads");
 if (!fs.existsSync(uploadsDir)) {
@@ -62,6 +74,51 @@ const allowedAudioExtensions = new Set([
   ".m4a",
   ".flac",
 ]);
+
+function hasAudioSignature(buffer, extension) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return false;
+  switch (extension) {
+    case ".mp3":
+      return buffer.subarray(0, 3).toString("ascii") === "ID3" ||
+        (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0);
+    case ".wav":
+      return buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        buffer.subarray(8, 12).toString("ascii") === "WAVE";
+    case ".ogg":
+      return buffer.subarray(0, 4).toString("ascii") === "OggS";
+    case ".flac":
+      return buffer.subarray(0, 4).toString("ascii") === "fLaC";
+    case ".m4a":
+      return buffer.length >= 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp";
+    default:
+      return false;
+  }
+}
+
+async function validateUploadedAudio(req, res, next) {
+  if (!req.file) return res.status(400).json({ error: "Файл не передан" });
+  try {
+    const handle = await fs.promises.open(req.file.path, "r");
+    try {
+      const header = Buffer.alloc(16);
+      const { bytesRead } = await handle.read(header, 0, header.length, 0);
+      const extension = path.extname(req.file.filename).toLowerCase();
+      if (!hasAudioSignature(header.subarray(0, bytesRead), extension)) {
+        deleteUploadedFile(req.file.filename);
+        req.file = null;
+        return res.status(400).json({ error: "Содержимое файла не является поддерживаемым аудио" });
+      }
+    } finally {
+      await handle.close();
+    }
+    next();
+  } catch (err) {
+    deleteUploadedFile(req.file?.filename);
+    req.file = null;
+    next(err);
+  }
+}
 
 const rooms = {};
 const roomSockets = {};
@@ -101,11 +158,11 @@ function totalWsClients(servers) {
   return servers.reduce((sum, srv) => sum + (srv?.clients?.size ?? 0), 0);
 }
 
-function createRoomState(roomId, dbRoomName) {
+function createRoomState(roomId, dbRoom) {
   if (!rooms[roomId]) {
     rooms[roomId] = {
       roomId,
-      name: dbRoomName || `Комната ${roomId}`,
+      name: dbRoom?.name || `Комната ${roomId}`,
       users: [],
       userNicknames: {},
       userUsernames: {},
@@ -242,9 +299,36 @@ function revokeUploadToken(token) {
 function createMediaUrl(req, filename) {
   const token = crypto.randomBytes(24).toString("hex");
   const roomId = req.roomId || null;
-  const origin = `${req.protocol}://${req.headers.host}`;
+  const origin = PUBLIC_BASE_URL || `${req.protocol}://${req.get("host")}`;
   mediaTokens.set(token, { filename, roomId, origin, createdAt: Date.now() });
   return `${origin}/media/${token}/${encodeURIComponent(filename)}`;
+}
+
+function isMediaStateActive(tokenState) {
+  const room = tokenState?.roomId ? rooms[tokenState.roomId] : null;
+  if (!room?.currentTrack) return false;
+  try {
+    const parsed = new URL(room.currentTrack);
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length !== 3 || parts[0] !== "media") return false;
+    return mediaTokens.get(parts[1]) === tokenState;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function pruneRoomMedia(roomId, targetCount) {
+  const candidates = [...mediaTokens.entries()]
+    .filter(([, state]) => state.roomId === roomId && !isMediaStateActive(state))
+    .sort((a, b) => a[1].createdAt - b[1].createdAt);
+  let count = [...mediaTokens.values()].filter((state) => state.roomId === roomId).length;
+  for (const [token, state] of candidates) {
+    if (count < targetCount) break;
+    deleteUploadedFile(state.filename);
+    mediaTokens.delete(token);
+    count -= 1;
+  }
+  return count;
 }
 
 function isManagedMediaUrl(trackUrl) {
@@ -268,9 +352,20 @@ function revokeRoomMediaTokens(roomId) {
   if (!roomId) return;
   for (const [token, tokenState] of mediaTokens.entries()) {
     if (tokenState.roomId === roomId) {
+      deleteUploadedFile(tokenState.filename);
       mediaTokens.delete(token);
     }
   }
+}
+
+function deleteUploadedFile(filename) {
+  if (!filename) return;
+  const safeFilename = path.basename(filename);
+  fs.unlink(path.join(uploadsDir, safeFilename), (err) => {
+    if (err && err.code !== "ENOENT") {
+      log("ERROR deleting upload", `file=${safeFilename} error=${err.message}`);
+    }
+  });
 }
 
 function cleanupEphemeralTokens() {
@@ -280,8 +375,10 @@ function cleanupEphemeralTokens() {
       uploadTokens.delete(token);
   }
   for (const [token, tokenState] of mediaTokens.entries()) {
-    if (now - tokenState.createdAt > MEDIA_TOKEN_TTL_MS)
+    if (now - tokenState.createdAt > MEDIA_TOKEN_TTL_MS && !isMediaStateActive(tokenState)) {
+      deleteUploadedFile(tokenState.filename);
       mediaTokens.delete(token);
+    }
   }
   for (const [ticket, ticketState] of wsTickets.entries()) {
     if (now - ticketState.createdAt > WS_TICKET_TTL_MS) wsTickets.delete(ticket);
@@ -517,10 +614,12 @@ app.get("/media/:token/:filename", (req, res) => {
   const mediaState = mediaTokens.get(token);
   if (!mediaState || mediaState.filename !== filename)
     return res.status(404).end();
-  if (Date.now() - mediaState.createdAt > MEDIA_TOKEN_TTL_MS) {
+  if (Date.now() - mediaState.createdAt > MEDIA_TOKEN_TTL_MS && !isMediaStateActive(mediaState)) {
+    deleteUploadedFile(mediaState.filename);
     mediaTokens.delete(token);
     return res.status(404).end();
   }
+  mediaState.createdAt = Date.now();
   return res.sendFile(path.join(uploadsDir, filename));
 });
 
@@ -537,7 +636,9 @@ app.get("/status", (_req, res) => {
     protocolVersion: PROTOCOL_VERSION,
     minSupportedProtocolVersion: MIN_SUPPORTED_PROTOCOL_VERSION,
     latestAppBuild: LATEST_APP_BUILD,
+    minimumAppBuild: MINIMUM_APP_BUILD,
     updateUrl: UPDATE_URL,
+    updateMessage: UPDATE_MESSAGE,
     serverTime: Date.now(),
   });
 });
@@ -654,6 +755,29 @@ app.post("/auth/ws-ticket", requireAuth, security.authLimiter, (req, res) => {
   return res.json({ ticket, expiresInMs: WS_TICKET_TTL_MS });
 });
 
+app.get("/profile", requireAuth, async (req, res) => {
+  const profile = await db.getUserProfile(req.authenticatedUserId);
+  return profile ? res.json({ userId: profile.user_id, username: profile.username,
+    nickname: profile.nickname, createdAt: profile.created_at }) : res.status(404).end();
+});
+
+app.put("/profile", requireAuth, security.authLimiter, async (req, res) => {
+  const username = String(req.body?.username || "").trim().toLowerCase();
+  const nickname = String(req.body?.nickname || "").trim();
+  const userCheck = validation.validateUsername(username);
+  const nickCheck = nickname ? validation.validateNickname(nickname) : { valid: true };
+  if (!userCheck.valid) return res.status(400).json({ error: userCheck.error });
+  if (!nickCheck.valid) return res.status(400).json({ error: nickCheck.error });
+  try {
+    await db.updateUserProfile(req.authenticatedUserId, username, nickname);
+    return res.json({ userId: req.authenticatedUserId, username, nickname });
+  } catch (err) {
+    if (String(err.code) === "SQLITE_CONSTRAINT")
+      return res.status(409).json({ error: "Имя пользователя уже занято" });
+    return res.status(500).json({ error: "Ошибка обновления профиля" });
+  }
+});
+
 app.get("/rooms", requireAuth, security.roomsListLimiter, async (_req, res) => {
   log("HTTP /rooms", `user=${_req.authenticatedUserId}`);
   res.json({ rooms: await activeRooms() });
@@ -676,7 +800,6 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
   const ownerId = req.authenticatedUserId;
   const isPrivate = req.body?.isPrivate === true;
   const password = String(req.body?.password || "").trim();
-  const slowModeSeconds = Number.parseInt(req.body?.slowModeSeconds || 0, 10);
 
   const ownerValidation = validation.validateUserId(ownerId);
   if (!ownerValidation.valid)
@@ -713,7 +836,7 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
     }
   }
 
-  const roomId = `room_${Date.now()}`;
+  const roomId = `room_${crypto.randomUUID()}`;
   const roomName = requestedName
     ? requestedName.slice(0, 80)
     : `Комната ${roomId}`;
@@ -725,7 +848,6 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
       ownerId,
       isPrivate,
       passwordHash,
-      slowModeSeconds,
     });
     log("HTTP /rooms created", `room=${roomId} private=${isPrivate}`);
     return res.status(201).json({ roomId, name: roomName });
@@ -739,7 +861,16 @@ app.post(
   "/upload",
   security.uploadLimiter,
   validateUploadToken,
+  (req, res, next) => {
+    if (pruneRoomMedia(req.roomId, MAX_UPLOADS_PER_ROOM) >= MAX_UPLOADS_PER_ROOM) {
+      return res.status(409).json({
+        error: "Достигнут лимит загруженных треков комнаты",
+      });
+    }
+    next();
+  },
   upload.single("file"),
+  validateUploadedAudio,
   (req, res) => {
     if (!req.file) return res.status(400).json({ error: "Файл не передан" });
     const fileUrl = createMediaUrl(req, req.file.filename);
@@ -753,7 +884,8 @@ app.post(
   },
 );
 
-app.use((err, _req, res, _next) => {
+app.use((err, req, res, _next) => {
+  if (req.file?.filename) deleteUploadedFile(req.file.filename);
   log("HTTP error", err.message || String(err));
   return res.status(400).json({ error: err.message || "Некорректный запрос" });
 });
@@ -800,8 +932,8 @@ async function handleWsMessage(ws, raw) {
   if (payload.type === "join") {
     const roomId = String(payload.roomId || "");
     const userId = String(payload.userId || "");
-    const nickname = String(payload.nickname || "").trim();
-    const username = String(payload.username || "").trim();
+    let nickname = "";
+    let username = "";
     const password = String(payload.password || "").trim();
 
     // Дожидаемся завершения асинхронной верификации токена,
@@ -855,6 +987,9 @@ async function handleWsMessage(ws, raw) {
     const userIdValidation = validation.validateUserId(effectiveUserId);
     if (!userIdValidation.valid)
       return safeSend(ws, { type: "error", message: userIdValidation.error });
+    const accountProfile = await db.getUserProfile(effectiveUserId);
+    username = accountProfile?.username || "";
+    nickname = accountProfile?.nickname || "";
     if (username) {
       const usernameValidation = validation.validateUsername(username);
       if (!usernameValidation.valid)
@@ -911,7 +1046,7 @@ async function handleWsMessage(ws, raw) {
       }
     }
 
-    const room = createRoomState(roomId, dbRoom.name);
+    const room = createRoomState(roomId, dbRoom);
 
     if (
       !room.users.includes(effectiveUserId) &&
@@ -1207,11 +1342,12 @@ async function handleWsMessage(ws, raw) {
 
   if (payload.type === "profileUpdate") {
     const userId = state.userId;
-    const username = String(payload.username || "").trim();
-    const nickname = String(payload.nickname || "").trim();
     if (!userId) return;
+    const profile = await db.getUserProfile(userId);
+    const username = profile?.username || "";
+    const nickname = profile?.nickname || "";
     if (username) room.userUsernames[userId] = username;
-    if (nickname !== undefined) room.userNicknames[userId] = nickname;
+    room.userNicknames[userId] = nickname;
     log("WS profileUpdate", `room=${state.roomId} user=${userId}`);
     broadcastToRoom(state.roomId, {
       type: "profileUpdate",
@@ -1222,7 +1358,7 @@ async function handleWsMessage(ws, raw) {
   }
 }
 
-async function startServer() {
+async function startServer({ installSignalHandlers = true } = {}) {
   try {
     if (process.env.NODE_ENV === "production") {
       if (ALLOWED_ORIGINS.length === 0) {
@@ -1238,22 +1374,34 @@ async function startServer() {
     await db.cleanupOldRooms(7);
 
     const httpServer = http.createServer(app);
-    httpServer.listen(HTTP_PORT, HOST, () => {
-      console.log(`HTTP server listening on http://${HOST}:${HTTP_PORT}`);
+    await new Promise((resolve, reject) => {
+      httpServer.once("error", reject);
+      httpServer.listen(HTTP_PORT, HOST, () => {
+        httpServer.off("error", reject);
+        console.log(`HTTP server listening on http://${HOST}:${httpServer.address().port}`);
+        resolve();
+      });
     });
 
     // --- WebSocket servers ---
     // 1) Основной WS на том же порту, что и HTTP (через Upgrade).
     // Это позволяет клиенту использовать один base URL и не думать о WS_PORT.
     const wsServers = [];
-    const wss = new WebSocket.Server({ server: httpServer });
+    const wss = new WebSocket.Server({
+      server: httpServer,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
+    });
     wsServers.push(wss);
-    console.log(`WebSocket server listening on ws://${HOST}:${HTTP_PORT}`);
+    console.log(`WebSocket server listening on ws://${HOST}:${httpServer.address().port}`);
 
     // 2) Legacy WS на отдельном порту (если WS_PORT отличается).
     // Если он не нужен — поставь WS_PORT равным HTTP_PORT или просто игнорируй.
     if (WS_PORT !== HTTP_PORT) {
-      const legacyWss = new WebSocket.Server({ port: WS_PORT, host: HOST });
+      const legacyWss = new WebSocket.Server({
+        port: WS_PORT,
+        host: HOST,
+        maxPayload: MAX_WS_PAYLOAD_BYTES,
+      });
       wsServers.push(legacyWss);
       console.log(
         `Legacy WebSocket server listening on ws://${HOST}:${WS_PORT}`,
@@ -1261,6 +1409,10 @@ async function startServer() {
     }
 
     const onWsConnection = (ws, req) => {
+      if (totalWsClients(wsServers) > MAX_WS_CLIENTS) {
+        ws.close(1013, "server_overloaded");
+        return;
+      }
       if (
         EDGE_SECRET &&
         req.headers["x-resonanse-edge-secret"] !== EDGE_SECRET
@@ -1395,7 +1547,10 @@ async function startServer() {
     );
 
     // Graceful shutdown
-    const gracefulShutdown = async (signal) => {
+    let shutdownPromise = null;
+    const gracefulShutdown = (signal = "PROGRAMMATIC") => {
+      if (shutdownPromise) return shutdownPromise;
+      shutdownPromise = (async () => {
       log(`Received ${signal}, shutting down gracefully...`);
 
       // Останавливаем таймеры
@@ -1413,12 +1568,15 @@ async function startServer() {
       await new Promise((resolve) => setTimeout(resolve, 500));
 
       // Закрываем WebSocket серверы
-      for (const server of wsServers) server.close();
+      await Promise.all(wsServers.map((server) => new Promise((resolve) => {
+        server.close(() => resolve());
+      })));
 
       // Закрываем HTTP сервер
-      httpServer.close(() => {
+      await new Promise((resolve) => httpServer.close(() => {
         log("HTTP server closed");
-      });
+        resolve();
+      }));
 
       // Закрываем БД
       try {
@@ -1429,14 +1587,24 @@ async function startServer() {
       }
 
       log("Shutdown complete");
-      process.exit(0);
+      })();
+      return shutdownPromise;
     };
 
-    process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-    process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+    if (installSignalHandlers) {
+      process.once("SIGTERM", () => gracefulShutdown("SIGTERM").finally(() => process.exit(0)));
+      process.once("SIGINT", () => gracefulShutdown("SIGINT").finally(() => process.exit(0)));
+    }
+    return {
+      httpServer,
+      wsServers,
+      port: httpServer.address().port,
+      close: gracefulShutdown,
+    };
   } catch (err) {
     console.error("Failed to start server:", err);
-    process.exit(1);
+    if (installSignalHandlers) process.exit(1);
+    throw err;
   }
 }
 

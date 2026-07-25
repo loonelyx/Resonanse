@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:resonanse/core/utils/color_extractor.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('ColorExtractor', () {
     test('should return default colors when image is null', () async {
       // Тест с пустым списком пикселей
@@ -31,9 +32,9 @@ void main() {
       ];
 
       expect(defaultColors.length, 3);
-      expect(defaultColors[0].value, 0xFF141414);
-      expect(defaultColors[1].value, 0xFF0A0A0A);
-      expect(defaultColors[2].value, 0xFF1A1A1A);
+      expect(defaultColors[0].toARGB32(), 0xFF141414);
+      expect(defaultColors[1].toARGB32(), 0xFF0A0A0A);
+      expect(defaultColors[2].toARGB32(), 0xFF1A1A1A);
     });
 
     test('should filter out colors with low saturation', () {
@@ -66,16 +67,16 @@ void main() {
       final color3 = const Color(0xFFFF0000); // Красный (копия)
 
       // Расстояние между разными цветами должно быть больше 0
-      final dr = color1.red - color2.red;
-      final dg = color1.green - color2.green;
-      final db = color1.blue - color2.blue;
+      final dr = color1.r - color2.r;
+      final dg = color1.g - color2.g;
+      final db = color1.b - color2.b;
       final distance = (dr * dr + dg * dg + db * db);
       expect(distance > 0, true);
 
       // Расстояние между одинаковыми цветами должно быть 0
-      final dr2 = color1.red - color3.red;
-      final dg2 = color1.green - color3.green;
-      final db2 = color1.blue - color3.blue;
+      final dr2 = color1.r - color3.r;
+      final dg2 = color1.g - color3.g;
+      final db2 = color1.b - color3.b;
       final distance2 = (dr2 * dr2 + dg2 * dg2 + db2 * db2);
       expect(distance2, 0);
     });
@@ -96,16 +97,16 @@ void main() {
       final color3 = const Color(0xFF00FF00); // Совсем другой
 
       // Проверяем разницу между похожими цветами
-      final rDiff = (color1.red - color2.red).abs() / 255.0;
-      final gDiff = (color1.green - color2.green).abs() / 255.0;
-      final bDiff = (color1.blue - color2.blue).abs() / 255.0;
+      final rDiff = (color1.r - color2.r).abs();
+      final gDiff = (color1.g - color2.g).abs();
+      final bDiff = (color1.b - color2.b).abs();
 
       expect(rDiff < 0.15 && gDiff < 0.15 && bDiff < 0.15, true);
 
       // Проверяем разницу между разными цветами
-      final rDiff2 = (color1.red - color3.red).abs() / 255.0;
-      final gDiff2 = (color1.green - color3.green).abs() / 255.0;
-      final bDiff2 = (color1.blue - color3.blue).abs() / 255.0;
+      final rDiff2 = (color1.r - color3.r).abs();
+      final gDiff2 = (color1.g - color3.g).abs();
+      final bDiff2 = (color1.b - color3.b).abs();
 
       expect(rDiff2 >= 0.15 || gDiff2 >= 0.15 || bDiff2 >= 0.15, true);
     });

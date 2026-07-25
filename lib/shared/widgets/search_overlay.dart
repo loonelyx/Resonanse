@@ -43,16 +43,19 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Widget build(BuildContext context) {
     final double topPadding = MediaQuery.of(context).padding.top;
     final double appBarHeight = 64 + topPadding;
-    final double searchFieldTop = topPadding + 9 - 6; // Увеличенное состояние: top 9 + offset -6
+    final double searchFieldTop =
+        topPadding + 9 - 6; // Увеличенное состояние: top 9 + offset -6
     final double searchFieldHeight = 46; // Увеличенная высота
-    final double searchFieldLeft = 16 + 57; // AppBar padding + left из увеличенного состояния
-    final double searchFieldRight = 16 + 57; // AppBar padding + right из увеличенного состояния
+    final double searchFieldLeft =
+        16 + 57; // AppBar padding + left из увеличенного состояния
+    final double searchFieldRight =
+        16 + 57; // AppBar padding + right из увеличенного состояния
 
     return PopScope(
       canPop: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        resizeToAvoidBottomInset: false, // Игнорируем клавиатуру
+        resizeToAvoidBottomInset: true,
         body: Stack(
           children: <Widget>[
             // Размытие всего экрана КРОМЕ поля поиска
@@ -60,10 +63,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
               child: AnimatedBuilder(
                 animation: widget.animation,
                 builder: (BuildContext context, Widget? child) {
-                  return Opacity(
-                    opacity: widget.animation.value,
-                    child: child,
-                  );
+                  return Opacity(opacity: widget.animation.value, child: child);
                 },
                 child: ClipPath(
                   clipper: SearchFieldClipper(
@@ -79,7 +79,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                         sigmaY: UIConstants.blurSigma * 2,
                       ),
                       child: Container(
-                        color: Colors.black.withOpacity(0.3),
+                        color: Colors.black.withValues(alpha: 0.3),
                       ),
                     ),
                   ),
@@ -101,119 +101,124 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     );
                   },
                   child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     height: 36,
                     decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.05),
+                      color: Colors.white.withValues(alpha: 0.05),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: Colors.white.withOpacity(0.1),
+                        color: Colors.white.withValues(alpha: 0.1),
                         width: 1,
                       ),
                     ),
                     child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: _categories.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final bool isSelected = _selectedCategoryIndex == index;
+                      scrollDirection: Axis.horizontal,
+                      itemCount: _categories.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        final bool isSelected = _selectedCategoryIndex == index;
 
-                            return GestureDetector(
-                              onTap: () {
-                                setState(() {
-                                  _selectedCategoryIndex = index;
-                                });
-                              },
-                              child: Container(
-                                margin: const EdgeInsets.all(2),
-                                padding: const EdgeInsets.symmetric(horizontal: 20),
-                                decoration: BoxDecoration(
+                        return GestureDetector(
+                          onTap: () {
+                            setState(() {
+                              _selectedCategoryIndex = index;
+                            });
+                          },
+                          child: Container(
+                            margin: const EdgeInsets.all(2),
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? Colors.white.withValues(alpha: 0.2)
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Center(
+                              child: Text(
+                                _categories[index],
+                                style: TextStyle(
                                   color: isSelected
-                                      ? Colors.white.withValues(alpha: 0.2)
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Center(
-                                  child: Text(
-                                    _categories[index],
-                                    style: TextStyle(
-                                      color: isSelected ? Colors.white : Colors.white60,
-                                      fontSize: 13,
-                                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                                    ),
-                                  ),
+                                      ? Colors.white
+                                      : Colors.white60,
+                                  fontSize: 13,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
                                 ),
                               ),
-                            );
-                          },
-                        ),
-                      ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ),
-            // Результаты поиска
-            Expanded(
-              child: AnimatedBuilder(
-                animation: widget.animation,
-                builder: (BuildContext context, Widget? child) {
-                  return Opacity(
-                    opacity: widget.animation.value,
-                    child: child,
-                  );
-                },
-                child: GestureDetector(
-                  onTap: _closeOverlay,
-                  child: _buildSearchResults(),
+                // Результаты поиска
+                Expanded(
+                  child: AnimatedBuilder(
+                    animation: widget.animation,
+                    builder: (BuildContext context, Widget? child) {
+                      return Opacity(
+                        opacity: widget.animation.value,
+                        child: child,
+                      );
+                    },
+                    child: GestureDetector(
+                      onTap: _closeOverlay,
+                      child: _buildSearchResults(),
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ],
         ),
-      ],
-    ),
-  ),
-);
+      ),
+    );
   }
 
   Widget _buildSearchResults() {
     // TODO: Получить реальные данные "Недавние" из API/БД
-    final List<Map<String, String>> recentItems = <Map<String, String>>[];
-    // Пример: recentItems = [{'name': 'User 1', 'subtitle': 'Был в комнате "Chill"'}];
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: <Widget>[
-            // Результаты поиска в зависимости от выбранной категории
-            if (_selectedCategoryIndex == 0) ...<Widget>[
-              // Люди
-              _buildSectionHeader('Люди'),
-              _buildResultItem('User 1', 'В сети', Icons.person),
-              _buildResultItem('User 2', 'Не в сети', Icons.person),
-            ] else if (_selectedCategoryIndex == 1) ...<Widget>[
-              // Треки
-              _buildSectionHeader('Треки'),
-              _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
-              _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
-            ] else if (_selectedCategoryIndex == 2) ...<Widget>[
-              // Комнаты
-              _buildSectionHeader('Комнаты'),
-              _buildResultItem('Room 1', '5 участников', Icons.people),
-              _buildResultItem('Room 2', '3 участника', Icons.people),
-            ] else if (_selectedCategoryIndex == 3) ...<Widget>[
-              // Плейлисты
-              _buildSectionHeader('Плейлисты'),
-              _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
-              _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
-            ] else if (_selectedCategoryIndex == 4) ...<Widget>[
-              // Исполнители
-              _buildSectionHeader('Исполнители'),
-              _buildResultItem('Artist 1', '50 треков', Icons.mic),
-              _buildResultItem('Artist 2', '30 треков', Icons.mic),
-            ] else if (_selectedCategoryIndex == 5) ...<Widget>[
-              // Альбомы
-              _buildSectionHeader('Альбомы'),
-              _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
-              _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
-            ],
-          ],
-        );
+        // Результаты поиска в зависимости от выбранной категории
+        if (_selectedCategoryIndex == 0) ...<Widget>[
+          // Люди
+          _buildSectionHeader('Люди'),
+          _buildResultItem('User 1', 'В сети', Icons.person),
+          _buildResultItem('User 2', 'Не в сети', Icons.person),
+        ] else if (_selectedCategoryIndex == 1) ...<Widget>[
+          // Треки
+          _buildSectionHeader('Треки'),
+          _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
+          _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
+        ] else if (_selectedCategoryIndex == 2) ...<Widget>[
+          // Комнаты
+          _buildSectionHeader('Комнаты'),
+          _buildResultItem('Room 1', '5 участников', Icons.people),
+          _buildResultItem('Room 2', '3 участника', Icons.people),
+        ] else if (_selectedCategoryIndex == 3) ...<Widget>[
+          // Плейлисты
+          _buildSectionHeader('Плейлисты'),
+          _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
+          _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
+        ] else if (_selectedCategoryIndex == 4) ...<Widget>[
+          // Исполнители
+          _buildSectionHeader('Исполнители'),
+          _buildResultItem('Artist 1', '50 треков', Icons.mic),
+          _buildResultItem('Artist 2', '30 треков', Icons.mic),
+        ] else if (_selectedCategoryIndex == 5) ...<Widget>[
+          // Альбомы
+          _buildSectionHeader('Альбомы'),
+          _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
+          _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
+        ],
+      ],
+    );
   }
 
   Widget _buildSectionHeader(String title) {
@@ -239,10 +244,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
       child: Container(
         margin: const EdgeInsets.only(bottom: 8),
         decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.05),
+          color: Colors.white.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: Colors.white.withOpacity(0.1),
+            color: Colors.white.withValues(alpha: 0.1),
             width: 1,
           ),
         ),
@@ -251,7 +256,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
             width: 48,
             height: 48,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.1),
+              color: Colors.white.withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(
@@ -303,7 +308,8 @@ class SearchFieldClipper extends CustomClipper<Path> {
     path.addRect(Rect.fromLTWH(0, 0, size.width, size.height));
 
     // Вырезаем прямоугольник поля поиска
-    final double searchFieldWidth = size.width - searchFieldLeft - searchFieldRight;
+    final double searchFieldWidth =
+        size.width - searchFieldLeft - searchFieldRight;
     path.addRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(

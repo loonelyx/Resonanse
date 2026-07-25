@@ -73,7 +73,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           opacity: UIConstants.blurOpacity,
           borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
           border: Border.all(
-            color: Colors.white.withOpacity(UIConstants.borderOpacity),
+            color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
             width: UIConstants.borderWidth,
           ),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12), // 🎯 PADDING: Внутренний отступ счётчика треков
@@ -187,7 +187,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           opacity: UIConstants.blurOpacity,
           borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
           border: Border.all(
-            color: Colors.white.withOpacity(UIConstants.borderOpacity),
+            color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
             width: UIConstants.borderWidth,
           ),
           padding: const EdgeInsets.all(4), // 🎯 PADDING: Внутренний отступ кнопки переноса
@@ -277,7 +277,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       opacity: UIConstants.blurOpacity,
       borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
       border: Border.all(
-        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+        color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
         width: UIConstants.borderWidth,
       ),
       child: Column(
@@ -336,11 +336,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
         return InkWell(
           onTap: () async {
+            final LibraryController library = context.read<LibraryController>();
             // Проверяем, находится ли пользователь в комнате
             if (roomController.hasActiveRoom) {
               final bool? shouldLeave = await showDialog<bool>(
                 context: context,
-                barrierColor: Colors.black.withOpacity(0.7),
+                barrierColor: Colors.black.withValues(alpha: 0.7),
                 builder: (BuildContext context) {
                   return Dialog(
                     backgroundColor: Colors.transparent,
@@ -349,7 +350,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       opacity: UIConstants.blurOpacity,
                       borderRadius: BorderRadius.circular(UIConstants.borderRadiusLarge),
                       border: Border.all(
-                        color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                        color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
                         width: UIConstants.borderWidth,
                       ),
                       padding: const EdgeInsets.all(24),
@@ -432,8 +433,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
               }
 
               // Устанавливаем текущий плейлист
-              final LibraryController library = Provider.of<LibraryController>(context, listen: false);
-
               // Используем все треки библиотеки как плейлист
               library.setCurrentPlaylist(library.tracks, track.id);
 
@@ -489,7 +488,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.6),
+                          color: Colors.black.withValues(alpha: 0.6),
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Center(

@@ -1,8 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:resonanse/features/library/library_controller.dart';
 import 'package:resonanse/features/library/models/track.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues(<String, Object>{});
   group('LibraryController', () {
     late LibraryController controller;
 
@@ -171,7 +174,7 @@ void main() {
       expect(recent.last.id, '1');
     });
 
-    test('recentlyPlayed should exclude local tracks', () {
+    test('recentlyPlayed should include local and imported tracks', () {
       final now = DateTime.now();
       final localTrack = Track(
         id: 'local1',
@@ -192,8 +195,8 @@ void main() {
       controller.addTracks([localTrack, serverTrack]);
 
       final recent = controller.recentlyPlayed;
-      expect(recent.length, 1);
-      expect(recent.first.id, 'server1');
+      expect(recent.length, 2);
+      expect(recent.first.id, 'local1');
     });
 
     test('setCurrentPlaylist should set playlist and track index', () {

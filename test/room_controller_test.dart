@@ -1,7 +1,10 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:resonanse/core/audio/audio_player_service.dart';
 import 'package:resonanse/features/rooms/room_controller.dart';
 
-void main() {
+Future<void> main() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  await AudioPlayerService.instance.initialize();
   group('RoomController', () {
     late RoomController controller;
 

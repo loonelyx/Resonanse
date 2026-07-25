@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'resonanse_api_client.dart';
 
 String? _cachedUserId;
 String? _cachedNickname;
@@ -46,6 +50,39 @@ Future<void> setUsername(String username) async {
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   await prefs.setString('username', username);
   _cachedUsername = username;
+}
+
+enum ProfileSaveResult { success, usernameTaken, rejected, unavailable }
+
+Future<ProfileSaveResult> saveServerProfile(
+  String username,
+  String nickname,
+) async {
+  try {
+    final response = await ResonanseApiClient.postJson(
+      '/profile',
+      <String, dynamic>{'username': username, 'nickname': nickname},
+      method: 'PUT',
+    );
+    if (response.statusCode == 409) return ProfileSaveResult.usernameTaken;
+    if (response.statusCode >= 400 && response.statusCode < 500) {
+      return ProfileSaveResult.rejected;
+    }
+    if (response.statusCode != 200) return ProfileSaveResult.unavailable;
+    final Map<String, dynamic> profile =
+        jsonDecode(response.body) as Map<String, dynamic>;
+    await setUsername(profile['username']?.toString() ?? username);
+    await setNickname(profile['nickname']?.toString() ?? nickname);
+    return ProfileSaveResult.success;
+  } catch (_) {
+    return ProfileSaveResult.unavailable;
+  }
+}
+
+Future<void> clearUsername() async {
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  await prefs.remove('username');
+  _cachedUsername = null;
 }
 
 String normalizeUsername(String input) {

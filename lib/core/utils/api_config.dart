@@ -4,14 +4,53 @@ const String _apiBaseUrlFromEnv = String.fromEnvironment(
   'API_BASE_URL',
   defaultValue: '',
 );
-const String _wsUrlFromEnv = String.fromEnvironment(
-  'WS_URL',
-  defaultValue: '',
-);
+const String _wsUrlFromEnv = String.fromEnvironment('WS_URL', defaultValue: '');
 
 // Dev-режим: дефолтный порт локального сервера (HTTP+WS в одном порту).
 // Можно переопределить через --dart-define=API_BASE_URL / WS_URL.
 const int _kDevDefaultPort = 444;
+
+/// Проверяет транспорт до начала сетевого запроса. В release учётные данные и
+/// пароли комнат разрешено передавать только по TLS.
+void validateConfiguredUrls({
+  required String apiUrl,
+  required String wsUrl,
+  required bool releaseMode,
+}) {
+  if (!releaseMode) return;
+
+  final Uri? apiUri = Uri.tryParse(apiUrl);
+  if (apiUri == null || apiUri.scheme != 'https' || apiUri.host.isEmpty) {
+    throw StateError(
+      'API_BASE_URL must be a valid https URL in release builds',
+    );
+  }
+
+  final Uri? wsUri = Uri.tryParse(wsUrl);
+  if (wsUri == null || wsUri.scheme != 'wss' || wsUri.host.isEmpty) {
+    throw StateError('WS_URL must be a valid wss URL in release builds');
+  }
+}
+
+void _validateEnvironmentUrls() {
+  final String derivedWsUrl = _wsUrlFromEnv.isNotEmpty
+      ? _wsUrlFromEnv
+      : (_apiBaseUrlFromEnv.isEmpty
+            ? ''
+            : _deriveWebSocketUrl(_apiBaseUrlFromEnv));
+  validateConfiguredUrls(
+    apiUrl: _apiBaseUrlFromEnv,
+    wsUrl: derivedWsUrl,
+    releaseMode: kReleaseMode,
+  );
+}
+
+String _deriveWebSocketUrl(String apiUrl) {
+  final Uri? parsed = Uri.tryParse(apiUrl);
+  if (parsed == null || parsed.host.isEmpty) return '';
+  final String scheme = parsed.scheme == 'https' ? 'wss' : 'ws';
+  return parsed.replace(scheme: scheme).toString();
+}
 
 /// Runtime API configuration.
 ///
@@ -25,6 +64,7 @@ const int _kDevDefaultPort = 444;
 /// в сетевом трафике. Поэтому VPS должен быть закрыт firewall'ом и принимать
 /// трафик только от reverse proxy/WAF.
 List<String> _apiBaseUrlCandidates() {
+  if (kReleaseMode) _validateEnvironmentUrls();
   if (_apiBaseUrlFromEnv.isEmpty) {
     // В проде обязателен явный домен (через reverse proxy).
     if (kReleaseMode) {
@@ -47,6 +87,7 @@ List<String> _apiBaseUrlCandidates() {
 }
 
 List<String> _wsUrlCandidates() {
+  if (kReleaseMode) _validateEnvironmentUrls();
   if (_wsUrlFromEnv.isNotEmpty) {
     return <String>[_wsUrlFromEnv];
   }
@@ -63,28 +104,39 @@ List<String> _wsUrlCandidates() {
 
   final Uri apiUri = Uri.parse(_apiBaseUrlFromEnv);
   final String scheme = apiUri.scheme == 'https' ? 'wss' : 'ws';
-  return <String>[
-    apiUri.replace(scheme: scheme).toString(),
-  ];
+  return <String>[apiUri.replace(scheme: scheme).toString()];
 }
 
 String _activeApiBaseUrl = _apiBaseUrlFromEnv;
 String _activeWsUrl = _wsUrlFromEnv.isNotEmpty
     ? _wsUrlFromEnv
     : (_apiBaseUrlFromEnv.isNotEmpty
-    ? Uri.parse(_apiBaseUrlFromEnv)
-    .replace(scheme: Uri.parse(_apiBaseUrlFromEnv).scheme == 'https' ? 'wss' : 'ws')
-    .toString()
-    : '');
+          ? Uri.parse(_apiBaseUrlFromEnv)
+                .replace(
+                  scheme: Uri.parse(_apiBaseUrlFromEnv).scheme == 'https'
+                      ? 'wss'
+                      : 'ws',
+                )
+                .toString()
+          : '');
 
 String get apiBaseUrl => _activeApiBaseUrl;
 String get wsUrl => _activeWsUrl;
 
 void pinBaseUrlsFromApi(String apiUrl) {
-  _activeApiBaseUrl = apiUrl;
   final Uri parsed = Uri.parse(apiUrl);
   final String wsScheme = parsed.scheme == 'https' ? 'wss' : 'ws';
-  _activeWsUrl = parsed.replace(scheme: wsScheme).toString();
+  final String derivedWsUrl = parsed.replace(scheme: wsScheme).toString();
+  final String configuredWsUrl = _wsUrlFromEnv.isNotEmpty
+      ? _wsUrlFromEnv
+      : derivedWsUrl;
+  validateConfiguredUrls(
+    apiUrl: apiUrl,
+    wsUrl: configuredWsUrl,
+    releaseMode: kReleaseMode,
+  );
+  _activeApiBaseUrl = apiUrl;
+  _activeWsUrl = configuredWsUrl;
 }
 
 List<String> apiBaseUrlCandidates() => _apiBaseUrlCandidates();

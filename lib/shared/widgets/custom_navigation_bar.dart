@@ -35,7 +35,10 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
 
   int _getIndexFromPosition(double position, double width) {
     final double itemWidth = width / widget.destinations.length;
-    final int index = (position / itemWidth).floor().clamp(0, widget.destinations.length - 1);
+    final int index = (position / itemWidth).floor().clamp(
+      0,
+      widget.destinations.length - 1,
+    );
     return index;
   }
 
@@ -46,7 +49,10 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
 
     return ClipRect(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: UIConstants.blurSigma, sigmaY: UIConstants.blurSigma),
+        filter: ImageFilter.blur(
+          sigmaX: UIConstants.blurSigma,
+          sigmaY: UIConstants.blurSigma,
+        ),
         child: GestureDetector(
           onHorizontalDragUpdate: (DragUpdateDetails details) {
             setState(() {
@@ -56,7 +62,10 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
           onHorizontalDragEnd: (DragEndDetails details) {
             if (_dragPosition != null) {
               final RenderBox box = context.findRenderObject() as RenderBox;
-              final int newIndex = _getIndexFromPosition(_dragPosition!, box.size.width);
+              final int newIndex = _getIndexFromPosition(
+                _dragPosition!,
+                box.size.width,
+              );
               if (newIndex != widget.selectedIndex) {
                 widget.onDestinationSelected(newIndex);
               }
@@ -67,10 +76,12 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
           },
           child: Container(
             decoration: BoxDecoration(
-              color: Colors.black.withOpacity(UIConstants.blurOpacity),
+              color: Colors.black.withValues(alpha: UIConstants.blurOpacity),
               border: Border(
                 top: BorderSide(
-                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                  color: Colors.white.withValues(
+                    alpha: UIConstants.borderOpacity,
+                  ),
                   width: UIConstants.borderWidth,
                 ),
               ),
@@ -85,17 +96,23 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
                   builder: (BuildContext context, BoxConstraints constraints) {
                     // Учитываем margin кнопок (4 с каждой стороны = 8 на кнопку)
                     final double totalMargin = 8.0 * widget.destinations.length;
-                    final double availableWidth = constraints.maxWidth - totalMargin;
-                    final double itemWidth = availableWidth / widget.destinations.length;
+                    final double availableWidth =
+                        constraints.maxWidth - totalMargin;
+                    final double itemWidth =
+                        availableWidth / widget.destinations.length;
 
                     double indicatorPosition;
                     if (_dragPosition != null) {
                       // При драге следуем за пальцем
-                      final int dragIndex = _getIndexFromPosition(_dragPosition!, constraints.maxWidth);
+                      final int dragIndex = _getIndexFromPosition(
+                        _dragPosition!,
+                        constraints.maxWidth,
+                      );
                       indicatorPosition = dragIndex * (itemWidth + 8) + 4;
                     } else {
                       // Обычная позиция по выбранному индексу
-                      indicatorPosition = widget.selectedIndex * (itemWidth + 8) + 4;
+                      indicatorPosition =
+                          widget.selectedIndex * (itemWidth + 8) + 4;
                     }
 
                     return Stack(
@@ -110,10 +127,16 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
                           width: itemWidth,
                           child: Container(
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: UIConstants.navBarSelectedOpacity),
-                              borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+                              color: Colors.white.withValues(
+                                alpha: UIConstants.navBarSelectedOpacity,
+                              ),
+                              borderRadius: BorderRadius.circular(
+                                UIConstants.borderRadiusMedium,
+                              ),
                               border: Border.all(
-                                color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                                color: Colors.white.withValues(
+                                  alpha: UIConstants.borderOpacity,
+                                ),
                                 width: UIConstants.borderWidth,
                               ),
                             ),
@@ -122,32 +145,53 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
                         // Кнопки
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
-                          children: List.generate(widget.destinations.length, (int index) {
-                            final CustomNavigationDestination destination = widget.destinations[index];
-                            final bool isSelected = index == widget.selectedIndex;
+                          children: List.generate(widget.destinations.length, (
+                            int index,
+                          ) {
+                            final CustomNavigationDestination destination =
+                                widget.destinations[index];
+                            final bool isSelected =
+                                index == widget.selectedIndex;
 
                             return Expanded(
-                              child: GestureDetector(
-                                onTap: () => widget.onDestinationSelected(index),
-                                behavior: HitTestBehavior.opaque,
-                                child: Container(
-                                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                                  padding: const EdgeInsets.symmetric(vertical: 8),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: <Widget>[
-                                      isSelected ? destination.selectedIcon : destination.icon,
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        destination.label,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                          color: isSelected ? Colors.white : Colors.white60,
+                              child: Semantics(
+                                button: true,
+                                selected: isSelected,
+                                label: destination.label,
+                                child: GestureDetector(
+                                  onTap: () =>
+                                      widget.onDestinationSelected(index),
+                                  behavior: HitTestBehavior.opaque,
+                                  child: Container(
+                                    margin: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 8,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        isSelected
+                                            ? destination.selectedIcon
+                                            : destination.icon,
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          destination.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: isSelected
+                                                ? Colors.white
+                                                : Colors.white60,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

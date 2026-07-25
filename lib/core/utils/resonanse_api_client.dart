@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'api_config.dart';
@@ -13,6 +14,7 @@ class ResonanseApiClient {
   static const String clientName = 'Resonanse';
   static const String protocolVersion = '1';
   static const int _kDevDefaultPort = 444;
+  static const Duration _requestTimeout = Duration(seconds: 15);
 
   static Future<void>? _resolveFuture;
 
@@ -62,6 +64,10 @@ class ResonanseApiClient {
   }
 
   static Future<void> _resolveDevBaseUrl() async {
+    // Release builds must use the explicitly configured API_BASE_URL and must
+    // never probe arbitrary hosts on the user's local network.
+    if (kReleaseMode) return;
+
     try {
       // 1) Быстрые кандидаты (эмулятор/localhost и т.п.)
       final List<String> initialCandidates = <String>[
@@ -240,7 +246,7 @@ class ResonanseApiClient {
         final http.Response response = await http.get(
           Uri.parse('$baseUrl$path'),
           headers: baseHeaders(extra: headers, skipAuth: skipAuth),
-        );
+        ).timeout(_requestTimeout);
         pinBaseUrlsFromApi(baseUrl);
         return response;
       } catch (e) {
@@ -255,6 +261,7 @@ class ResonanseApiClient {
     Map<String, dynamic> body, {
     Map<String, String>? headers,
     bool skipAuth = false,
+    String method = 'POST',
   }) async {
     await ensureResolved();
     final List<String> candidates = apiBaseUrlCandidates();
@@ -263,17 +270,17 @@ class ResonanseApiClient {
     // POST может менять состояние сервера, поэтому никогда не повторяем его
     // автоматически на другом обнаруженном адресе.
     final String baseUrl = candidates.first;
-    final http.Response response = await http.post(
-      Uri.parse('$baseUrl$path'),
-      headers: baseHeaders(
+    final http.Request request = http.Request(method, Uri.parse('$baseUrl$path'))
+      ..headers.addAll(baseHeaders(
         extra: <String, String>{
           'Content-Type': 'application/json',
           if (headers != null) ...headers,
         },
         skipAuth: skipAuth,
-      ),
-      body: jsonEncode(body),
-    );
+      ))
+      ..body = jsonEncode(body);
+    final http.StreamedResponse streamed = await request.send().timeout(_requestTimeout);
+    final http.Response response = await http.Response.fromStream(streamed).timeout(_requestTimeout);
     pinBaseUrlsFromApi(baseUrl);
     return response;
   }

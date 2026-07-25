@@ -33,6 +33,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
           return const SizedBox.shrink();
         }
 
+        final String? artworkPath = showRoomPlayer
+            ? roomController.currentTrackArtworkPath
+            : localPlayer.currentArtworkPath;
+
         final String trackName = showRoomPlayer
             ? (roomController.currentTrackTitle ??
                (roomController.currentTrackUrl != null
@@ -44,8 +48,11 @@ class _MiniPlayerState extends State<MiniPlayer> {
             ? (roomController.currentTrackArtist ?? roomController.activeRoomName ?? '')
             : (localPlayer.currentArtist ?? '');
 
-        return GestureDetector(
-          onTap: () {
+        return Semantics(
+          button: true,
+          label: 'Открыть плеер. $trackName${subtitle.isEmpty ? '' : ', $subtitle'}',
+          child: GestureDetector(
+            onTap: () {
             Navigator.of(context).push(
               PageRouteBuilder<void>(
                 pageBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
@@ -67,7 +74,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
               ),
             );
           },
-          child: Padding(
+            child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(12),
@@ -76,7 +83,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 opacity: UIConstants.blurOpacity,
                 borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
                 border: Border.all(
-                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                  color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
                   width: UIConstants.borderWidth,
                 ),
                 child: SizedBox(
@@ -106,27 +113,18 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                 width: 50,
                                 height: 50,
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withOpacity(0.1),
+                                  color: Colors.white.withValues(alpha: 0.1),
                                 ),
-                                child: (showLocalPlayer && localPlayer.currentArtworkPath != null) ||
-                                       (showRoomPlayer && roomController.currentTrackArtworkPath != null)
+                                child: artworkPath != null
                                     ? Image.file(
-                                        File(showRoomPlayer
-                                            ? roomController.currentTrackArtworkPath!
-                                            : localPlayer.currentArtworkPath!),
+                                        File(artworkPath),
                                         fit: BoxFit.cover,
                                         width: 50,
                                         height: 50,
+                                        errorBuilder: (BuildContext context, Object error, StackTrace? stackTrace) =>
+                                            _buildArtworkFallback(context),
                                       )
-                                    : SvgPicture.asset(
-                                        'assets/icon/Note.svg',
-                                        width: 14,
-                                        height: 14,
-                                        colorFilter: ColorFilter.mode(
-                                          Theme.of(context).colorScheme.onSurfaceVariant,
-                                          BlendMode.srcIn,
-                                        ),
-                                      ),
+                                    : _buildArtworkFallback(context),
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -157,6 +155,9 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             const SizedBox(width: 8),
                             // Play/Pause кнопка
                             IconButton(
+                              tooltip: showRoomPlayer
+                                  ? (roomController.isPlaying ? 'Пауза' : 'Воспроизвести')
+                                  : (localPlayer.isPlaying ? 'Пауза' : 'Воспроизвести'),
                               icon: Icon(
                                 showRoomPlayer
                                     ? (roomController.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded)
@@ -192,9 +193,24 @@ class _MiniPlayerState extends State<MiniPlayer> {
                 ),
               ),
             ),
+            ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildArtworkFallback(BuildContext context) {
+    return Center(
+      child: SvgPicture.asset(
+        'assets/icon/Note.svg',
+        width: 14,
+        height: 14,
+        colorFilter: ColorFilter.mode(
+          Theme.of(context).colorScheme.onSurfaceVariant,
+          BlendMode.srcIn,
+        ),
+      ),
     );
   }
 
@@ -331,7 +347,7 @@ class _ProgressBackgroundPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     // Заполненная часть (прогресс) - используем тот же opacity что и в навбаре
     final Paint progressPaint = Paint()
-      ..color = Colors.white.withOpacity(0.03)
+      ..color = Colors.white.withValues(alpha: 0.03)
       ..style = PaintingStyle.fill;
 
     final double progressWidth = size.width * progress;

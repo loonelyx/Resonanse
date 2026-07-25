@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../core/utils/auth_service.dart';
@@ -25,6 +26,36 @@ class ResonanseApp extends StatelessWidget {
 class BackendStatusGate extends StatelessWidget {
   const BackendStatusGate({super.key});
 
+  static const MethodChannel _externalLinks = MethodChannel(
+    'com.resonanse.app/external_links',
+  );
+
+  Future<void> _openUpdateSource(BuildContext context, String? rawUrl) async {
+    final Uri? uri = rawUrl == null ? null : Uri.tryParse(rawUrl);
+    if (uri == null || uri.scheme != 'https') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ссылка на обновление пока недоступна')),
+      );
+      return;
+    }
+    bool opened = false;
+    try {
+      opened =
+          await _externalLinks.invokeMethod<bool>(
+            'openHttpsUrl',
+            <String, String>{'url': uri.toString()},
+          ) ??
+          false;
+    } on PlatformException {
+      opened = false;
+    }
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось открыть ссылку')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<BackendStatusService>(
@@ -36,36 +67,56 @@ class BackendStatusGate extends StatelessWidget {
           );
         }
 
-        if (status != null && !status.isProtocolSupported) {
+        if (status != null && status.requiresUpdate) {
           return Scaffold(
             body: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    const Icon(Icons.system_update_rounded, size: 56),
-                    const SizedBox(height: 20),
-                    Text(
-                      'Нужно обновить приложение',
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                      textAlign: TextAlign.center,
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) =>
+                    SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: constraints.maxHeight - 48,
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            const Icon(Icons.system_update_rounded, size: 56),
+                            const SizedBox(height: 20),
+                            Text(
+                              'Нужно обновить приложение',
+                              style: Theme.of(context).textTheme.headlineSmall
+                                  ?.copyWith(fontWeight: FontWeight.bold),
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              status.updateMessage ??
+                                  service.error ??
+                                  'Эта сборка несовместима с текущим сервером.',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 24),
+                            if (status.updateUrl != null) ...<Widget>[
+                              FilledButton.icon(
+                                onPressed: () => _openUpdateSource(
+                                  context,
+                                  status.updateUrl,
+                                ),
+                                icon: const Icon(Icons.telegram_rounded),
+                                label: const Text('Открыть канал Resonanse'),
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            FilledButton(
+                              onPressed: service.check,
+                              child: const Text('Проверить снова'),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      service.error ?? 'Эта сборка несовместима с текущим сервером.',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    FilledButton(
-                      onPressed: service.check,
-                      child: const Text('Проверить снова'),
-                    ),
-                  ],
-                ),
               ),
             ),
           );
@@ -83,9 +134,14 @@ class BackendStatusGate extends StatelessWidget {
                 child: Material(
                   color: Colors.transparent,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
                         color: Theme.of(context).colorScheme.outlineVariant,
@@ -97,15 +153,24 @@ class BackendStatusGate extends StatelessWidget {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Доступна новая сборка ${status.latestAppBuild}',
+                            status.updateMessage ??
+                                'Доступна новая сборка ${status.latestAppBuild}',
                             style: Theme.of(context).textTheme.bodyMedium,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        TextButton(
+                        if (status.updateUrl != null)
+                          IconButton(
+                            tooltip: 'Открыть канал Resonanse',
+                            onPressed: () =>
+                                _openUpdateSource(context, status.updateUrl),
+                            icon: const Icon(Icons.telegram_rounded),
+                          ),
+                        IconButton(
+                          tooltip: 'Напомнить позже',
                           onPressed: service.dismissUpdateNotice,
-                          child: const Text('Ок'),
+                          icon: const Icon(Icons.close_rounded),
                         ),
                       ],
                     ),
@@ -134,6 +199,7 @@ class _UsernameGateState extends State<UsernameGate> {
   bool _isLoading = true;
   String? _username;
   bool _authFailed = false;
+  AuthenticationResult? _authError;
   bool _authInFlight = false;
 
   @override
@@ -147,7 +213,9 @@ class _UsernameGateState extends State<UsernameGate> {
     final String? nickname = await getNickname();
 
     // Миграция: если нет username, но есть nickname - используем userId
-    if ((username == null || username.isEmpty) && nickname != null && nickname.isNotEmpty) {
+    if ((username == null || username.isEmpty) &&
+        nickname != null &&
+        nickname.isNotEmpty) {
       final String userId = await getUserId();
       // Используем userId как временный username
       username = userId.replaceAll('user_', 'user');
@@ -169,31 +237,36 @@ class _UsernameGateState extends State<UsernameGate> {
     setState(() {
       _isLoading = true;
       _authFailed = false;
+      _authError = null;
     });
 
     final String userId = await getUserId();
 
-    // Если уже аутентифицированы под тем же userId — пропускаем
-    if (AuthService.instance.isAuthenticated && AuthService.instance.userId == userId) {
-      if (!mounted) {
-        _authInFlight = false;
-        return;
-      }
-      setState(() => _isLoading = false);
-      _authInFlight = false;
-      return;
-    }
-
-    final bool ok = await AuthService.instance.authenticate(userId);
+    final AuthenticationResult result = await AuthService.instance.authenticate(
+      userId,
+    );
     if (!mounted) {
       _authInFlight = false;
       return;
     }
 
-    if (!ok) {
+    if (result == AuthenticationResult.usernameTaken) {
+      await clearUsername();
+      if (!mounted) return;
+      setState(() {
+        _username = null;
+        _isLoading = false;
+        _authError = result;
+      });
+      _authInFlight = false;
+      return;
+    }
+
+    if (result != AuthenticationResult.success) {
       setState(() {
         _isLoading = false;
         _authFailed = true;
+        _authError = result;
       });
       _authInFlight = false;
       return;
@@ -206,41 +279,50 @@ class _UsernameGateState extends State<UsernameGate> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     if (_authFailed) {
       return Scaffold(
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const Icon(Icons.cloud_off_rounded, size: 56),
-                const SizedBox(height: 20),
-                Text(
-                  'Нет подключения к серверу',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                  textAlign: TextAlign.center,
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) =>
+                SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight - 48,
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        const Icon(Icons.cloud_off_rounded, size: 56),
+                        const SizedBox(height: 20),
+                        Text(
+                          _authError == AuthenticationResult.profileSyncFailed
+                              ? 'Профиль не синхронизирован'
+                              : 'Нет подключения к серверу',
+                          style: Theme.of(context).textTheme.headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _authError == AuthenticationResult.profileSyncFailed
+                              ? 'Авторизация выполнена, но сервер не сохранил профиль. Попробуйте ещё раз.'
+                              : 'Не удалось авторизоваться. Проверьте подключение к серверу.',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 24),
+                        FilledButton(
+                          onPressed: _authenticateAndProceed,
+                          child: const Text('Попробовать снова'),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Не удалось авторизоваться. Проверьте подключение к интернету.',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: _authenticateAndProceed,
-                  child: const Text('Попробовать снова'),
-                ),
-              ],
-            ),
           ),
         ),
       );
@@ -248,6 +330,9 @@ class _UsernameGateState extends State<UsernameGate> {
 
     if (_username == null || _username!.isEmpty) {
       return UsernameSetupScreen(
+        initialError: _authError == AuthenticationResult.usernameTaken
+            ? 'Это имя пользователя уже занято'
+            : null,
         onCompleted: (String username) {
           setState(() {
             _username = username;
@@ -262,9 +347,14 @@ class _UsernameGateState extends State<UsernameGate> {
 }
 
 class UsernameSetupScreen extends StatefulWidget {
-  const UsernameSetupScreen({super.key, required this.onCompleted});
+  const UsernameSetupScreen({
+    super.key,
+    required this.onCompleted,
+    this.initialError,
+  });
 
   final ValueChanged<String> onCompleted;
+  final String? initialError;
 
   @override
   State<UsernameSetupScreen> createState() => _UsernameSetupScreenState();
@@ -275,6 +365,12 @@ class _UsernameSetupScreenState extends State<UsernameSetupScreen> {
   final TextEditingController _nicknameController = TextEditingController();
   bool _isSaving = false;
   String? _usernameError;
+
+  @override
+  void initState() {
+    super.initState();
+    _usernameError = widget.initialError;
+  }
 
   @override
   void dispose() {
@@ -338,71 +434,83 @@ class _UsernameSetupScreenState extends State<UsernameSetupScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                'Добро пожаловать',
-                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Создайте свой профиль',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 48),
-              TextField(
-                controller: _usernameController,
-                maxLength: 20,
-                onChanged: _validateUsername,
-                decoration: InputDecoration(
-                  labelText: 'Имя пользователя',
-                  hintText: 'username',
-                  prefixText: '@',
-                  errorText: _usernameError,
-                  helperText: 'Уникальный идентификатор',
-                  counterText: '',
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) =>
+              SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  24,
+                  24,
+                  24 + MediaQuery.viewInsetsOf(context).bottom,
                 ),
-              ),
-              const SizedBox(height: 20),
-              TextField(
-                controller: _nicknameController,
-                maxLength: 30,
-                decoration: const InputDecoration(
-                  labelText: 'Отображаемое имя',
-                  hintText: 'Ваш никнейм',
-                  helperText: 'Может содержать любые символы',
-                  counterText: '',
-                ),
-              ),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: _isSaving || _usernameError != null
-                    ? null
-                    : _save,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 52),
-                  textStyle: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.maxHeight - 48,
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        'Добро пожаловать',
+                        style: Theme.of(context).textTheme.headlineMedium
+                            ?.copyWith(fontWeight: FontWeight.bold),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Создайте свой профиль',
+                        style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 48),
+                      TextField(
+                        controller: _usernameController,
+                        maxLength: 32,
+                        onChanged: _validateUsername,
+                        decoration: InputDecoration(
+                          labelText: 'Имя пользователя',
+                          hintText: 'username',
+                          prefixText: '@',
+                          errorText: _usernameError,
+                          helperText: 'Уникальный идентификатор',
+                          counterText: '',
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: _nicknameController,
+                        maxLength: 30,
+                        decoration: const InputDecoration(
+                          labelText: 'Отображаемое имя',
+                          hintText: 'Ваш никнейм',
+                          helperText: 'Может содержать любые символы',
+                          counterText: '',
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton(
+                        onPressed: _isSaving || _usernameError != null
+                            ? null
+                            : _save,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 52),
+                          textStyle: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(_isSaving ? 'Сохранение...' : 'Продолжить'),
+                      ),
+                    ],
                   ),
                 ),
-                child: Text(_isSaving ? 'Сохранение...' : 'Продолжить'),
               ),
-            ],
-          ),
         ),
       ),
     );

@@ -3,6 +3,7 @@ const path = require("path");
 
 const dbPath = path.join(__dirname, "resonanse.db");
 const db = new sqlite3.Database(dbPath);
+db.run("PRAGMA foreign_keys = ON");
 
 // Инициализация схемы БД
 function initDatabase() {
@@ -15,6 +16,8 @@ function initDatabase() {
           user_id TEXT PRIMARY KEY,
           token_secret TEXT NOT NULL,
           ownership_hash TEXT,
+          username TEXT,
+          nickname TEXT,
           created_at TEXT NOT NULL,
           last_login_at TEXT NOT NULL
         )
@@ -26,6 +29,14 @@ function initDatabase() {
           reject(err);
         }
       });
+      for (const column of ["username TEXT", "nickname TEXT"]) {
+        db.run(`ALTER TABLE users ADD COLUMN ${column}`, (err) => {
+          if (err && !String(err.message).includes("duplicate column name") && !hasError) {
+            hasError = true;
+            reject(err);
+          }
+        });
+      }
 
       // Таблица комнат
       db.run(`
@@ -35,7 +46,6 @@ function initDatabase() {
           owner_id TEXT NOT NULL,
           is_private INTEGER DEFAULT 0,
           password_hash TEXT,
-          slow_mode_seconds INTEGER DEFAULT 0,
           current_track TEXT,
           is_playing INTEGER DEFAULT 0,
           position INTEGER DEFAULT 0,
@@ -79,6 +89,8 @@ function initDatabase() {
       // Индексы для производительности
       db.run("CREATE INDEX IF NOT EXISTS idx_users_id ON users(user_id)",
         (err) => { if (err && !hasError) { hasError = true; reject(err); } });
+      db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL",
+        (err) => { if (err && !hasError) { hasError = true; reject(err); } });
       db.run("CREATE INDEX IF NOT EXISTS idx_rooms_active ON rooms(is_active)",
         (err) => { if (err && !hasError) { hasError = true; reject(err); } });
       db.run(
@@ -107,20 +119,18 @@ function initDatabase() {
 // Создать комнату
 function createRoom(roomData) {
   return new Promise((resolve, reject) => {
-    const { roomId, name, ownerId, isPrivate, passwordHash, slowModeSeconds } =
-      roomData;
+    const { roomId, name, ownerId, isPrivate, passwordHash } = roomData;
     const now = new Date().toISOString();
 
     db.run(
-      `INSERT INTO rooms (room_id, name, owner_id, is_private, password_hash, slow_mode_seconds, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO rooms (room_id, name, owner_id, is_private, password_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         roomId,
         name,
         ownerId,
         isPrivate ? 1 : 0,
         passwordHash,
-        slowModeSeconds || 0,
         now,
         now,
       ],
@@ -529,6 +539,22 @@ function setUserOwnershipHash(userId, ownershipHash) {
   });
 }
 
+function getUserProfile(userId) {
+  return new Promise((resolve, reject) => {
+    db.get("SELECT user_id, username, nickname, created_at FROM users WHERE user_id = ?", [userId],
+      (err, row) => err ? reject(err) : resolve(row || null));
+  });
+}
+
+function updateUserProfile(userId, username, nickname) {
+  return new Promise((resolve, reject) => {
+    db.run("UPDATE users SET username = ?, nickname = ? WHERE user_id = ?",
+      [username, nickname || null, userId], function (err) {
+        if (err) reject(err); else resolve(this.changes > 0);
+      });
+  });
+}
+
 // Обновить токен-секрет пользователя (для сброса всех токенов)
 function resetUserSecret(userId) {
   return new Promise((resolve, reject) => {
@@ -576,6 +602,8 @@ module.exports = {
   updateUserLastLogin,
   getUserAuth,
   setUserOwnershipHash,
+  getUserProfile,
+  updateUserProfile,
   resetUserSecret,
   closeDatabase,
   db,

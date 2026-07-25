@@ -63,6 +63,7 @@ app.*.map.json
 **/macos/Flutter/GeneratedPluginRegistrant.swift
 
 # Server
+/package-lock.json
 server/node_modules/
 server/*.log
 server/*.db

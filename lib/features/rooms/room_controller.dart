@@ -226,7 +226,7 @@ class RoomController extends ChangeNotifier {
             _log('ignored non-object WebSocket payload');
             return;
           }
-          data = Map<String, dynamic>.from(decoded as Map<dynamic, dynamic>);
+          data = Map<String, dynamic>.from(decoded);
         } catch (e) {
           _log('ignored malformed WebSocket payload: $e');
           return;

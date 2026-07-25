@@ -35,7 +35,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
     super.initState();
     _loadShader();
     _ticker = createTicker((Duration elapsed) {
-      setState(() => _elapsed = elapsed);
+      if (!MediaQuery.disableAnimationsOf(context)) {
+        setState(() => _elapsed = elapsed);
+      }
     });
     _ticker.start();
   }
@@ -107,17 +109,17 @@ class _ShaderPainter extends CustomPainter {
     shader.setFloat(1, size.height);  // uSize.y
     shader.setFloat(2, time);         // uTime
 
-    shader.setFloat(3, color1.red / 255.0);    // uColor1.r
-    shader.setFloat(4, color1.green / 255.0);  // uColor1.g
-    shader.setFloat(5, color1.blue / 255.0);   // uColor1.b
+    shader.setFloat(3, color1.r); // uColor1.r
+    shader.setFloat(4, color1.g); // uColor1.g
+    shader.setFloat(5, color1.b); // uColor1.b
 
-    shader.setFloat(6, color2.red / 255.0);    // uColor2.r
-    shader.setFloat(7, color2.green / 255.0);  // uColor2.g
-    shader.setFloat(8, color2.blue / 255.0);   // uColor2.b
+    shader.setFloat(6, color2.r); // uColor2.r
+    shader.setFloat(7, color2.g); // uColor2.g
+    shader.setFloat(8, color2.b); // uColor2.b
 
-    shader.setFloat(9, color3.red / 255.0);    // uColor3.r
-    shader.setFloat(10, color3.green / 255.0); // uColor3.g
-    shader.setFloat(11, color3.blue / 255.0);  // uColor3.b
+    shader.setFloat(9, color3.r); // uColor3.r
+    shader.setFloat(10, color3.g); // uColor3.g
+    shader.setFloat(11, color3.b); // uColor3.b
 
     shader.setFloat(12, colorMix);             // uColorMix
 

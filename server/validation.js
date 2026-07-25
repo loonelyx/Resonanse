@@ -36,6 +36,15 @@ function validateUsername(username) {
   if (!/^[a-zA-Z0-9_]+$/.test(username)) {
     return { valid: false, error: 'username может содержать только буквы, цифры и _' };
   }
+  if (username.startsWith('_') || username.endsWith('_')) {
+    return { valid: false, error: 'username не может начинаться или заканчиваться на _' };
+  }
+  if (username.includes('__')) {
+    return { valid: false, error: 'username не может содержать два _ подряд' };
+  }
+  if (/^\d+$/.test(username)) {
+    return { valid: false, error: 'username не может состоять только из цифр' };
+  }
   return { valid: true };
 }
 
@@ -44,8 +53,8 @@ function validateNickname(nickname) {
   if (!nickname || typeof nickname !== 'string') {
     return { valid: false, error: 'nickname обязателен' };
   }
-  if (nickname.length < 1 || nickname.length > 50) {
-    return { valid: false, error: 'nickname должен быть от 1 до 50 символов' };
+  if (nickname.length < 1 || nickname.length > 30) {
+    return { valid: false, error: 'nickname должен быть от 1 до 30 символов' };
   }
   return { valid: true };
 }

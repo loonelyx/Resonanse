@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
@@ -22,6 +24,10 @@ class AudioPlayerService {
   LibraryController? _libraryController;
   DateTime? _lastPreviousPress;
   PlaybackMode _mode = PlaybackMode.idle;
+  final List<StreamSubscription<dynamic>> _subscriptions =
+      <StreamSubscription<dynamic>>[];
+  AudioSession? _audioSession;
+  bool _initialized = false;
 
   AudioPlayer get player => _player;
   LocalPlayerController get localPlayer => _localPlayerController;
@@ -42,26 +48,42 @@ class AudioPlayerService {
   }
 
   Future<void> initialize() async {
+    if (_initialized) return;
+    _initialized = true;
     _player = AudioPlayer();
     _localPlayerController = LocalPlayerController();
 
-    // Подписываемся на изменения состояния плеера
-    _player.positionStream.listen((Duration position) {
-      _localPlayerController.updatePosition(position);
-    });
-
-    _player.durationStream.listen((Duration? duration) {
-      if (duration != null) {
-        _localPlayerController.updateDuration(duration);
+    final AudioSession session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
+    _audioSession = session;
+    _subscriptions.add(session.interruptionEventStream.listen((AudioInterruptionEvent event) async {
+      if (event.begin) {
+        await _player.pause();
+      } else if (event.type == AudioInterruptionType.pause && _mode != PlaybackMode.idle) {
+        // The app does not auto-resume after a phone call or another app's focus.
+        // The user can explicitly press play again.
+        _localPlayerController.updatePlayingState(false);
       }
-    });
+    }));
+    _subscriptions.add(session.becomingNoisyEventStream.listen((_) async {
+      await _player.pause();
+    }));
 
-    _player.playingStream.listen((bool playing) {
+    // Подписываемся на изменения состояния плеера
+    _subscriptions.add(_player.positionStream.listen((Duration position) {
+      _localPlayerController.updatePosition(position);
+    }));
+
+    _subscriptions.add(_player.durationStream.listen((Duration? duration) {
+      _localPlayerController.updateDuration(duration);
+    }));
+
+    _subscriptions.add(_player.playingStream.listen((bool playing) {
       _localPlayerController.updatePlayingState(playing);
-    });
+    }));
 
     // Подписываемся на завершение трека для автоматического переключения
-    _player.playerStateStream.listen((PlayerState state) {
+    _subscriptions.add(_player.playerStateStream.listen((PlayerState state) {
       // Автопереход разрешён только для локального режима.
       // В комнатах окончание трека должен обрабатывать лидер/сервер, иначе локальная библиотека
       // может внезапно переключиться поверх синхронного прослушивания.
@@ -69,7 +91,7 @@ class AudioPlayerService {
         debugPrint('[AudioPlayerService] Local track completed, switching to next');
         skipToNext();
       }
-    });
+    }));
   }
 
   /// Воспроизвести локальный трек
@@ -103,6 +125,7 @@ class AudioPlayerService {
       );
 
       await _player.setAudioSource(source);
+      await _audioSession?.setActive(true);
       await _player.play();
     } catch (e) {
       debugPrint('[AudioPlayerService] Error playing track: $e');
@@ -115,9 +138,10 @@ class AudioPlayerService {
     try {
       _mode = PlaybackMode.room;
       await _player.setUrl(url);
+      await _audioSession?.setActive(true);
       await _player.play();
     } catch (e) {
-      debugPrint('[AudioPlayerService] Error playing URL: $e');
+      debugPrint('[AudioPlayerService] Error playing remote audio');
       rethrow;
     }
   }
@@ -136,6 +160,7 @@ class AudioPlayerService {
 
   Future<void> stop({bool clearLocalState = true}) async {
     await _player.stop();
+    await _audioSession?.setActive(false);
     if (clearLocalState) {
       _localPlayerController.clear();
       _mode = PlaybackMode.idle;
@@ -152,7 +177,7 @@ class AudioPlayerService {
       final Track? nextTrack = _libraryController!.getNextTrack();
       if (nextTrack == null) return;
       if (!await File(nextTrack.filePath).exists()) {
-        debugPrint('[AudioPlayerService] Missing next track file: ${nextTrack.filePath}');
+        debugPrint('[AudioPlayerService] Missing next track file');
         continue;
       }
       await playLocalTrack(
@@ -192,7 +217,7 @@ class AudioPlayerService {
       final Track? previousTrack = _libraryController!.getPreviousTrack();
       if (previousTrack == null) return;
       if (!await File(previousTrack.filePath).exists()) {
-        debugPrint('[AudioPlayerService] Missing previous track file: ${previousTrack.filePath}');
+        debugPrint('[AudioPlayerService] Missing previous track file');
         continue;
       }
       await playLocalTrack(
@@ -207,7 +232,12 @@ class AudioPlayerService {
     }
   }
 
-  void dispose() {
-    _player.dispose();
+  Future<void> dispose() async {
+    for (final StreamSubscription<dynamic> subscription in _subscriptions) {
+      await subscription.cancel();
+    }
+    _subscriptions.clear();
+    await _player.dispose();
+    _initialized = false;
   }
 }

@@ -51,7 +51,6 @@ SQLite база создаётся автоматически при перво�
 - `owner_id` (TEXT) - ID владельца
 - `is_private` (INTEGER) - Приватная комната (0/1)
 - `password_hash` (TEXT) - Хеш пароля
-- `slow_mode_seconds` (INTEGER) - Медленный режим
 - `current_track` (TEXT) - Текущий трек
 - `is_playing` (INTEGER) - Воспроизводится (0/1)
 - `position` (INTEGER) - Позиция воспроизведения (мс)
@@ -113,8 +112,7 @@ SQLite база создаётся автоматически при перво�
   "ownerId": "user123",
   "name": "Название комнаты",
   "isPrivate": false,
-  "password": "secret123",
-  "slowModeSeconds": 10
+  "password": "secret123"
 }
 ```
 

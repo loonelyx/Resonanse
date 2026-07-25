@@ -7,6 +7,7 @@ import '../../app/constants.dart';
 import '../../core/utils/auth_service.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/user_utils.dart';
+import '../../core/validation/username_validator.dart';
 import '../../shared/widgets/blurred_container.dart';
 import 'widgets/marquee_text.dart';
 
@@ -22,7 +23,8 @@ class ProfileScreenState extends State<ProfileScreen> {
   String? _username;
   String? _nickname;
   bool _isLoading = true;
-  final GlobalKey<_ProfilePageState> _profileKey = GlobalKey<_ProfilePageState>();
+  final GlobalKey<_ProfilePageState> _profileKey =
+      GlobalKey<_ProfilePageState>();
 
   void toggleSettings() {
     _profileKey.currentState?.toggleSettings();
@@ -138,8 +140,8 @@ class _ProfilePageState extends State<ProfilePage> {
     }
 
     // Проверяем, были ли реальные изменения
-    final bool usernameChanged = newUsername != widget.username;
-    final bool nicknameChanged = newNickname != widget.nickname;
+    final bool usernameChanged = newUsername != _currentUsername;
+    final bool nicknameChanged = newNickname != _currentNickname;
 
     if (!usernameChanged && !nicknameChanged) {
       // Нет изменений - просто закрываем настройки
@@ -152,8 +154,20 @@ class _ProfilePageState extends State<ProfilePage> {
     }
 
     // Есть изменения - сохраняем
-    await setUsername(newUsername);
-    await setNickname(newNickname);
+    final ProfileSaveResult saveResult = await saveServerProfile(
+      newUsername,
+      newNickname,
+    );
+    if (saveResult != ProfileSaveResult.success) {
+      if (mounted) {
+        setState(
+          () => _usernameError = saveResult == ProfileSaveResult.usernameTaken
+              ? 'Имя уже занято'
+              : 'Не удалось сохранить профиль. Попробуйте ещё раз',
+        );
+      }
+      return;
+    }
 
     if (mounted) {
       setState(() {
@@ -181,7 +195,9 @@ class _ProfilePageState extends State<ProfilePage> {
               fontWeight: FontWeight.w400,
             ),
           ),
-          backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+          backgroundColor: Theme.of(
+            context,
+          ).colorScheme.surfaceContainerHighest,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
@@ -234,17 +250,17 @@ class _ProfilePageState extends State<ProfilePage> {
     final String report = await ErrorLogService.exportText();
     await Clipboard.setData(ClipboardData(text: report));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Отчёт ошибок скопирован')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Отчёт ошибок скопирован')));
   }
 
   Future<void> _clearErrorReport() async {
     await ErrorLogService.clear();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Журнал ошибок очищен')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Журнал ошибок очищен')));
   }
 
   void toggleSettings() {
@@ -262,21 +278,34 @@ class _ProfilePageState extends State<ProfilePage> {
     return SafeArea(
       bottom: false,
       child: SingleChildScrollView(
-        padding: const EdgeInsets.only(left: 14, right: 14, top: 14, bottom: 14),
-        physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+        padding: const EdgeInsets.only(
+          left: 14,
+          right: 14,
+          top: 14,
+          bottom: 14,
+        ),
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-          if (!_showSettings) ...<Widget>[
+            if (!_showSettings) ...<Widget>[
               BlurredContainer(
                 sigma: UIConstants.blurSigma,
                 opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+                borderRadius: BorderRadius.circular(
+                  UIConstants.borderRadiusMedium,
+                ),
                 border: Border.all(
-                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                  color: Colors.white.withValues(
+                    alpha: UIConstants.borderOpacity,
+                  ),
                   width: UIConstants.borderWidth,
                 ),
-                padding: const EdgeInsets.all(18), // 🎯 PADDING: Внутренний отступ карточки профиля
+                padding: const EdgeInsets.all(
+                  18,
+                ), // 🎯 PADDING: Внутренний отступ карточки профиля
                 child: Column(
                   children: <Widget>[
                     Row(
@@ -291,10 +320,14 @@ class _ProfilePageState extends State<ProfilePage> {
                           child: Icon(
                             Icons.person,
                             size: 40,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
                         ),
-                        const SizedBox(width: 16), // 🎯 SPACING: Отступ между аватаром и текстом
+                        const SizedBox(
+                          width: 16,
+                        ), // 🎯 SPACING: Отступ между аватаром и текстом
                         Expanded(
                           child: Transform.translate(
                             offset: const Offset(0, 0),
@@ -302,34 +335,40 @@ class _ProfilePageState extends State<ProfilePage> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: <Widget>[
-                              if (_currentNickname.isNotEmpty) ...<Widget>[
-                                MarqueeText(
-                                  text: _currentNickname,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
+                                if (_currentNickname.isNotEmpty) ...<Widget>[
+                                  MarqueeText(
+                                    text: _currentNickname,
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
-                                ),
-                                const SizedBox(height: 4), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
-                                Text(
-                                  formatUsername(_currentUsername),
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    color: Theme.of(context).colorScheme.primary,
+                                  const SizedBox(
+                                    height: 4,
+                                  ), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
+                                  Text(
+                                    formatUsername(_currentUsername),
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
                                   ),
-                                ),
-                              ] else ...<Widget>[
-                                MarqueeText(
-                                  text: formatUsername(_currentUsername),
-                                  style: TextStyle(
-                                    fontSize: 18,
-                                    color: Theme.of(context).colorScheme.primary,
+                                ] else ...<Widget>[
+                                  MarqueeText(
+                                    text: formatUsername(_currentUsername),
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.primary,
+                                    ),
                                   ),
-                                ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
-                        ),
                         ),
                         IconButton(
                           tooltip: 'Выйти',
@@ -349,16 +388,24 @@ class _ProfilePageState extends State<ProfilePage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 14), // 🎯 SPACING: Отступ между карточкой профиля и статистикой
+              const SizedBox(
+                height: 14,
+              ), // 🎯 SPACING: Отступ между карточкой профиля и статистикой
               BlurredContainer(
                 sigma: UIConstants.blurSigma,
                 opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+                borderRadius: BorderRadius.circular(
+                  UIConstants.borderRadiusMedium,
+                ),
                 border: Border.all(
-                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                  color: Colors.white.withValues(
+                    alpha: UIConstants.borderOpacity,
+                  ),
                   width: UIConstants.borderWidth,
                 ),
-                padding: const EdgeInsets.all(18), // 🎯 PADDING: Внутренний отступ карточки статистики
+                padding: const EdgeInsets.all(
+                  18,
+                ), // 🎯 PADDING: Внутренний отступ карточки статистики
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -383,14 +430,19 @@ class _ProfilePageState extends State<ProfilePage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 14), // 🎯 SPACING: Отступ между заголовком и статистикой
+                    const SizedBox(
+                      height: 14,
+                    ), // 🎯 SPACING: Отступ между заголовком и статистикой
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: <Widget>[
                         Text(
                           'Дата регистрации',
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
                               ),
                         ),
                         Text(
@@ -424,12 +476,18 @@ class _ProfilePageState extends State<ProfilePage> {
               BlurredContainer(
                 sigma: UIConstants.blurSigma,
                 opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+                borderRadius: BorderRadius.circular(
+                  UIConstants.borderRadiusMedium,
+                ),
                 border: Border.all(
-                  color: Colors.white.withOpacity(UIConstants.borderOpacity),
+                  color: Colors.white.withValues(
+                    alpha: UIConstants.borderOpacity,
+                  ),
                   width: UIConstants.borderWidth,
                 ),
-                padding: const EdgeInsets.all(18), // 🎯 PADDING: Внутренний отступ формы редактирования
+                padding: const EdgeInsets.all(
+                  18,
+                ), // 🎯 PADDING: Внутренний отступ формы редактирования
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -453,12 +511,14 @@ class _ProfilePageState extends State<ProfilePage> {
                     const SizedBox(height: 16),
                     TextField(
                       controller: _usernameController,
-                      maxLength: 20,
+                      maxLength: UsernameValidator.maxLength,
                       onChanged: _validateUsername,
                       decoration: InputDecoration(
                         labelText: 'Юзернейм',
                         hintText: 'Введите юзернейм',
-                        prefixText: _usernameController.text.isEmpty ? null : '@',
+                        prefixText: _usernameController.text.isEmpty
+                            ? null
+                            : '@',
                         errorText: _usernameError,
                         counterText: '',
                       ),
@@ -475,9 +535,9 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
             ],
-        ],
+          ],
+        ),
       ),
-    ),
     );
   }
 }

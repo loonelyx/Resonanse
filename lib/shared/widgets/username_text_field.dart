@@ -46,6 +46,7 @@ class _UsernameTextFieldState extends State<UsernameTextField> {
   final FocusNode _focusNode = FocusNode();
   String? _errorText;
   bool _isCheckingDatabase = false;
+  int _validationRequestId = 0;
 
   @override
   void initState() {
@@ -63,6 +64,7 @@ class _UsernameTextFieldState extends State<UsernameTextField> {
   }
 
   void _onTextChanged() {
+    _validationRequestId += 1;
     // Real-time синхронная валидация при вводе
     final String text = widget.controller.text;
     final String? error = UsernameValidator.validateSync(text);
@@ -86,10 +88,12 @@ class _UsernameTextFieldState extends State<UsernameTextField> {
           _isCheckingDatabase = true;
         });
 
+        final int requestId = ++_validationRequestId;
         final String normalized = UsernameValidator.normalize(text);
         final bool isTaken = await widget.checkDatabase!(normalized);
 
-        if (mounted) {
+        if (mounted && requestId == _validationRequestId &&
+            UsernameValidator.normalize(widget.controller.text) == normalized) {
           setState(() {
             _isCheckingDatabase = false;
             if (isTaken) {

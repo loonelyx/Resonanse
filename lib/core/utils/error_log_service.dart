@@ -46,12 +46,52 @@ class ErrorLogService {
 
   static const String _storageKey = 'error_log_entries';
   static const int _maxEntries = 80;
+  static Future<void> _writeQueue = Future<void>.value();
+
+  @visibleForTesting
+  static String redact(String value) {
+    var redacted = value;
+    redacted = redacted.replaceAll(
+      RegExp(r'Bearer\s+[A-Za-z0-9._~+/=-]+', caseSensitive: false),
+      'Bearer [REDACTED]',
+    );
+    redacted = redacted.replaceAllMapped(
+      RegExp(r'https?://[^\s)\]}>]+|wss?://[^\s)\]}>]+', caseSensitive: false),
+      (Match match) {
+        final Uri? uri = Uri.tryParse(match.group(0)!);
+        if (uri == null) return '[REDACTED_URL]';
+        final bool sensitivePath = uri.pathSegments.contains('media');
+        return uri.replace(
+          path: sensitivePath ? '/media/[REDACTED]' : uri.path,
+          query: uri.hasQuery ? '[REDACTED]' : null,
+          fragment: null,
+        ).toString();
+      },
+    );
+    redacted = redacted.replaceAll(
+      RegExp(r'(?:[A-Za-z]:\\|/storage/|/data/|/sdcard/)[^\n\r\t,;]+'),
+      '[REDACTED_PATH]',
+    );
+    return redacted;
+  }
 
   static Future<void> record(
     String source,
     Object error, [
     StackTrace? stackTrace,
-  ]) async {
+  ]) {
+    final Future<void> write = _writeQueue.then(
+      (_) => _recordNow(source, error, stackTrace),
+    );
+    _writeQueue = write.catchError((Object _) {});
+    return write;
+  }
+
+  static Future<void> _recordNow(
+    String source,
+    Object error,
+    StackTrace? stackTrace,
+  ) async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final List<String> entries = prefs.getStringList(_storageKey) ?? <String>[];
@@ -59,8 +99,8 @@ class ErrorLogService {
         ErrorLogEntry(
           timestamp: DateTime.now(),
           source: source,
-          message: error.toString(),
-          stackTrace: stackTrace?.toString(),
+          message: redact(error.toString()),
+          stackTrace: stackTrace == null ? null : redact(stackTrace.toString()),
         ).serialize(),
       );
 
@@ -108,7 +148,7 @@ class ErrorLogService {
 
     PlatformDispatcher.instance.onError = (Object error, StackTrace stackTrace) {
       unawaited(record('PlatformDispatcher', error, stackTrace));
-      return true;
+      return kReleaseMode;
     };
   }
 }

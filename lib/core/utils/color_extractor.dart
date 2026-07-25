@@ -269,10 +269,10 @@ class ColorExtractor {
 
   static double _colorDistance(Color a, Color b) {
     // Евклидово расстояние в RGB пространстве
-    final int dr = a.red - b.red;
-    final int dg = a.green - b.green;
-    final int db = a.blue - b.blue;
-    return math.sqrt(dr * dr + dg * dg + db * db);
+    final double dr = a.r - b.r;
+    final double dg = a.g - b.g;
+    final double db = a.b - b.b;
+    return math.sqrt(dr * dr + dg * dg + db * db) * 255;
   }
 
   static Color _calculateCentroid(List<Color> colors) {
@@ -283,9 +283,9 @@ class ColorExtractor {
     int totalB = 0;
 
     for (final Color color in colors) {
-      totalR += color.red;
-      totalG += color.green;
-      totalB += color.blue;
+      totalR += (color.r * 255).round();
+      totalG += (color.g * 255).round();
+      totalB += (color.b * 255).round();
     }
 
     final int count = colors.length;
@@ -318,9 +318,9 @@ class ColorExtractor {
 
   static bool _isDuplicateColor(List<Color> colors, Color newColor) {
     for (final Color existing in colors) {
-      final double rDiff = (existing.red - newColor.red).abs() / 255.0;
-      final double gDiff = (existing.green - newColor.green).abs() / 255.0;
-      final double bDiff = (existing.blue - newColor.blue).abs() / 255.0;
+      final double rDiff = (existing.r - newColor.r).abs();
+      final double gDiff = (existing.g - newColor.g).abs();
+      final double bDiff = (existing.b - newColor.b).abs();
 
       if (rDiff < 0.15 && gDiff < 0.15 && bDiff < 0.15) {
         return true;

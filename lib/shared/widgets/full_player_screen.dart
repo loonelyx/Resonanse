@@ -63,7 +63,7 @@ class FullPlayerScreen extends StatelessWidget {
                 child: BackdropFilter(
                   filter: ImageFilter.blur(sigmaX: 48, sigmaY: 48, tileMode: TileMode.clamp),
                   child: Container(
-                    color: Colors.black.withOpacity(0.4),
+                    color: Colors.black.withValues(alpha: 0.4),
                   ),
                 ),
               ),
@@ -76,8 +76,8 @@ class FullPlayerScreen extends StatelessWidget {
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                       colors: <Color>[
-                        Colors.deepPurple.shade900.withOpacity(0.3),
-                        Colors.black.withOpacity(0.7),
+                        Colors.deepPurple.shade900.withValues(alpha: 0.3),
+                        Colors.black.withValues(alpha: 0.7),
                       ],
                     ),
                   ),
@@ -149,6 +149,12 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
   @override
   Widget build(BuildContext context) {
+    // Take one snapshot for the whole build. Room metadata may be cleared by a
+    // WebSocket event while this widget is rebuilding, so reading the nullable
+    // controller field once for the check and again with `!` is unsafe.
+    final String? artworkPath = widget.isRoomMode
+        ? widget.roomController.currentTrackArtworkPath
+        : widget.localPlayer.currentArtworkPath;
     final String trackName = widget.isRoomMode
         ? (widget.roomController.currentTrackTitle ??
            (widget.roomController.currentTrackUrl != null
@@ -165,47 +171,41 @@ class _PlayerBodyState extends State<_PlayerBody> {
         : widget.localPlayer.isPlaying;
 
     return SafeArea(
-      child: Column(
-        children: <Widget>[
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints viewport) {
+          final double horizontalPadding = viewport.maxWidth < 380 ? 16 : 24;
+          final double artworkSize = (viewport.maxWidth - horizontalPadding * 2)
+              .clamp(180.0, 330.0);
+          return Column(
+            children: <Widget>[
         Expanded(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24), // 🎯 PADDING: Основной отступ контента от краёв
+            padding: EdgeInsets.all(horizontalPadding),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 // Обложка трека
                 Center(
                   child: Container(
-                    width: 330, // 🎯 SIZE: Ширина обложки
-                    height: 330, // 🎯 SIZE: Высота обложки
+                    width: artworkSize,
+                    height: artworkSize,
                     decoration: BoxDecoration(
                       color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                     ),
-                    child: (widget.isRoomMode
-                            ? widget.roomController.currentTrackArtworkPath != null
-                            : widget.localPlayer.currentArtworkPath != null)
+                    child: artworkPath != null
                         ? ClipRRect(
                             borderRadius: BorderRadius.circular(14), // 🎯 RADIUS: Скругление обложки
                             child: Image.file(
-                              File(widget.isRoomMode
-                                  ? widget.roomController.currentTrackArtworkPath!
-                                  : widget.localPlayer.currentArtworkPath!),
+                              File(artworkPath),
                               fit: BoxFit.cover,
+                              errorBuilder: _buildArtworkFallback,
                             ),
                           )
-                        : SvgPicture.asset(
-                            'assets/icon/Note.svg',
-                            width: 80,
-                            height: 80,
-                            colorFilter: ColorFilter.mode(
-                              Theme.of(context).colorScheme.onSurfaceVariant,
-                              BlendMode.srcIn,
-                            ),
-                          ),
+                        : _buildArtworkFallback(context, null, null),
                   ),
                 ),
-                const SizedBox(height: 40), // 🎯 SPACING: Отступ между обложкой и названием
+                SizedBox(height: viewport.maxHeight < 700 ? 24 : 40),
                 // Название трека
                 Text(
                   trackName,
@@ -380,7 +380,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
                   ),
                   const SizedBox(height: 8),
                   SizedBox(
-                    height: 200,
+                    height: (viewport.maxHeight * 0.28).clamp(160.0, 280.0),
                     child: ListView.builder(
                       itemCount: widget.roomController.messages.length,
                       itemBuilder: (BuildContext context, int index) {
@@ -458,8 +458,28 @@ class _PlayerBodyState extends State<_PlayerBody> {
             ],
           ),
         ),
-      ],
-    ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildArtworkFallback(
+    BuildContext context,
+    Object? error,
+    StackTrace? stackTrace,
+  ) {
+    return Center(
+      child: SvgPicture.asset(
+        'assets/icon/Note.svg',
+        width: 80,
+        height: 80,
+        colorFilter: ColorFilter.mode(
+          Theme.of(context).colorScheme.onSurfaceVariant,
+          BlendMode.srcIn,
+        ),
+      ),
     );
   }
 
@@ -482,8 +502,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
       debugPrint('[Upload] No file selected');
       return;
     }
-
-    debugPrint('[Upload] Selected file: ${file.path}');
 
     if (!mounted) return;
 
@@ -513,7 +531,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
         final File artworkFile = File('${artworkDir.path}/$artworkFileName');
         await artworkFile.writeAsBytes(picture.data);
         artworkPath = artworkFile.path;
-        debugPrint('[Upload] Saved artwork: $artworkPath');
       }
     } catch (e) {
       debugPrint('[Upload] Error extracting metadata: $e');
@@ -526,6 +543,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
       }
     }
 
+    if (!mounted) return;
     showDialog<void>(
       context: context,
       barrierDismissible: false,
@@ -536,7 +554,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
     try {
       final String endpoint = uploadEndpoint;
-      debugPrint('[Upload] Uploading to: $endpoint');
 
       final String? uploadToken = widget.roomController.uploadToken;
       if (uploadToken == null || uploadToken.isEmpty) {
@@ -549,11 +566,14 @@ class _PlayerBodyState extends State<_PlayerBody> {
       );
       request.files.add(await http.MultipartFile.fromPath('file', file.path));
 
-      final http.StreamedResponse response = await request.send();
-      final String responseBody = await response.stream.bytesToString();
+      final http.StreamedResponse response = await request.send().timeout(
+        const Duration(minutes: 2),
+      );
+      final String responseBody = await response.stream
+          .bytesToString()
+          .timeout(const Duration(seconds: 30));
 
       debugPrint('[Upload] Response status: ${response.statusCode}');
-      debugPrint('[Upload] Response body: $responseBody');
 
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -561,11 +581,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
       if (response.statusCode == 200 || response.statusCode == 201) {
         final Map<String, dynamic> json = jsonDecode(responseBody) as Map<String, dynamic>;
         final String? trackUrl = json['url'] as String?;
-        debugPrint('[Upload] Track URL from server: $trackUrl');
-
         if (trackUrl != null) {
-          debugPrint('[Upload] Using Track URL: $trackUrl');
-
           // Устанавливаем метаданные в RoomController
           widget.roomController.setTrackMetadata(
             title: trackTitle,

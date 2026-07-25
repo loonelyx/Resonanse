@@ -12,21 +12,33 @@ class BackendStatus {
     required this.protocolVersion,
     required this.minSupportedProtocolVersion,
     required this.latestAppBuild,
+    required this.minimumAppBuild,
     required this.serverTime,
     this.updateUrl,
+    this.updateMessage,
   });
 
   final bool ok;
   final int protocolVersion;
   final int minSupportedProtocolVersion;
   final String latestAppBuild;
+  final String minimumAppBuild;
   final int serverTime;
   final String? updateUrl;
+  final String? updateMessage;
 
   bool get isProtocolSupported =>
       AppVersion.protocolVersion >= minSupportedProtocolVersion;
 
-  bool get isAppOutdated => latestAppBuild != AppVersion.build;
+  bool get isAppOutdated =>
+      AppVersion.buildNumberOf(AppVersion.build) <
+      AppVersion.buildNumberOf(latestAppBuild);
+
+  bool get isAppBuildSupported =>
+      AppVersion.buildNumberOf(AppVersion.build) >=
+      AppVersion.buildNumberOf(minimumAppBuild);
+
+  bool get requiresUpdate => !isProtocolSupported || !isAppBuildSupported;
 
   factory BackendStatus.fromJson(Map<String, dynamic> json) {
     return BackendStatus(
@@ -35,7 +47,9 @@ class BackendStatus {
       minSupportedProtocolVersion:
           (json['minSupportedProtocolVersion'] as num?)?.round() ?? 1,
       latestAppBuild: json['latestAppBuild']?.toString() ?? AppVersion.build,
+      minimumAppBuild: json['minimumAppBuild']?.toString() ?? AppVersion.build,
       updateUrl: json['updateUrl']?.toString(),
+      updateMessage: json['updateMessage']?.toString(),
       serverTime: (json['serverTime'] as num?)?.round() ?? 0,
     );
   }
@@ -50,10 +64,10 @@ class BackendStatusService extends ChangeNotifier {
   BackendStatus? get status => _status;
   String? get error => _error;
   bool get isChecking => _isChecking;
-  bool get isReady => _status?.isProtocolSupported ?? true;
+  bool get isReady => !(_status?.requiresUpdate ?? false);
   bool get shouldShowUpdateNotice =>
       (_status?.isAppOutdated ?? false) &&
-      (_status?.isProtocolSupported ?? true) &&
+      !(_status?.requiresUpdate ?? false) &&
       !_isUpdateNoticeDismissed;
 
   void dismissUpdateNotice() {
@@ -78,7 +92,7 @@ class BackendStatusService extends ChangeNotifier {
       _status = BackendStatus.fromJson(json);
       _isUpdateNoticeDismissed = false;
 
-      if (!_status!.isProtocolSupported) {
+      if (_status!.requiresUpdate) {
         _error = 'Эта сборка больше не поддерживается сервером. Обновите приложение.';
       }
     } catch (e, stackTrace) {

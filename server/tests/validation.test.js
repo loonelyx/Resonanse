@@ -63,6 +63,11 @@ describe('validation', () => {
       const result = validation.validateNickname('');
       expect(result.valid).toBe(false);
     });
+
+    test('matches the client maximum of 30 characters', () => {
+      expect(validation.validateNickname('a'.repeat(30)).valid).toBe(true);
+      expect(validation.validateNickname('a'.repeat(31)).valid).toBe(false);
+    });
   });
 
   describe('validateChatMessage', () => {

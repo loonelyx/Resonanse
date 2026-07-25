@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="resonanse_secure_values.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="resonanse_secure_values.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -43,4 +43,62 @@ describe('HTTP authentication', () => {
       .send({});
     expect(response.status).toBe(401);
   });
+
+  test('stores unique authenticated profiles', async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const firstId = `profile-a-${suffix}`;
+    const secondId = `profile-b-${suffix}`;
+    const ownershipKey = 'p'.repeat(43);
+
+    const first = await request(app).post('/auth/register').set(headers)
+      .send({ userId: firstId, ownershipKey });
+    const second = await request(app).post('/auth/register').set(headers)
+      .send({ userId: secondId, ownershipKey });
+    const username = `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const saved = await request(app).put('/profile').set(headers)
+      .set('Authorization', `Bearer ${first.body.token}`)
+      .send({ username, nickname: 'Первый' });
+    expect(saved.status).toBe(200);
+
+    const ownUpdate = await request(app).put('/profile').set(headers)
+      .set('Authorization', `Bearer ${first.body.token}`)
+      .send({ username, nickname: 'Обновлённый' });
+    expect(ownUpdate.status).toBe(200);
+
+    const collision = await request(app).put('/profile').set(headers)
+      .set('Authorization', `Bearer ${second.body.token}`)
+      .send({ username: username.toUpperCase(), nickname: 'Второй' });
+    expect(collision.status).toBe(409);
+
+    const loaded = await request(app).get('/profile').set(headers)
+      .set('Authorization', `Bearer ${first.body.token}`);
+    expect(loaded.body).toMatchObject({ username, nickname: 'Обновлённый' });
+  });
+
+  test('requires authentication for profile access', async () => {
+    const loaded = await request(app).get('/profile').set(headers);
+    expect(loaded.status).toBe(401);
+
+    const saved = await request(app).put('/profile').set(headers)
+      .send({ username: 'valid_user', nickname: 'Гость' });
+    expect(saved.status).toBe(401);
+  });
+
+  test('rejects invalid authenticated profile fields', async () => {
+    const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const registered = await request(app).post('/auth/register').set(headers)
+      .send({ userId: `invalid-profile-${suffix}`, ownershipKey: 'v'.repeat(43) });
+    expect(registered.status).toBe(200);
+
+    const invalidUsername = await request(app).put('/profile').set(headers)
+      .set('Authorization', `Bearer ${registered.body.token}`)
+      .send({ username: 'bad name', nickname: 'Пользователь' });
+    expect(invalidUsername.status).toBe(400);
+
+    const invalidNickname = await request(app).put('/profile').set(headers)
+      .set('Authorization', `Bearer ${registered.body.token}`)
+      .send({ username: `valid_${Date.now()}`, nickname: 'x'.repeat(31) });
+    expect(invalidNickname.status).toBe(400);
+  });
 });

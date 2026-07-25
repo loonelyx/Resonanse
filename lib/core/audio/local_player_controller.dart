@@ -32,6 +32,9 @@ class LocalPlayerController extends ChangeNotifier {
     _currentArtist = artist;
     _currentAlbum = album;
     _currentArtworkPath = artworkPath;
+    _position = Duration.zero;
+    _duration = Duration.zero;
+    _isPlaying = false;
     notifyListeners();
   }
 
@@ -40,8 +43,8 @@ class LocalPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void updateDuration(Duration duration) {
-    _duration = duration;
+  void updateDuration(Duration? duration) {
+    _duration = duration ?? Duration.zero;
     notifyListeners();
   }
 

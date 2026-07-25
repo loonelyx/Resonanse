@@ -146,7 +146,6 @@ class RoomsScreenState extends State<RoomsScreen> {
     required bool isPrivate,
     required String name,
     String? password,
-    required int slowModeSeconds,
   }) async {
     if (_userId == null) {
       setState(() {
@@ -166,7 +165,6 @@ class RoomsScreenState extends State<RoomsScreen> {
           'name': roomName,
           'isPrivate': isPrivate,
           'password': isPrivate ? (password ?? '') : null,
-          'slowModeSeconds': slowModeSeconds,
         },
       );
       if (response.statusCode == 409) {
@@ -241,14 +239,10 @@ class RoomsScreenState extends State<RoomsScreen> {
     bool isPrivate = false;
     String roomName = '';
     String password = '';
-    final List<int> slowModePresets = <int>[5, 10, 30];
-    int slowModeSeconds = 10;
-    double slowModeSliderValue = 1.0;
-    bool slowModeEnabled = false;
 
     await showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withOpacity(0.5),
+      barrierColor: Colors.black.withValues(alpha: 0.5),
       builder: (BuildContext context) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setLocalState) {
@@ -341,105 +335,6 @@ class RoomsScreenState extends State<RoomsScreen> {
                       Row(
                         children: <Widget>[
                           Expanded(
-                            child: Text(
-                              'Медленный режим',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                          ),
-                          Switch(
-                            value: slowModeEnabled,
-                            onChanged: (bool value) {
-                              setLocalState(() {
-                                slowModeEnabled = value;
-                              });
-                            },
-                          ),
-                        ],
-                      ),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (Widget child, Animation<double> animation) {
-                          return FadeTransition(
-                            opacity: animation,
-                            child: SizeTransition(
-                              sizeFactor: animation,
-                              axisAlignment: -1,
-                              child: child,
-                            ),
-                          );
-                        },
-                        child: slowModeEnabled
-                            ? Padding(
-                                key: const ValueKey<String>('slow-mode-visible'),
-                                padding: const EdgeInsets.only(top: 12),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                  decoration: BoxDecoration(
-                                    border: Border.all(
-                                      color: Theme.of(context).colorScheme.outlineVariant,
-                                      width: 1,
-                                    ),
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: <Widget>[
-                                      Row(
-                                        children: slowModePresets.map((int seconds) {
-                                          final bool isSelected = slowModeSeconds == seconds;
-                                          return Expanded(
-                                            child: Center(
-                                              child: Text(
-                                                '$secondsс',
-                                                style: TextStyle(
-                                                  color: isSelected ? Colors.white : Colors.white54,
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ),
-                                          );
-                                        }).toList(),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      SliderTheme(
-                                        data: SliderTheme.of(context).copyWith(
-                                          trackHeight: 2,
-                                          activeTrackColor: const Color(0xFF6A6A6A),
-                                          inactiveTrackColor: const Color(0xFF3A3A3A),
-                                          thumbColor: Colors.white70,
-                                          overlayColor: Colors.white.withValues(alpha: 0.12),
-                                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-                                          tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 3),
-                                          activeTickMarkColor: Colors.white70,
-                                          inactiveTickMarkColor: const Color(0xFF8A8A8A),
-                                        ),
-                                        child: Slider(
-                                          min: 0,
-                                          max: 2,
-                                          divisions: 2,
-                                          value: slowModeSliderValue,
-                                          onChanged: (double value) {
-                                            setLocalState(() {
-                                              slowModeSliderValue = value;
-                                              slowModeSeconds = slowModePresets[value.round()];
-                                            });
-                                          },
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              )
-                            : const SizedBox(key: ValueKey<String>('slow-mode-hidden')),
-                      ),
-                      const SizedBox(height: 24),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
                             child: TextButton(
                               onPressed: () => Navigator.of(context).pop(),
                               child: const Text('Отмена'),
@@ -454,7 +349,6 @@ class RoomsScreenState extends State<RoomsScreen> {
                                   isPrivate: isPrivate,
                                   name: roomName,
                                   password: password,
-                                  slowModeSeconds: slowModeEnabled ? slowModeSeconds : 0,
                                 );
                               },
                               child: const Text('Создать'),
@@ -477,7 +371,7 @@ class RoomsScreenState extends State<RoomsScreen> {
     String password = '';
     return showDialog<String?>(
       context: context,
-      barrierColor: Colors.black.withOpacity(0.5),
+      barrierColor: Colors.black.withValues(alpha: 0.5),
       builder: (BuildContext context) {
         return Dialog(
           backgroundColor: Colors.transparent,
@@ -486,7 +380,7 @@ class RoomsScreenState extends State<RoomsScreen> {
             opacity: UIConstants.blurOpacity,
             borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
             border: Border.all(
-              color: Colors.white.withOpacity(UIConstants.borderOpacity),
+              color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
               width: UIConstants.borderWidth,
             ),
             padding: const EdgeInsets.all(18),

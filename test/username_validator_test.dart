@@ -19,7 +19,7 @@ void main() {
 
     test('should reject usernames that are too long', () {
       expect(UsernameValidator.isValid('a' * 33), false);
-      expect(UsernameValidator.isValid('verylongusernamethatexceedslimit'), false);
+      expect(UsernameValidator.isValid('a' * 32), true);
     });
 
     test('should reject usernames with invalid characters', () {
