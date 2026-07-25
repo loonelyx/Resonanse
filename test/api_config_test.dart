@@ -39,8 +39,8 @@ void main() {
     test('allows local cleartext endpoints outside release', () {
       expect(
         () => validateConfiguredUrls(
-          apiUrl: 'http://127.0.0.1:444',
-          wsUrl: 'ws://127.0.0.1:444',
+          apiUrl: 'http://127.0.0.1:4444',
+          wsUrl: 'ws://127.0.0.1:4444',
           releaseMode: false,
         ),
         returnsNormally,

@@ -8,7 +8,7 @@ const String _wsUrlFromEnv = String.fromEnvironment('WS_URL', defaultValue: '');
 
 // Dev-режим: дефолтный порт локального сервера (HTTP+WS в одном порту).
 // Можно переопределить через --dart-define=API_BASE_URL / WS_URL.
-const int _kDevDefaultPort = 444;
+const int _kDevDefaultPort = 4444;
 
 /// Проверяет транспорт до начала сетевого запроса. В release учётные данные и
 /// пароли комнат разрешено передавать только по TLS.

@@ -182,7 +182,7 @@ class RoomController extends ChangeNotifier {
     await ResonanseApiClient.ensureResolved();
 
     if (wsUrl.isEmpty) {
-      lastError = 'Не настроен адрес WebSocket (wsUrl). Запусти сервер на порту 444 и проверь сеть.';
+      lastError = 'Не настроен адрес WebSocket (wsUrl). Запусти сервер на порту 4444 и проверь сеть.';
       return;
     }
 

@@ -106,7 +106,7 @@ describe('validation', () => {
 
   describe('validateTrackUrl', () => {
     test('accepts valid URL', () => {
-      const result = validation.validateTrackUrl('http://localhost:444/media/token/file.mp3');
+      const result = validation.validateTrackUrl('http://localhost:4444/media/token/file.mp3');
       expect(result.valid).toBe(true);
     });
 

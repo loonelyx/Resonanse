@@ -13,7 +13,7 @@ class ResonanseApiClient {
 
   static const String clientName = 'Resonanse';
   static const String protocolVersion = '1';
-  static const int _kDevDefaultPort = 444;
+  static const int _kDevDefaultPort = 4444;
   static const Duration _requestTimeout = Duration(seconds: 15);
 
   static Future<void>? _resolveFuture;

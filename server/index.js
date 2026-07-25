@@ -15,7 +15,7 @@ const auth = require("./auth");
 
 const app = express();
 
-const HTTP_PORT = Number.parseInt(process.env.HTTP_PORT || "444", 10);
+const HTTP_PORT = Number.parseInt(process.env.HTTP_PORT || "4444", 10);
 // По умолчанию WS слушает отдельный порт (8080) для обратной совместимости.
 // Но для прод/упрощения деплоя полезно держать HTTP+WS на одном порту.
 // Мы поднимаем WS на том же httpServer (HTTP_PORT) и, при необходимости,
