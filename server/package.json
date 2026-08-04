@@ -1,10 +1,20 @@
 {
   "name": "resonanse-server",
   "version": "1.0.0",
-  "description": "In-memory room server for Resonanse",
+  "description": "Authenticated Resonanse API, catalog and synchronized room server",
   "main": "index.js",
+  "engines": {
+    "node": ">=20.17.0"
+  },
   "scripts": {
     "start": "node index.js",
+    "db:backup": "node scripts/sqlite-admin.js backup",
+    "db:verify": "node scripts/sqlite-admin.js verify",
+    "db:restore": "node scripts/sqlite-admin.js restore",
+    "smoke:production": "node scripts/production-smoke.js",
+    "release:gate": "node scripts/release-gate.js",
+    "licenses:report": "node scripts/license-report.js",
+    "lint": "eslint .",
     "test": "jest --verbose --runInBand"
   },
   "dependencies": {
@@ -17,7 +27,13 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.0.0",
+    "eslint": "^9.0.0",
+    "globals": "^16.0.0",
     "jest": "^30.4.2",
     "supertest": "^7.2.2"
+  },
+  "overrides": {
+    "brace-expansion": "^5.0.9"
   }
 }

@@ -46,6 +46,7 @@ class ErrorLogService {
 
   static const String _storageKey = 'error_log_entries';
   static const int _maxEntries = 80;
+  static const int _maxExportCharacters = 96 * 1024;
   static Future<void> _writeQueue = Future<void>.value();
 
   @visibleForTesting
@@ -61,11 +62,13 @@ class ErrorLogService {
         final Uri? uri = Uri.tryParse(match.group(0)!);
         if (uri == null) return '[REDACTED_URL]';
         final bool sensitivePath = uri.pathSegments.contains('media');
-        return uri.replace(
-          path: sensitivePath ? '/media/[REDACTED]' : uri.path,
-          query: uri.hasQuery ? '[REDACTED]' : null,
-          fragment: null,
-        ).toString();
+        return uri
+            .replace(
+              path: sensitivePath ? '/media/[REDACTED]' : uri.path,
+              query: uri.hasQuery ? '[REDACTED]' : null,
+              fragment: null,
+            )
+            .toString();
       },
     );
     redacted = redacted.replaceAll(
@@ -94,7 +97,8 @@ class ErrorLogService {
   ) async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
-      final List<String> entries = prefs.getStringList(_storageKey) ?? <String>[];
+      final List<String> entries =
+          prefs.getStringList(_storageKey) ?? <String>[];
       entries.add(
         ErrorLogEntry(
           timestamp: DateTime.now(),
@@ -115,7 +119,8 @@ class ErrorLogService {
 
   static Future<List<ErrorLogEntry>> readEntries() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final List<String> rawEntries = prefs.getStringList(_storageKey) ?? <String>[];
+    final List<String> rawEntries =
+        prefs.getStringList(_storageKey) ?? <String>[];
     return rawEntries
         .map(ErrorLogEntry.tryParse)
         .whereType<ErrorLogEntry>()
@@ -125,10 +130,33 @@ class ErrorLogService {
   static Future<String> exportText() async {
     final List<ErrorLogEntry> entries = await readEntries();
     if (entries.isEmpty) return 'No errors recorded.';
-    return entries.map((ErrorLogEntry entry) {
-      return '[${entry.timestamp.toIso8601String()}] ${entry.source}: ${entry.message}'
-          '${entry.stackTrace == null ? '' : '\n${entry.stackTrace}'}';
-    }).join('\n\n');
+    final List<String> blocks = entries
+        .map((ErrorLogEntry entry) {
+          final String source = redact(entry.source);
+          final String message = redact(entry.message);
+          final String? stackTrace = entry.stackTrace == null
+              ? null
+              : redact(entry.stackTrace!);
+          return '[${entry.timestamp.toIso8601String()}] $source: $message'
+              '${stackTrace == null ? '' : '\n$stackTrace'}';
+        })
+        .toList(growable: false);
+    final StringBuffer report = StringBuffer();
+    for (final String block in blocks.reversed) {
+      final int separatorLength = report.isEmpty ? 0 : 2;
+      if (report.length + separatorLength + block.length >
+          _maxExportCharacters) {
+        break;
+      }
+      final String existing = report.toString();
+      report
+        ..clear()
+        ..write(block);
+      if (existing.isNotEmpty) report.write('\n\n$existing');
+    }
+    return report.isEmpty
+        ? 'Diagnostic report was truncated because entries were too large.'
+        : report.toString();
   }
 
   static Future<void> clear() async {
@@ -139,16 +167,13 @@ class ErrorLogService {
   static void installGlobalHandlers() {
     FlutterError.onError = (FlutterErrorDetails details) {
       FlutterError.presentError(details);
-      unawaited(record(
-        'FlutterError',
-        details.exception,
-        details.stack,
-      ));
+      unawaited(record('FlutterError', details.exception, details.stack));
     };
 
-    PlatformDispatcher.instance.onError = (Object error, StackTrace stackTrace) {
-      unawaited(record('PlatformDispatcher', error, stackTrace));
-      return kReleaseMode;
-    };
+    PlatformDispatcher.instance.onError =
+        (Object error, StackTrace stackTrace) {
+          unawaited(record('PlatformDispatcher', error, stackTrace));
+          return kReleaseMode;
+        };
   }
 }

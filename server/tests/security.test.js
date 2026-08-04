@@ -25,9 +25,20 @@ describe('security', () => {
     });
   });
 
+  describe('account password hashing', () => {
+    test('does not truncate after bcrypts 72-byte boundary', async () => {
+      const password = `${'д'.repeat(50)}-first-ending`;
+      const samePrefix = `${'д'.repeat(50)}-other-ending`;
+      const hash = await security.hashAccountPassword(password);
+
+      expect(await security.verifyAccountPassword(password, hash)).toBe(true);
+      expect(await security.verifyAccountPassword(samePrefix, hash)).toBe(false);
+    });
+  });
+
   describe('validatePassword', () => {
     test('accepts valid password', () => {
-      const result = security.validatePassword('1234');
+      const result = security.validatePassword('12345678');
       expect(result.valid).toBe(true);
     });
 
@@ -37,13 +48,30 @@ describe('security', () => {
     });
 
     test('rejects too short password', () => {
-      const result = security.validatePassword('123');
+      const result = security.validatePassword('1234567');
       expect(result.valid).toBe(false);
     });
 
     test('rejects too long password', () => {
       const result = security.validatePassword('a'.repeat(129));
       expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateAccountPassword', () => {
+    test('requires at least 12 characters for an account', () => {
+      expect(security.validateAccountPassword('strong-pass')).toMatchObject({
+        valid: false,
+        code: 'password_too_short',
+      });
+      expect(security.validateAccountPassword('strong-password')).toEqual({ valid: true });
+    });
+
+    test('rejects a normalized compromised password', () => {
+      expect(security.validateAccountPassword('  Password1234  ')).toMatchObject({
+        valid: false,
+        code: 'password_compromised',
+      });
     });
   });
 

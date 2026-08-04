@@ -7,7 +7,7 @@ class AppVersion {
   /// Обновляй перед публикацией Telegram/Codemagic билда.
   static const String build = String.fromEnvironment(
     'APP_BUILD',
-    defaultValue: '1.0.0+1',
+    defaultValue: '1.0.0+6',
   );
 
   static int buildNumberOf(String version) {

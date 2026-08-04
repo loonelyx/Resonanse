@@ -1,27 +1,47 @@
 package com.resonanse.resonanse
 
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Color
 import android.content.Intent
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import android.provider.OpenableColumns
 import android.view.View
+import android.webkit.MimeTypeMap
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import com.ryanheise.audioservice.AudioServiceActivity
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.FileProvider
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 
 class MainActivity : AudioServiceActivity() {
     private val secureStorageAlias = "resonanse_secure_storage_v1"
     private val secureStoragePreferences = "resonanse_secure_values"
+    private val audioPickerRequestCode = 41044
+    private val maxAudioFileBytes = 50L * 1024L * 1024L
+    private val maxEmbeddedArtworkBytes = 8 * 1024 * 1024
+    private val clipboardHandler = Handler(Looper.getMainLooper())
+    private var sensitiveClipboardGeneration = 0L
+    private var pendingAudioPickerResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -43,6 +63,99 @@ class MainActivity : AudioServiceActivity() {
 
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, uri))
+                result.success(true)
+            } catch (_: Exception) {
+                result.success(false)
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/diagnostic_share",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "shareText") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val text = call.argument<String>("text")?.trim()
+            val title = call.argument<String>("title")?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: "Диагностический отчёт Resonanse"
+            if (text.isNullOrEmpty() || text.length > 128 * 1024) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            try {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                }
+                startActivity(Intent.createChooser(shareIntent, title))
+                result.success(true)
+            } catch (_: Exception) {
+                result.success(false)
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/account_export",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "shareJson") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val json = call.argument<String>("json")?.trim()
+            if (json.isNullOrEmpty() || json.toByteArray(Charsets.UTF_8).size > 8 * 1024 * 1024) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            try {
+                val exportDirectory = File(cacheDir, "account_exports").apply {
+                    if (!exists() && !mkdirs()) throw IOException("Could not create export cache")
+                }
+                exportDirectory.listFiles()?.forEach { it.delete() }
+                val exportFile = File(exportDirectory, "resonanse-account-export.json")
+                exportFile.writeText(json, Charsets.UTF_8)
+                val exportUri = FileProvider.getUriForFile(
+                    this,
+                    "$packageName.fileprovider",
+                    exportFile,
+                )
+                val title = "Экспорт данных Resonanse"
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, exportUri)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    clipData = ClipData.newRawUri("Resonanse account export", exportUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, title))
+                result.success(true)
+            } catch (_: Exception) {
+                result.success(false)
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/sensitive_clipboard",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "copyRecoveryKey") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val text = call.argument<String>("text")?.trim()
+            val clearAfterSeconds = call.argument<Int>("clearAfterSeconds")
+                ?.coerceIn(15, 300)
+                ?: 60
+            if (text == null || !Regex("^[A-Za-z0-9_-]{43}$").matches(text)) {
+                result.success(false)
+                return@setMethodCallHandler
+            }
+            try {
+                copySensitiveRecoveryKey(text, clearAfterSeconds)
                 result.success(true)
             } catch (_: Exception) {
                 result.success(false)
@@ -88,7 +201,262 @@ class MainActivity : AudioServiceActivity() {
                 result.error("secure_storage_error", "Secure storage operation failed", null)
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/audio_picker",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "pickAudio") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            if (pendingAudioPickerResult != null) {
+                result.error("picker_busy", "Audio picker is already open", null)
+                return@setMethodCallHandler
+            }
+
+            pendingAudioPickerResult = result
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "audio/*"
+            }
+            try {
+                startActivityForResult(intent, audioPickerRequestCode)
+            } catch (error: Exception) {
+                pendingAudioPickerResult = null
+                result.error("picker_unavailable", "No audio file picker is available", error.message)
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/audio_metadata",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "readFile") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val path = call.argument<String>("path")?.trim()
+            if (path.isNullOrEmpty()) {
+                result.error("invalid_path", "Audio file path is required", null)
+                return@setMethodCallHandler
+            }
+
+            Thread {
+                try {
+                    val metadata = readAudioMetadata(path)
+                    runOnUiThread { result.success(metadata) }
+                } catch (error: Exception) {
+                    runOnUiThread {
+                        result.error(
+                            "metadata_read_failed",
+                            "Could not read audio metadata",
+                            error.message,
+                        )
+                    }
+                }
+            }.start()
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.resonanse.app/performance",
+        ).setMethodCallHandler { call, result ->
+            if (call.method != "getProfile") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            result.success(
+                mapOf(
+                    "isLowRamDevice" to activityManager.isLowRamDevice,
+                    "memoryClassMb" to activityManager.memoryClass,
+                ),
+            )
+        }
     }
+
+    @Deprecated("Deprecated in Android; required for compatibility with Android 8")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != audioPickerRequestCode) return
+
+        val result = pendingAudioPickerResult ?: return
+        pendingAudioPickerResult = null
+        if (resultCode != Activity.RESULT_OK) {
+            result.success(null)
+            return
+        }
+
+        val uri = data?.data
+        if (uri == null) {
+            result.error("missing_file", "The file picker returned no audio file", null)
+            return
+        }
+
+        Thread {
+            try {
+                val pickedFile = copyPickedAudioToCache(uri)
+                runOnUiThread { result.success(pickedFile) }
+            } catch (error: AudioFileTooLargeException) {
+                runOnUiThread {
+                    result.error(
+                        "file_too_large",
+                        "Audio file is larger than 50 MiB",
+                        error.message,
+                    )
+                }
+            } catch (error: Exception) {
+                runOnUiThread {
+                    result.error(
+                        "audio_copy_failed",
+                        "Could not prepare the selected audio file",
+                        error.message,
+                    )
+                }
+            }
+        }.start()
+    }
+
+    private fun copyPickedAudioToCache(uri: Uri): Map<String, Any> {
+        val metadata = queryPickedAudioMetadata(uri)
+        if (metadata.size != null && metadata.size > maxAudioFileBytes) {
+            throw AudioFileTooLargeException()
+        }
+
+        val safeName = sanitizeAudioFileName(metadata.name, uri)
+        val pickerCache = File(cacheDir, "audio_picker").apply {
+            if (!exists() && !mkdirs()) {
+                throw IOException("Could not create audio picker cache")
+            }
+        }
+        val destination = File.createTempFile("upload_", "_$safeName", pickerCache)
+
+        try {
+            val input = contentResolver.openInputStream(uri)
+                ?: throw IOException("Could not open selected audio file")
+            var copiedBytes = 0L
+            input.buffered().use { source ->
+                destination.outputStream().buffered().use { target ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        copiedBytes += count
+                        if (copiedBytes > maxAudioFileBytes) {
+                            throw AudioFileTooLargeException()
+                        }
+                        target.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (copiedBytes <= 0L) throw IOException("Selected audio file is empty")
+
+            return mapOf(
+                "path" to destination.absolutePath,
+                "name" to safeName,
+                "size" to copiedBytes,
+            )
+        } catch (error: Exception) {
+            destination.delete()
+            throw error
+        }
+    }
+
+    private fun queryPickedAudioMetadata(uri: Uri): PickedAudioMetadata {
+        var name: String? = null
+        var size: Long? = null
+        contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                    name = cursor.getString(nameIndex)
+                }
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                    size = cursor.getLong(sizeIndex)
+                }
+            }
+        }
+        return PickedAudioMetadata(name, size)
+    }
+
+    private fun sanitizeAudioFileName(rawName: String?, uri: Uri): String {
+        val cleanedName = rawName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_")
+            ?.trim()
+            .orEmpty()
+        val originalExtension = cleanedName.substringAfterLast('.', "").lowercase()
+            .takeIf { it in setOf("mp3", "wav", "ogg", "m4a", "flac") }
+        val mimeType = contentResolver.getType(uri)?.lowercase()
+        val mimeExtension = when (mimeType) {
+            "audio/mpeg", "audio/mp3" -> "mp3"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/ogg", "application/ogg" -> "ogg"
+            "audio/mp4", "audio/m4a", "audio/x-m4a" -> "m4a"
+            "audio/flac", "audio/x-flac" -> "flac"
+            else -> mimeType
+                ?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+                ?.takeIf { it in setOf("mp3", "wav", "ogg", "m4a", "flac") }
+        }
+        val extension = originalExtension ?: mimeExtension
+        var baseName = if (originalExtension != null) {
+            cleanedName.substringBeforeLast('.')
+        } else {
+            cleanedName
+        }.trim().take(100)
+        if (baseName.isBlank() || baseName == "." || baseName == "..") {
+            baseName = "track"
+        }
+        return extension?.let { "$baseName.$it" } ?: baseName
+    }
+
+    private data class PickedAudioMetadata(val name: String?, val size: Long?)
+
+    private fun readAudioMetadata(path: String): Map<String, Any?> {
+        val file = File(path)
+        if (!file.isFile || !file.canRead()) {
+            throw IOException("Audio file is not readable")
+        }
+
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            val embeddedPicture = retriever.embeddedPicture
+                ?.takeIf { it.isNotEmpty() && it.size <= maxEmbeddedArtworkBytes }
+            val durationMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+            return mapOf(
+                "title" to retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
+                "artist" to retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
+                "album" to retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
+                "durationMs" to durationMs,
+                "picture" to embeddedPicture,
+            )
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private class AudioFileTooLargeException : IOException("Audio file exceeds 50 MiB")
 
     private fun getOrCreateSecureKey(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -138,6 +506,45 @@ class MainActivity : AudioServiceActivity() {
             Charsets.UTF_8,
         )
     }
+
+    private fun copySensitiveRecoveryKey(text: String, clearAfterSeconds: Int) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText("Resonanse recovery key", text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        clipboard.setPrimaryClip(clip)
+
+        sensitiveClipboardGeneration += 1
+        val generation = sensitiveClipboardGeneration
+        val expectedFingerprint = clipboardFingerprint(text)
+        clipboardHandler.postDelayed(
+            {
+                if (generation != sensitiveClipboardGeneration || !clipboard.hasPrimaryClip()) {
+                    return@postDelayed
+                }
+                val currentText = clipboard.primaryClip
+                    ?.getItemAt(0)
+                    ?.coerceToText(this)
+                    ?.toString()
+                    ?: return@postDelayed
+                if (!MessageDigest.isEqual(expectedFingerprint, clipboardFingerprint(currentText))) {
+                    return@postDelayed
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    clipboard.clearPrimaryClip()
+                } else {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            },
+            clearAfterSeconds * 1000L,
+        )
+    }
+
+    private fun clipboardFingerprint(value: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

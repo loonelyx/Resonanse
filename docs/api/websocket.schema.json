@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://resonanse.invalid/schemas/websocket-v1.json",
+  "title": "Resonanse WebSocket protocol v1",
+  "type": "object",
+  "required": ["protocolVersion", "clientMessages", "serverMessages"],
+  "properties": {
+    "protocolVersion": { "const": 1 },
+    "clientMessages": { "$ref": "#/$defs/ClientMessage" },
+    "serverMessages": { "$ref": "#/$defs/ServerMessage" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "BaseMessage": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "type": "string" } },
+      "additionalProperties": true
+    },
+    "ClientMessage": {
+      "oneOf": [
+        { "$ref": "#/$defs/ClientJoin" },
+        { "$ref": "#/$defs/ClientChat" },
+        { "$ref": "#/$defs/ClientTrack" },
+        { "$ref": "#/$defs/ClientPlay" },
+        { "$ref": "#/$defs/ClientPause" },
+        { "$ref": "#/$defs/ClientSeek" },
+        { "$ref": "#/$defs/ClientTransferLeadership" },
+        { "$ref": "#/$defs/ClientSimple" }
+      ]
+    },
+    "ClientJoin": {
+      "type": "object",
+      "required": ["type", "roomId", "userId"],
+      "properties": {
+        "type": { "const": "join" },
+        "roomId": { "type": "string", "minLength": 1 },
+        "userId": { "type": "string", "minLength": 1 },
+        "username": { "type": "string" },
+        "nickname": { "type": "string" },
+        "password": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "ClientChat": {
+      "type": "object",
+      "required": ["type", "text"],
+      "properties": { "type": { "const": "chat" }, "text": { "type": "string", "minLength": 1, "maxLength": 1000 } },
+      "additionalProperties": false
+    },
+    "ClientTrack": {
+      "type": "object",
+      "required": ["type", "trackUrl"],
+      "properties": { "type": { "const": "track" }, "trackUrl": { "type": "string", "format": "uri" }, "trackTitle": { "type": ["string", "null"] }, "trackArtist": { "type": ["string", "null"] } },
+      "additionalProperties": false
+    },
+    "ClientPlay": {
+      "type": "object",
+      "required": ["type", "trackUrl"],
+      "properties": { "type": { "const": "play" }, "trackUrl": { "type": "string", "format": "uri" }, "position": { "type": "integer", "minimum": 0 }, "trackTitle": { "type": ["string", "null"] }, "trackArtist": { "type": ["string", "null"] } },
+      "additionalProperties": false
+    },
+    "ClientPause": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "const": "pause" }, "position": { "type": "integer", "minimum": 0 } },
+      "additionalProperties": false
+    },
+    "ClientSeek": {
+      "type": "object",
+      "required": ["type", "position"],
+      "properties": { "type": { "const": "seek" }, "position": { "type": "integer", "minimum": 0 } },
+      "additionalProperties": false
+    },
+    "ClientTransferLeadership": {
+      "type": "object",
+      "required": ["type", "targetUserId"],
+      "properties": { "type": { "const": "transferLeadership" }, "targetUserId": { "type": "string", "minLength": 1 } },
+      "additionalProperties": false
+    },
+    "ClientSimple": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "enum": ["ping", "pong", "requestUploadToken", "sync", "playlistEnded", "profileUpdate"] }, "probeId": { "type": ["string", "integer"] } },
+      "additionalProperties": false
+    },
+    "ServerMessage": {
+      "oneOf": [
+        { "$ref": "#/$defs/ServerJoinRejected" },
+        { "$ref": "#/$defs/ServerJoinAccepted" },
+        { "$ref": "#/$defs/ServerError" },
+        { "$ref": "#/$defs/ServerCredentials" },
+        { "$ref": "#/$defs/ServerLeaderChanged" },
+        { "$ref": "#/$defs/ServerRoomState" },
+        { "$ref": "#/$defs/ServerChat" },
+        { "$ref": "#/$defs/ServerChatHistory" },
+        { "$ref": "#/$defs/ServerPlayback" },
+        { "$ref": "#/$defs/ServerTrack" },
+        { "$ref": "#/$defs/ServerSync" },
+        { "$ref": "#/$defs/ServerSimple" }
+      ]
+    },
+    "ServerJoinRejected": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "joinRejected" }, "reason": { "type": "string" } }, "required": ["type", "reason"] }] },
+    "ServerJoinAccepted": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "joinAccepted" }, "roomId": { "type": "string" } }, "required": ["type", "roomId"] }] },
+    "ServerError": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "error" }, "message": { "type": "string" } }, "required": ["type", "message"] }] },
+    "ServerCredentials": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "roomCredentials" }, "uploadToken": { "type": "string" } }, "required": ["type", "uploadToken"] }] },
+    "ServerLeaderChanged": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "leaderChanged" }, "oldLeaderId": { "type": ["string", "null"] }, "newLeaderId": { "type": "string" } }, "required": ["type", "newLeaderId"] }] },
+    "ServerRoomState": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "roomState" }, "users": { "type": "array", "items": { "type": "string" } }, "leaderId": { "type": ["string", "null"] }, "ownerId": { "type": ["string", "null"] } }, "required": ["type", "users"] }] },
+    "ServerChat": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "chat" }, "userId": { "type": "string" }, "text": { "type": "string" }, "timestamp": { "type": "string", "format": "date-time" } }, "required": ["type", "userId", "text", "timestamp"] }] },
+    "ServerChatHistory": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "chatHistory" }, "messages": { "type": "array", "maxItems": 100 } }, "required": ["type", "messages"] }] },
+    "ServerPlayback": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "enum": ["play", "pause", "seek"] }, "position": { "type": "integer", "minimum": 0 }, "trackUrl": { "type": "string" }, "stateVersion": { "type": "integer" }, "playbackVersion": { "type": "integer" } }, "required": ["type"] }] },
+    "ServerTrack": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "track" }, "trackUrl": { "type": "string" }, "trackVersion": { "type": "integer" } }, "required": ["type", "trackUrl"] }] },
+    "ServerSync": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "const": "sync" }, "serverTime": { "type": "integer" }, "position": { "type": "integer", "minimum": 0 }, "isPlaying": { "type": "boolean" } }, "required": ["type", "serverTime", "position", "isPlaying"] }] },
+    "ServerSimple": { "allOf": [{ "$ref": "#/$defs/BaseMessage" }, { "properties": { "type": { "enum": ["ping", "pong", "profileUpdate", "roomClosed", "authRevoked", "shutdown"] } }, "required": ["type"] }] }
+  }
+}

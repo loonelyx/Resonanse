@@ -31,7 +31,10 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
+/dist/
 **/build/reports/
+/coverage/
+server/coverage/
 .claude/settings.local.json
 
 # Symbolication related
@@ -69,8 +72,13 @@ server/*.log
 server/*.db
 server/dist/
 server/uploads/
+server/catalog-media/
+server/backups/
 
 # Keys and secrets
+android/key.properties
+*.jks
+*.keystore
 *.p12
 *.pem
 *.key

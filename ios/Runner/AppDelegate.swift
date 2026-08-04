@@ -75,5 +75,26 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+
+    let externalLinksChannel = FlutterMethodChannel(
+      name: "com.resonanse.app/external_links",
+      binaryMessenger: registrar.messenger()
+    )
+    externalLinksChannel.setMethodCallHandler { call, result in
+      guard call.method == "openHttpsUrl" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let arguments = call.arguments as? [String: Any],
+            let rawUrl = arguments["url"] as? String,
+            let url = URL(string: rawUrl),
+            url.scheme?.lowercased() == "https" else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(url, options: [:]) { opened in
+        result(opened)
+      }
+    }
   }
 }

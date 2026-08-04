@@ -11,10 +11,10 @@ class SecureStorage {
       _channel.invokeMethod<String>('read', <String, String>{'key': key});
 
   static Future<void> write(String key, String value) async {
-    await _channel.invokeMethod<bool>(
-      'write',
-      <String, String>{'key': key, 'value': value},
-    );
+    await _channel.invokeMethod<bool>('write', <String, String>{
+      'key': key,
+      'value': value,
+    });
   }
 
   static Future<void> delete(String key) async {

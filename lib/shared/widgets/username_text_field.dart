@@ -92,7 +92,8 @@ class _UsernameTextFieldState extends State<UsernameTextField> {
         final String normalized = UsernameValidator.normalize(text);
         final bool isTaken = await widget.checkDatabase!(normalized);
 
-        if (mounted && requestId == _validationRequestId &&
+        if (mounted &&
+            requestId == _validationRequestId &&
             UsernameValidator.normalize(widget.controller.text) == normalized) {
           setState(() {
             _isCheckingDatabase = false;
@@ -135,7 +136,6 @@ class _UsernameTextFieldState extends State<UsernameTextField> {
         ),
         errorText: _errorText,
         counterText: '', // Скрываем счетчик символов
-
         // Индикатор загрузки при проверке БД
         suffixIcon: _isCheckingDatabase
             ? const Padding(

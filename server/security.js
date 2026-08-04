@@ -1,7 +1,18 @@
 const bcrypt = require('bcrypt');
+const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 
 const SALT_ROUNDS = 10;
+const skipRateLimitInTests = () => process.env.NODE_ENV === 'test';
+const compromisedAccountPasswords = new Set([
+  '123456789012',
+  'adminadmin123',
+  'changeme1234',
+  'letmeinplease',
+  'password1234',
+  'qwerty123456',
+  'welcome12345',
+]);
 
 // Хеширование пароля
 async function hashPassword(password) {
@@ -19,20 +30,63 @@ async function verifyPassword(password, hash) {
   return bcrypt.compare(password, hash);
 }
 
+// bcrypt учитывает только первые 72 байта. Пароли аккаунтов могут быть
+// длиннее и содержать Unicode, поэтому перед bcrypt используется доменно
+// разделённый SHA-256.
+function accountPasswordMaterial(password) {
+  const digest = crypto.createHash('sha256').update(password, 'utf8').digest('base64url');
+  return `resonanse-account-v1:${digest}`;
+}
+
+async function hashAccountPassword(password) {
+  if (!password || password.length === 0) return null;
+  return bcrypt.hash(accountPasswordMaterial(password), SALT_ROUNDS);
+}
+
+async function verifyAccountPassword(password, hash) {
+  if (!password || !hash) return false;
+  return bcrypt.compare(accountPasswordMaterial(password), hash);
+}
+
 // Валидация пароля
 function validatePassword(password) {
   if (!password) {
     return { valid: false, error: 'Пароль не может быть пустым' };
   }
 
-  if (password.length < 4) {
-    return { valid: false, error: 'Пароль должен содержать минимум 4 символа' };
+  if (password.length < 8) {
+    return { valid: false, error: 'Пароль должен содержать минимум 8 символов' };
   }
 
   if (password.length > 128) {
     return { valid: false, error: 'Пароль слишком длинный (максимум 128 символов)' };
   }
 
+  return { valid: true };
+}
+
+// Account credentials have a stronger policy than optional room passwords.
+// This local denylist is deliberately small and deterministic; production
+// signup is invite-only/disabled, so no external breach API is placed on the
+// authentication availability path.
+function validateAccountPassword(password) {
+  const basic = validatePassword(password);
+  if (!basic.valid) return basic;
+  if (password.length < 12) {
+    return {
+      valid: false,
+      code: 'password_too_short',
+      error: 'Пароль аккаунта должен содержать минимум 12 символов',
+    };
+  }
+  const normalized = password.normalize('NFKC').trim().toLowerCase();
+  if (compromisedAccountPasswords.has(normalized)) {
+    return {
+      valid: false,
+      code: 'password_compromised',
+      error: 'Этот пароль слишком распространён. Выберите другой пароль.',
+    };
+  }
   return { valid: true };
 }
 
@@ -43,6 +97,7 @@ const createRoomLimiter = rateLimit({
   message: { error: 'Слишком много попыток создания комнат. Попробуйте позже.' },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: skipRateLimitInTests,
 });
 
 // Rate limiter для загрузки файлов
@@ -52,6 +107,7 @@ const uploadLimiter = rateLimit({
   message: { error: 'Слишком много загрузок. Попробуйте позже.' },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: skipRateLimitInTests,
 });
 
 // Rate limiter для получения списка комнат
@@ -61,6 +117,7 @@ const roomsListLimiter = rateLimit({
   message: { error: 'Слишком много запросов. Попробуйте позже.' },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: skipRateLimitInTests,
 });
 
 // Rate limiter для auth-эндпоинтов
@@ -70,6 +127,34 @@ const authLimiter = rateLimit({
   message: { error: 'Слишком много попыток. Попробуйте позже.' },
   standardHeaders: true,
   legacyHeaders: false,
+  skip: skipRateLimitInTests,
+});
+
+const catalogSearchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  message: { error: 'Слишком много поисковых запросов. Попробуйте позже.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipRateLimitInTests,
+});
+
+const catalogIngestionLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 12,
+  message: { error: 'Слишком много запросов на загрузку. Попробуйте позже.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipRateLimitInTests,
+});
+
+const moderationLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  message: { error: 'Слишком много обращений. Попробуйте позже.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipRateLimitInTests,
 });
 
 // WebSocket rate limiter (в памяти)
@@ -78,6 +163,9 @@ class WebSocketRateLimiter {
     this.maxMessages = maxMessages;
     this.windowMs = windowMs;
     this.userMessages = new Map(); // userId -> [timestamps]
+    this.userJoins = new Map(); // userId -> [timestamps] — отдельный счётчик для join
+    this.maxJoins = 5;
+    this.joinWindowMs = 60000; // 60 секунд
   }
 
   // Проверить, можно ли отправить сообщение
@@ -107,6 +195,25 @@ class WebSocketRateLimiter {
     return { allowed: true };
   }
 
+  // Проверить, можно ли выполнить join (5 попыток за 60 секунд)
+  checkJoinLimit(userId) {
+    const now = Date.now();
+    const timestamps = this.userJoins.get(userId) || [];
+    const validTimestamps = timestamps.filter(ts => now - ts < this.joinWindowMs);
+
+    if (validTimestamps.length >= this.maxJoins) {
+      return {
+        allowed: false,
+        error: 'Слишком много попыток входа. Подождите.'
+      };
+    }
+
+    validTimestamps.push(now);
+    this.userJoins.set(userId, validTimestamps);
+
+    return { allowed: true };
+  }
+
   // Очистить старые записи
   cleanup() {
     const now = Date.now();
@@ -116,6 +223,14 @@ class WebSocketRateLimiter {
         this.userMessages.delete(userId);
       } else {
         this.userMessages.set(userId, validTimestamps);
+      }
+    }
+    for (const [userId, timestamps] of this.userJoins.entries()) {
+      const validTimestamps = timestamps.filter(ts => now - ts < this.joinWindowMs);
+      if (validTimestamps.length === 0) {
+        this.userJoins.delete(userId);
+      } else {
+        this.userJoins.set(userId, validTimestamps);
       }
     }
   }
@@ -133,10 +248,16 @@ wsCleanupTimer.unref();
 module.exports = {
   hashPassword,
   verifyPassword,
+  hashAccountPassword,
+  verifyAccountPassword,
   validatePassword,
+  validateAccountPassword,
   createRoomLimiter,
   uploadLimiter,
   roomsListLimiter,
   authLimiter,
+  catalogSearchLimiter,
+  catalogIngestionLimiter,
+  moderationLimiter,
   wsRateLimiter,
 };

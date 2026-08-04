@@ -11,9 +11,9 @@ include: package:flutter_lints/flutter.yaml
 
 analyzer:
   exclude:
-    # Vendored package demo has its own dependency graph and is not part of
-    # the Resonanse application build.
-    - third_party/adaptive_platform_ui/example/**
+    # Vendored package has its own analyzer configuration and CI. Resonanse
+    # consumes it as a dependency, so it is not part of the app lint target.
+    - third_party/**
 
 linter:
   # The lint rules applied to this project can be customized in the

@@ -1,114 +1,206 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonanse/core/utils/color_extractor.dart';
 
+bool _containsColorCloseTo(
+  List<Color> colors,
+  Color expected, {
+  int delta = 3,
+}) {
+  return colors.any((Color color) {
+    return ((color.r - expected.r).abs() * 255 <= delta) &&
+        ((color.g - expected.g).abs() * 255 <= delta) &&
+        ((color.b - expected.b).abs() * 255 <= delta);
+  });
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
   group('ColorExtractor', () {
-    test('should return default colors when image is null', () async {
-      // Тест с пустым списком пикселей
-      final colors = ColorExtractor.extractColorsFromImageProvider(
-        const AssetImage('assets/icon/icon.png'),
-        dominantCount: 2,
+    test('returns the neutral shader palette for an empty image', () {
+      expect(
+        ColorExtractor.extractDominantColorsForTesting(<Color>[]),
+        ColorExtractor.defaultColors(),
       );
-
-      // Проверяем, что функция возвращает Future
-      expect(colors, isA<Future<List<Color>>>());
     });
 
-    test('should clamp dominantCount between 1 and 2', () {
-      // Этот тест проверяет внутреннюю логику через косвенные признаки
-      // В реальном коде dominantCount ограничен 1-2
-      expect(2.clamp(1, 2), 2);
-      expect(0.clamp(1, 2), 1);
-      expect(5.clamp(1, 2), 2);
+    test('preserves dominant artwork colors without saturation boosting', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(70, const Color(0xFFB21F36)),
+            ...List<Color>.filled(30, const Color(0xFF183A8F)),
+          ]);
+
+      expect(palette.first, const Color(0xFFB21F36));
+      expect(
+        _containsColorCloseTo(<Color>[palette[1]], const Color(0xFF183A8F)),
+        isTrue,
+      );
     });
 
-    test('default colors should have 3 elements', () {
-      const defaultColors = [
-        Color(0xFF141414),
-        Color(0xFF0A0A0A),
-        Color(0xFF1A1A1A),
-      ];
+    test('orders secondary and tertiary colors by covered area', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(70, const Color(0xFFB21F36)),
+            ...List<Color>.filled(25, const Color(0xFF183A8F)),
+            ...List<Color>.filled(5, const Color(0xFF35A65C)),
+          ]);
 
-      expect(defaultColors.length, 3);
-      expect(defaultColors[0].toARGB32(), 0xFF141414);
-      expect(defaultColors[1].toARGB32(), 0xFF0A0A0A);
-      expect(defaultColors[2].toARGB32(), 0xFF1A1A1A);
+      expect(palette[0], const Color(0xFFB21F36));
+      expect(palette[1], const Color(0xFF183A8F));
+      expect(palette[2], const Color(0xFF35A65C));
     });
 
-    test('should filter out colors with low saturation', () {
-      final color1 = const Color(0xFF808080); // Серый
-      final hsl1 = HSLColor.fromColor(color1);
-      expect(hsl1.saturation < 0.2, true);
+    test('keeps distinct shades from one dominant hue family', () {
+      final ArtworkPalette palette =
+          ColorExtractor.extractPaletteForTesting(<Color>[
+            ...List<Color>.filled(36, const Color(0xFF14264D)),
+            ...List<Color>.filled(34, const Color(0xFF34558F)),
+            ...List<Color>.filled(30, const Color(0xFF89A9D8)),
+          ]);
 
-      final color2 = const Color(0xFFFF0000); // Красный
-      final hsl2 = HSLColor.fromColor(color2);
-      expect(hsl2.saturation >= 0.2, true);
+      expect(palette.shares[1], greaterThan(0));
+      final List<HSLColor> shades = palette.colors
+          .map(HSLColor.fromColor)
+          .toList(growable: false);
+      final double minimumLightness = shades
+          .map((HSLColor color) => color.lightness)
+          .reduce((double a, double b) => a < b ? a : b);
+      final double maximumLightness = shades
+          .map((HSLColor color) => color.lightness)
+          .reduce((double a, double b) => a > b ? a : b);
+      expect(maximumLightness - minimumLightness, greaterThan(0.12));
     });
 
-    test('should filter out colors that are too dark or too light', () {
-      final darkColor = const Color(0xFF0A0A0A);
-      final darkHsl = HSLColor.fromColor(darkColor);
-      expect(darkHsl.lightness < 0.15, true);
+    test('keeps a meaningful cover accent visible in the shader', () {
+      final ArtworkPalette palette =
+          ColorExtractor.extractPaletteForTesting(<Color>[
+            ...List<Color>.filled(80, Colors.white),
+            ...List<Color>.filled(20, const Color(0xFF9B4FC5)),
+          ]);
 
-      final lightColor = const Color(0xFFF0F0F0);
-      final lightHsl = HSLColor.fromColor(lightColor);
-      expect(lightHsl.lightness > 0.85, true);
-
-      final normalColor = const Color(0xFF4080C0);
-      final normalHsl = HSLColor.fromColor(normalColor);
-      expect(normalHsl.lightness >= 0.15 && normalHsl.lightness <= 0.85, true);
+      expect(palette.secondaryInfluence, greaterThan(0.4));
     });
 
-    test('color distance calculation should work correctly', () {
-      final color1 = const Color(0xFFFF0000); // Красный
-      final color2 = const Color(0xFF00FF00); // Зелёный
-      final color3 = const Color(0xFFFF0000); // Красный (копия)
+    test('merges a broad color family before ranking a flat accent', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(18, const Color(0xFF253A59)),
+            ...List<Color>.filled(18, const Color(0xFF293E5E)),
+            ...List<Color>.filled(17, const Color(0xFF2D4263)),
+            ...List<Color>.filled(17, const Color(0xFF314668)),
+            ...List<Color>.filled(30, const Color(0xFFD34432)),
+          ]);
 
-      // Расстояние между разными цветами должно быть больше 0
-      final dr = color1.r - color2.r;
-      final dg = color1.g - color2.g;
-      final db = color1.b - color2.b;
-      final distance = (dr * dr + dg * dg + db * db);
-      expect(distance > 0, true);
-
-      // Расстояние между одинаковыми цветами должно быть 0
-      final dr2 = color1.r - color3.r;
-      final dg2 = color1.g - color3.g;
-      final db2 = color1.b - color3.b;
-      final distance2 = (dr2 * dr2 + dg2 * dg2 + db2 * db2);
-      expect(distance2, 0);
+      final HSLColor dominant = HSLColor.fromColor(palette.first);
+      expect(dominant.hue, inInclusiveRange(205, 225));
+      expect(
+        _containsColorCloseTo(
+          palette.skip(1).toList(),
+          const Color(0xFFD34432),
+        ),
+        isTrue,
+      );
     });
 
-    test('should adjust color lightness for background', () {
-      // Тестируем логику корректировки яркости
-      final brightColor = HSLColor.fromColor(const Color(0xFFFFAAAA));
-      expect(brightColor.lightness > 0.5, true);
+    test(
+      'combines photographic shadows and highlights before ranking accents',
+      () {
+        final ArtworkPalette palette =
+            ColorExtractor.extractPaletteForTesting(<Color>[
+              ...List<Color>.filled(20, const Color(0xFF3A351B)),
+              ...List<Color>.filled(20, const Color(0xFF6B6335)),
+              ...List<Color>.filled(20, const Color(0xFFA09655)),
+              ...List<Color>.filled(25, const Color(0xFF741B3D)),
+              ...List<Color>.filled(15, const Color(0xFF0D1017)),
+            ]);
 
-      // После корректировки яркость должна быть в диапазоне 0.25-0.5
-      final adjusted = brightColor.withLightness(0.35);
-      expect(adjusted.lightness >= 0.25 && adjusted.lightness <= 0.5, true);
+        final HSLColor dominant = HSLColor.fromColor(palette.dominant);
+        expect(dominant.hue, inInclusiveRange(45, 75));
+        expect(palette.shares.first, closeTo(0.60, 0.01));
+        expect(
+          palette.colors
+              .skip(1)
+              .map(HSLColor.fromColor)
+              .any((HSLColor color) => color.hue >= 320 || color.hue <= 5),
+          isTrue,
+        );
+      },
+    );
+
+    test('keeps a genuinely white background and its coloured accent', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(80, Colors.white),
+            ...List<Color>.filled(20, Colors.red),
+          ]);
+
+      expect(palette.first, Colors.white);
+      expect(_containsColorCloseTo(palette, Colors.red), isTrue);
     });
 
-    test('should detect duplicate colors', () {
-      final color1 = const Color(0xFFFF0000);
-      final color2 = const Color(0xFFFF0505); // Очень похожий
-      final color3 = const Color(0xFF00FF00); // Совсем другой
+    test(
+      'preserves white and colour through the real image sampling path',
+      () async {
+        final ui.PictureRecorder recorder = ui.PictureRecorder();
+        final Canvas canvas = Canvas(recorder);
+        canvas.drawRect(
+          const Rect.fromLTWH(0, 0, 80, 100),
+          Paint()..color = Colors.white,
+        );
+        canvas.drawRect(
+          const Rect.fromLTWH(80, 0, 20, 100),
+          Paint()..color = Colors.red,
+        );
+        final ui.Image image = await recorder.endRecording().toImage(100, 100);
+        addTearDown(image.dispose);
 
-      // Проверяем разницу между похожими цветами
-      final rDiff = (color1.r - color2.r).abs();
-      final gDiff = (color1.g - color2.g).abs();
-      final bDiff = (color1.b - color2.b).abs();
+        final List<Color> palette = await ColorExtractor.extractColorsFromImage(
+          image,
+        );
 
-      expect(rDiff < 0.15 && gDiff < 0.15 && bDiff < 0.15, true);
+        expect(palette.first, Colors.white);
+        expect(_containsColorCloseTo(palette, Colors.red), isTrue);
+      },
+    );
 
-      // Проверяем разницу между разными цветами
-      final rDiff2 = (color1.r - color3.r).abs();
-      final gDiff2 = (color1.g - color3.g).abs();
-      final bDiff2 = (color1.b - color3.b).abs();
+    test('keeps black, white and colour when all are meaningful', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(60, Colors.black),
+            ...List<Color>.filled(25, const Color(0xFFD92525)),
+            ...List<Color>.filled(15, Colors.white),
+          ]);
 
-      expect(rDiff2 >= 0.15 || gDiff2 >= 0.15 || bDiff2 >= 0.15, true);
+      expect(palette.first, Colors.black);
+      expect(_containsColorCloseTo(palette, const Color(0xFFD92525)), isTrue);
+      expect(_containsColorCloseTo(palette, Colors.white), isTrue);
+    });
+
+    test('tiny cover marks do not replace the real background', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(<Color>[
+            ...List<Color>.filled(98, const Color(0xFF242424)),
+            ...List<Color>.filled(2, Colors.white),
+          ]);
+
+      expect(palette.first, const Color(0xFF242424));
+      expect(_containsColorCloseTo(palette, Colors.white), isFalse);
+    });
+
+    test('neutral grey remains neutral and is not artificially coloured', () {
+      final List<Color> palette =
+          ColorExtractor.extractDominantColorsForTesting(
+            List<Color>.filled(100, const Color(0xFF8A8A8A)),
+          );
+
+      for (final Color color in palette) {
+        expect((color.r - color.g).abs(), lessThan(0.01));
+        expect((color.g - color.b).abs(), lessThan(0.01));
+      }
     });
   });
 }

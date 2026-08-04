@@ -1,0 +1,115 @@
+# AGENTS.md — Руководство для разработчиков Resonanse
+
+## Команды для проверки
+
+```bash
+# Flutter
+flutter analyze          # Проверка кода
+flutter test             # Запуск всех тестов (242 теста на 2026-08-04)
+flutter test --coverage  # Полный Flutter coverage
+
+# Server
+cd server
+npm run lint             # ESLint
+npm test -- --runInBand  # Запуск всех тестов (177 тестов, 23 suites на 2026-08-04)
+npm run licenses:report  # Machine-readable Node license inventory
+npm run release:gate     # Strict gate: PENDING должен падать
+RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate
+npm start                # Запуск сервера
+
+# SQLite operations (из server/)
+npm run db:backup -- --output <backup.sqlite3>
+npm run db:verify -- --backup <backup.sqlite3>
+npm run db:restore -- --backup <backup.sqlite3> --force
+
+# Локальный запуск
+flutter pub get
+cd server && npm ci && npm start
+# В другом терминале:
+flutter run --dart-define=API_BASE_URL=http://127.0.0.1:4444 --dart-define=WS_URL=ws://127.0.0.1:4444
+
+# Profile APK для реального Android-телефона (подставить LAN IPv4 компьютера)
+flutter build apk --profile --dart-define=API_BASE_URL=http://192.168.0.13:4444 --dart-define=WS_URL=ws://192.168.0.13:4444
+```
+
+## Структура проекта
+
+```
+lib/
+├── app/                    # Точка входа, тема, навигация
+├── core/
+│   ├── audio/              # Аудиоплеер (just_audio)
+│   └── utils/              # API клиент, auth, конфигурация
+├── features/
+│   ├── library/            # Локальная музыкальная библиотека
+│   ├── auth/               # Регистрация, вход, recovery
+│   ├── profile/            # Профиль пользователя
+│   └── rooms/              # Комнаты, чат, синхронизация
+└── shared/widgets/         # UI-компоненты
+server/
+├── index.js              # HTTP API + WebSocket
+├── auth.js               # HMAC-SHA256 аутентификация
+├── auth_abuse.js         # Persistent auth limits и signup invite policy
+├── security.js           # bcrypt, rate limiting
+├── sync.js               # RTT, синхронизация позиции
+├── media_probe.js        # Bounded FFprobe-проверка room uploads
+├── media_egress.js       # Origin concurrency/range/byte-budget admission
+├── media_origin.js       # Canonical public/LAN media origin без Host trust
+├── proxy_security.js     # Production bind/proxy/XFF/edge admission
+├── validation.js         # Валидация входных данных
+├── database.js           # SQLite
+├── database_lock.js      # Single-process ownership lock
+├── sqlite_maintenance.js # WAL profile, backup/verify/restore
+├── structured_logger.js # Redacted JSONL logs/request IDs
+├── BACKUP_RESTORE.md     # Operator disaster-recovery runbook
+├── PRODUCTION_RUNBOOK.md # Deployment, monitoring и rollback
+├── catalog/              # SoundCloud, ingest, FFmpeg и media storage
+├── tools/                # Pinned external yt-dlp Python requirements
+└── tests/                # Jest тесты
+```
+
+## Конвенции кода
+
+### Dart (Flutter)
+- Следовать [Dart style guide](https://dart.dev/guides/language/effective-dart)
+- Использовать `flutter_lints` (уже настроено в `analysis_options.yaml`)
+- `ChangeNotifier` + `provider` для управления состоянием
+- `SharedPreferences` для простых данных, `SecureStorage` для секретов
+
+### JavaScript (Server)
+- CommonJS модули (`require/module.exports`)
+- Express middleware для HTTP
+- `ws` для WebSocket
+- Использовать параметризованные запросы для SQLite (все `?` placeholders)
+
+## Безопасность
+
+- **Никогда** не передавать access-токен в WebSocket URL (использовать WS ticket)
+- **Всегда** валидировать входные данные на сервере
+- **Только** managed media URLs для треков (проверка `isManagedMediaUrl`)
+- **Всегда** использовать `path.basename()` для путей файлов
+- `yt-dlp` работает только server-side: не принимать URL вне SoundCloud allowlist
+  и никогда не передавать client-provided CLI arguments/cookies/config
+- **Production:** обязательны `RESONANSE_ALLOWED_ORIGINS`, `RESONANSE_EDGE_SECRET`
+  HTTPS `RESONANSE_PUBLIC_BASE_URL`, `RESONANSE_AUTH_ABUSE_SECRET`,
+  `RESONANSE_MODERATION_TOKEN`, `RESONANSE_POLICY_VERSION` и signup mode
+  `disabled`/`invite`
+- Не считать CORS, client/protocol headers или скрытый домен самостоятельной
+  аутентификацией
+- Не копировать live `.db` обычным copy: использовать SQLite backup CLI. Полный
+  SQLite + media bundle требует остановленного server и `--include-media`
+- Не удалять/обходить `<DB>.lock`; второй process с общей SQLite не поддержан
+- 68/70 пунктов `AUDIT.md` технически исправлены. Риски P2-27/P2-28 приняты
+  владельцем, но не имеют статуса legal/governance `APPROVED`
+- Strict release gate намеренно падает при `PENDING`; owner-risk mode допустим
+  только с explicit env и `docs/release/OWNER_RISK_ACCEPTANCE.json`
+- Production schema — v6; catalog/public-web включены в reference env по решению
+  владельца, signup остаётся `disabled` до отдельного security-решения
+- Постоянный Android key хранится вне repo; порядок, fingerprint и backup caveat:
+  `docs/release/ANDROID_SIGNING.md`. Никогда не заменять ключ между обновлениями
+- До direct APK release обязательны real-device soak, live operations drill,
+  реальный HTTPS/WSS endpoint, проверка upgrade/rollback и security review
+
+## Полный аудит
+
+См. [AUDIT.md](./AUDIT.md) для полного аудита проекта.

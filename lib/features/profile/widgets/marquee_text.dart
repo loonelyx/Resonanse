@@ -42,7 +42,9 @@ class _MarqueeTextState extends State<MarqueeText> {
 
   void _scheduleMeasurement() {
     if (widget.text.length <= widget.maxVisibleLength) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkIfNeedsScrolling());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _checkIfNeedsScrolling(),
+    );
   }
 
   void _checkIfNeedsScrolling() {
@@ -68,7 +70,9 @@ class _MarqueeTextState extends State<MarqueeText> {
     while (mounted && _needsScrolling && runId == _runId) {
       await _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
-        duration: Duration(milliseconds: (widget.text.length * 100).clamp(3000, 8000)),
+        duration: Duration(
+          milliseconds: (widget.text.length * 100).clamp(3000, 8000),
+        ),
         curve: Curves.linear,
       );
 
@@ -78,7 +82,9 @@ class _MarqueeTextState extends State<MarqueeText> {
       // Прокрутка влево
       await _scrollController.animateTo(
         0,
-        duration: Duration(milliseconds: (widget.text.length * 100).clamp(3000, 8000)),
+        duration: Duration(
+          milliseconds: (widget.text.length * 100).clamp(3000, 8000),
+        ),
         curve: Curves.linear,
       );
 
@@ -95,7 +101,12 @@ class _MarqueeTextState extends State<MarqueeText> {
   @override
   Widget build(BuildContext context) {
     if (MediaQuery.disableAnimationsOf(context)) {
-      return Text(widget.text, style: widget.style, maxLines: 1, overflow: TextOverflow.ellipsis);
+      return Text(
+        widget.text,
+        style: widget.style,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
     }
     // Если текст короткий - просто отображаем
     if (widget.text.length <= widget.maxVisibleLength) {

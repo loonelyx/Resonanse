@@ -1,0 +1,17 @@
+{
+  "status": "ACCEPTED_BY_OWNER",
+  "acceptedAt": "2026-08-04",
+  "acceptedByRole": "project_owner",
+  "reviewReference": "owner-directive-2026-08-04-unofficial-telegram-release",
+  "distribution": "unofficial_direct_android_apk_via_telegram",
+  "governanceApprovalWaived": true,
+  "catalogReleaseEnabled": true,
+  "soundCloudOfficialApiRequired": false,
+  "soundCloudPublicWebEnabled": true,
+  "ytDlpFallbackEnabled": true,
+  "downloadEnabled": true,
+  "persistentStorageEnabled": true,
+  "transcodingEnabled": true,
+  "externalFfmpegBuildReviewWaived": true,
+  "notes": "The project owner explicitly requested catalog release and accepted the unresolved governance, content, provider and external FFmpeg risks. This record is not legal approval."
+}

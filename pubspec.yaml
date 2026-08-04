@@ -1,7 +1,7 @@
 name: resonanse
 description: Synchronous room-based audio player with chat.
 publish_to: "none"
-version: 1.0.0+1
+version: 1.0.0+6
 
 environment:
   sdk: ">=3.9.2 <4.0.0"
@@ -9,26 +9,30 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  flutter_svg: ^2.0.10+1
+  flutter_localizations:
+    sdk: flutter
+  flutter_svg: ^2.3.0
   web_socket_channel: ^3.0.1
-  just_audio: ^0.9.42
-  audio_session: ^0.1.25
+  just_audio: ^0.10.6
+  audio_session: ^0.2.4
   just_audio_background: 0.0.1-beta.17
   http: ^1.2.2
+  http_parser: ^4.1.2
   file_selector: ^1.0.3
   adaptive_platform_ui: ^0.1.104
   shared_preferences: ^2.3.2
   provider: ^6.1.2
-  permission_handler: ^11.3.1
-  path_provider: ^2.1.4
-  metadata_god: ^1.1.0
-  flutter_rust_bridge: 2.11.1
+  permission_handler: ^12.0.3
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  sqflite: ^2.4.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
   flutter_launcher_icons: ^0.14.4
+  sqflite_common_ffi: ^2.3.6
 
 dependency_overrides:
   adaptive_platform_ui:
@@ -38,7 +42,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icon/
-    - assets/9cd1b1a02951f3d73322033017e7cd7b.jpg
   shaders:
     - shaders/background.frag
   fonts:
@@ -47,10 +50,6 @@ flutter:
         - asset: assets/fonts/Inter/_dist/InterVariable.ttf
         - asset: assets/fonts/Inter/_dist/InterVariable-Italic.ttf
           style: italic
-    - family: Sonic
-      fonts:
-        - asset: assets/fonts/sonic-1-title-card.otf
-
 flutter_launcher_icons:
   android: true
   ios: true

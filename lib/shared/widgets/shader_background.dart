@@ -3,6 +3,33 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+/// The neutral background shown before playback provides artwork colors.
+/// Keeping it here makes startup, authentication and utility routes use the
+/// exact same visual base as the main application.
+class DefaultShaderBackground extends StatelessWidget {
+  const DefaultShaderBackground({super.key});
+
+  static const Color color1 = Color(0xFF141414);
+  static const Color color2 = Color(0xFF0A0A0A);
+  static const Color color3 = Color(0xFF1A1A1A);
+
+  @override
+  Widget build(BuildContext context) {
+    return const Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        ColoredBox(color: color1),
+        ShaderBackground(
+          color1: color1,
+          color2: color2,
+          color3: color3,
+          colorMix: 0,
+        ),
+      ],
+    );
+  }
+}
+
 /// Отрисовывает фрагментный шейдер фона.
 /// Цвета передаются уже интерполированными — родитель управляет всей плавностью,
 /// чтобы логотип и фон никогда не расходились.
@@ -12,6 +39,9 @@ class ShaderBackground extends StatefulWidget {
     required this.color2,
     required this.color3,
     required this.colorMix,
+    this.secondaryInfluence = 0,
+    this.tertiaryInfluence = 0,
+    this.lowPerformanceMode = false,
     super.key,
   });
 
@@ -19,6 +49,9 @@ class ShaderBackground extends StatefulWidget {
   final Color color2;
   final Color color3;
   final double colorMix; // 0.0 = monochrome, 1.0 = full color
+  final double secondaryInfluence;
+  final double tertiaryInfluence;
+  final bool lowPerformanceMode;
 
   @override
   State<ShaderBackground> createState() => _ShaderBackgroundState();
@@ -29,17 +62,47 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   ui.FragmentShader? _shader;
   late final Ticker _ticker;
   Duration _elapsed = Duration.zero;
+  Duration _animationOffset = Duration.zero;
+  Duration _lastRenderedFrame = Duration.zero;
 
   @override
   void initState() {
     super.initState();
     _loadShader();
     _ticker = createTicker((Duration elapsed) {
-      if (!MediaQuery.disableAnimationsOf(context)) {
-        setState(() => _elapsed = elapsed);
-      }
+      if (MediaQuery.disableAnimationsOf(context)) return;
+      final Duration minimumFrameInterval = widget.lowPerformanceMode
+          ? const Duration(milliseconds: 33)
+          : Duration.zero;
+      if (elapsed - _lastRenderedFrame < minimumFrameInterval) return;
+      _lastRenderedFrame = elapsed;
+      setState(() => _elapsed = _animationOffset + elapsed);
     });
-    _ticker.start();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(ShaderBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTicker();
+  }
+
+  void _syncTicker() {
+    final bool shouldAnimate =
+        widget.colorMix > 0.001 && !MediaQuery.disableAnimationsOf(context);
+    if (shouldAnimate && !_ticker.isActive) {
+      _lastRenderedFrame = Duration.zero;
+      _ticker.start();
+    } else if (!shouldAnimate && _ticker.isActive) {
+      _animationOffset = _elapsed;
+      _ticker.stop();
+      _lastRenderedFrame = Duration.zero;
+    }
   }
 
   Future<void> _loadShader() async {
@@ -72,6 +135,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
         color2: widget.color2,
         color3: widget.color3,
         colorMix: widget.colorMix,
+        secondaryInfluence: widget.secondaryInfluence,
+        tertiaryInfluence: widget.tertiaryInfluence,
+        quality: widget.lowPerformanceMode ? 0 : 1,
       ),
       child: const SizedBox.expand(),
     );
@@ -86,6 +152,9 @@ class _ShaderPainter extends CustomPainter {
     required this.color2,
     required this.color3,
     required this.colorMix,
+    required this.secondaryInfluence,
+    required this.tertiaryInfluence,
+    required this.quality,
   });
 
   final ui.FragmentShader shader;
@@ -94,6 +163,9 @@ class _ShaderPainter extends CustomPainter {
   final Color color2;
   final Color color3;
   final double colorMix;
+  final double secondaryInfluence;
+  final double tertiaryInfluence;
+  final double quality;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -103,11 +175,14 @@ class _ShaderPainter extends CustomPainter {
     // uniform vec3 uColor1;      -> index 2
     // uniform vec3 uColor2;      -> index 3
     // uniform vec3 uColor3;      -> index 4
-    // uniform float uColorMix;   -> index 5
+    // uniform float uColorMix;
+    // uniform float uQuality;
+    // uniform float uSecondaryInfluence;
+    // uniform float uTertiaryInfluence;
 
-    shader.setFloat(0, size.width);   // uSize.x
-    shader.setFloat(1, size.height);  // uSize.y
-    shader.setFloat(2, time);         // uTime
+    shader.setFloat(0, size.width); // uSize.x
+    shader.setFloat(1, size.height); // uSize.y
+    shader.setFloat(2, time); // uTime
 
     shader.setFloat(3, color1.r); // uColor1.r
     shader.setFloat(4, color1.g); // uColor1.g
@@ -121,13 +196,13 @@ class _ShaderPainter extends CustomPainter {
     shader.setFloat(10, color3.g); // uColor3.g
     shader.setFloat(11, color3.b); // uColor3.b
 
-    shader.setFloat(12, colorMix);             // uColorMix
+    shader.setFloat(12, colorMix); // uColorMix
+    shader.setFloat(13, quality); // uQuality
+    shader.setFloat(14, secondaryInfluence); // uSecondaryInfluence
+    shader.setFloat(15, tertiaryInfluence); // uTertiaryInfluence
 
     final Paint paint = Paint()..shader = shader;
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      paint,
-    );
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
   }
 
   @override
@@ -136,6 +211,9 @@ class _ShaderPainter extends CustomPainter {
         oldDelegate.color1 != color1 ||
         oldDelegate.color2 != color2 ||
         oldDelegate.color3 != color3 ||
-        oldDelegate.colorMix != colorMix;
+        oldDelegate.colorMix != colorMix ||
+        oldDelegate.secondaryInfluence != secondaryInfluence ||
+        oldDelegate.tertiaryInfluence != tertiaryInfluence ||
+        oldDelegate.quality != quality;
   }
 }

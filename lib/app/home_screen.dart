@@ -1,5 +1,7 @@
-import 'dart:ui';
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -8,16 +10,37 @@ import 'package:provider/provider.dart';
 
 import '../core/audio/local_player_controller.dart';
 import '../core/utils/backend_status_service.dart';
+import '../core/utils/auth_service.dart';
+import '../core/utils/catalog_service.dart';
 import '../core/utils/color_extractor.dart';
+import '../core/utils/device_performance_service.dart';
+import '../core/utils/ui_color_utils.dart';
 import '../features/library/library_screen.dart';
+import '../features/library/library_controller.dart';
+import '../features/library/models/catalog_track.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/rooms/rooms_screen.dart';
 import '../features/rooms/room_controller.dart';
-import '../shared/widgets/mini_player.dart';
+import '../shared/widgets/app_status_orb.dart';
 import '../shared/widgets/custom_navigation_bar.dart';
+import '../shared/widgets/full_player_screen.dart';
+import '../shared/widgets/mini_player.dart';
 import '../shared/widgets/shader_background.dart';
 import '../shared/widgets/search_overlay.dart';
 import 'constants.dart';
+
+typedef _HomeVisualState = ({
+  bool usesRoomPlayback,
+  String? artworkPath,
+  String? trackKey,
+  bool hasPlaybackIntent,
+  bool backendInitialCheck,
+  bool backendConnected,
+  bool roomConnecting,
+  bool roomHasActive,
+  bool roomConnected,
+  bool roomInSync,
+});
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -26,8 +49,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   late PageController _pageController;
   int _selectedTabIndex = 1; // Стартуем с Комнат (центр)
   final GlobalKey<RoomsScreenState> _roomsKey = GlobalKey<RoomsScreenState>();
@@ -35,61 +57,120 @@ class _HomeScreenState extends State<HomeScreen>
       GlobalKey<ProfileScreenState>();
   bool _isSearchOverlayOpen = false;
   final TextEditingController _searchController = TextEditingController();
-  final FocusNode _searchFocusNode = FocusNode();
+  String _cachedSearchQuery = '';
+  List<CatalogTrack> _cachedSearchTracks = const <CatalogTrack>[];
+  late final AnimationController _playerChromeController;
+  bool _isFullPlayerOpen = false;
+  bool _isStatusCenterOpen = false;
 
-  List<Color> _albumColors = <Color>[
-    const Color(0xFF141414),
-    const Color(0xFF0A0A0A),
-    const Color(0xFF1A1A1A),
-  ];
-  String? _lastArtworkPath;
+  ArtworkPalette _albumPalette = ColorExtractor.defaultPalette();
+  String? _paletteRequestKey;
+  String? _paletteReadyKey;
+  String? _paletteTargetKey;
+  bool _paletteReadyIsFallback = true;
+  bool _paletteTargetIsFallback = true;
+  int _paletteRequestGeneration = 0;
 
   static const Color _defaultColor = Color(0xFF141414);
   static const Color _defaultColor2 = Color(0xFF0A0A0A);
   static const Color _defaultColor3 = Color(0xFF1A1A1A);
   static const double _defaultColorMix = 0.0;
 
-  // Единый тикер для плавной интерполяции всех цветов.
-  // И шейдер, и логотип питаются из одних полей — рассинхрон невозможен.
+  // Единый тикер для плавной интерполяции всех цветов. Акцент верхнего бара
+  // интерполируется отдельно: tone mapping применяется только к стабильной
+  // цели, а не повторно к каждому промежуточному кадру.
   Color _lerpColor1 = _defaultColor;
   Color _lerpColor2 = _defaultColor2;
   Color _lerpColor3 = _defaultColor3;
   double _lerpColorMix = _defaultColorMix;
+  double _lerpSecondaryInfluence = 0;
+  double _lerpTertiaryInfluence = 0;
+  Color _lerpTopBarAccent = UiColorUtils.neutralTopBarAccent;
 
   Color _targetColor1 = _defaultColor;
   Color _targetColor2 = _defaultColor2;
   Color _targetColor3 = _defaultColor3;
   double _targetColorMix = _defaultColorMix;
+  double _targetSecondaryInfluence = 0;
+  double _targetTertiaryInfluence = 0;
+  Color _targetTopBarAccent = UiColorUtils.neutralTopBarAccent;
 
   late final Ticker _colorTicker;
+  final ValueNotifier<int> _colorFrame = ValueNotifier<int>(0);
+  final ValueNotifier<Color> _topBarAccentFrame = ValueNotifier<Color>(
+    UiColorUtils.neutralTopBarAccent,
+  );
+  Duration? _lastColorTick;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController(initialPage: _selectedTabIndex);
     _colorTicker = createTicker(_onColorTick);
+    _playerChromeController = AnimationController(
+      vsync: this,
+      duration: fullPlayerEnterDuration,
+      reverseDuration: fullPlayerExitDuration,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_hydrateCatalogLibrary());
+    });
+  }
+
+  Future<void> _hydrateCatalogLibrary() async {
+    if (!AuthService.instance.isAuthenticated) return;
+    try {
+      final library = context.read<LibraryController>();
+      await library.initialize();
+      final tracks = await CatalogService.library();
+      if (!mounted) return;
+      await library.hydrateCatalogTracks(tracks);
+    } catch (_) {
+      // The local library remains usable offline. BackendStatusService already
+      // owns the visible connectivity state and retry loop.
+    }
   }
 
   void _onColorTick(Duration elapsed) {
-    const double lerpSpeed = 0.008;
+    final double elapsedSeconds = _lastColorTick == null
+        ? 1 / 60
+        : (elapsed - _lastColorTick!).inMicroseconds /
+              Duration.microsecondsPerSecond;
+    _lastColorTick = elapsed;
+    final double equivalentFrames = (elapsedSeconds * 60).clamp(0.25, 60);
+    // Roughly 95% of a palette transition completes in 1.2 seconds and 99%
+    // in under two seconds at 60 Hz. This keeps crossfades smooth without
+    // leaving the previous cover visible for several seconds.
+    final double lerpSpeed =
+        1 - math.pow(1 - 0.04, equivalentFrames).toDouble();
     bool changed = false;
 
-    Color lerped =
-        Color.lerp(_lerpColor1, _targetColor1, lerpSpeed) ?? _targetColor1;
+    Color lerped = _lerpVisibleColor(_lerpColor1, _targetColor1, lerpSpeed);
     if (lerped != _lerpColor1) {
       _lerpColor1 = lerped;
       changed = true;
     }
 
-    lerped = Color.lerp(_lerpColor2, _targetColor2, lerpSpeed) ?? _targetColor2;
+    lerped = _lerpVisibleColor(_lerpColor2, _targetColor2, lerpSpeed);
     if (lerped != _lerpColor2) {
       _lerpColor2 = lerped;
       changed = true;
     }
 
-    lerped = Color.lerp(_lerpColor3, _targetColor3, lerpSpeed) ?? _targetColor3;
+    lerped = _lerpVisibleColor(_lerpColor3, _targetColor3, lerpSpeed);
     if (lerped != _lerpColor3) {
       _lerpColor3 = lerped;
+      changed = true;
+    }
+
+    lerped = _lerpVisibleColor(
+      _lerpTopBarAccent,
+      _targetTopBarAccent,
+      lerpSpeed,
+    );
+    if (lerped != _lerpTopBarAccent) {
+      _lerpTopBarAccent = lerped;
+      _topBarAccentFrame.value = lerped;
       changed = true;
     }
 
@@ -98,68 +179,156 @@ class _HomeScreenState extends State<HomeScreen>
     if ((mixLerp - _lerpColorMix).abs() > 0.0001) {
       _lerpColorMix = mixLerp;
       changed = true;
+    } else if (_lerpColorMix != _targetColorMix) {
+      _lerpColorMix = _targetColorMix;
+      changed = true;
+    }
+
+    final double secondaryInfluence = _lerpVisibleDouble(
+      _lerpSecondaryInfluence,
+      _targetSecondaryInfluence,
+      lerpSpeed,
+    );
+    if (secondaryInfluence != _lerpSecondaryInfluence) {
+      _lerpSecondaryInfluence = secondaryInfluence;
+      changed = true;
+    }
+
+    final double tertiaryInfluence = _lerpVisibleDouble(
+      _lerpTertiaryInfluence,
+      _targetTertiaryInfluence,
+      lerpSpeed,
+    );
+    if (tertiaryInfluence != _lerpTertiaryInfluence) {
+      _lerpTertiaryInfluence = tertiaryInfluence;
+      changed = true;
+    }
+
+    // Если во время затухания успела подготовиться палитра другого источника,
+    // подменяем её только после достижения полностью нейтрального фона. Такая
+    // смена невидима и не искажает цвет уходящего комнатного трека.
+    if (_targetColorMix <= 0.001 &&
+        _lerpColorMix <= 0.001 &&
+        _paletteReadyKey == _paletteRequestKey &&
+        _paletteTargetKey != _paletteReadyKey) {
+      _snapToReadyPalette();
     }
 
     if (changed) {
-      setState(() {});
+      _colorFrame.value += 1;
     } else {
       _colorTicker.stop();
+      _lastColorTick = null;
     }
+  }
+
+  Color _lerpVisibleColor(Color current, Color target, double amount) {
+    final Color next = Color.lerp(current, target, amount) ?? target;
+    return next.toARGB32() == target.toARGB32() ? target : next;
+  }
+
+  double _lerpVisibleDouble(double current, double target, double amount) {
+    final double next = current + (target - current) * amount;
+    return (next - target).abs() < 0.001 ? target : next;
+  }
+
+  void _setReadyPaletteAsTarget() {
+    _targetColor1 = _albumPalette.colors[0];
+    _targetColor2 = _albumPalette.colors[1];
+    _targetColor3 = _albumPalette.colors[2];
+    _targetSecondaryInfluence = _albumPalette.secondaryInfluence;
+    _targetTertiaryInfluence = _albumPalette.tertiaryInfluence;
+    _paletteTargetIsFallback = _paletteReadyIsFallback;
+    _paletteTargetKey = _paletteReadyKey;
+  }
+
+  void _snapToReadyPalette() {
+    _setReadyPaletteAsTarget();
+    _lerpColor1 = _targetColor1;
+    _lerpColor2 = _targetColor2;
+    _lerpColor3 = _targetColor3;
+    _lerpSecondaryInfluence = _targetSecondaryInfluence;
+    _lerpTertiaryInfluence = _targetTertiaryInfluence;
+    _targetTopBarAccent = UiColorUtils.neutralTopBarAccent;
+    _lerpTopBarAccent = UiColorUtils.neutralTopBarAccent;
   }
 
   void _ensureColorAnimation() {
     if (_colorTicker.isActive) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_colorTicker.isActive) _colorTicker.start();
+      if (mounted && !_colorTicker.isActive) {
+        _lastColorTick = null;
+        _colorTicker.start();
+      }
     });
   }
 
   @override
   void dispose() {
     _colorTicker.dispose();
+    _playerChromeController.dispose();
+    _colorFrame.dispose();
+    _topBarAccentFrame.dispose();
     _pageController.dispose();
     _searchController.dispose();
-    _searchFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _extractColorsFromArtwork(String? artworkPath) async {
-    debugPrint(
-      '[HomeScreen] _extractColorsFromArtwork called with: $artworkPath',
-    );
+  void _schedulePaletteExtraction({
+    required String requestKey,
+    required String? artworkPath,
+  }) {
+    if (_paletteRequestKey == requestKey) return;
 
-    if (artworkPath == null || artworkPath == _lastArtworkPath) {
-      debugPrint('[HomeScreen] Skipping: artworkPath is null or same as last');
-      return;
-    }
+    _paletteRequestKey = requestKey;
+    final int generation = ++_paletteRequestGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _paletteRequestGeneration) return;
+      unawaited(
+        _extractColorsFromArtwork(
+          requestKey: requestKey,
+          artworkPath: artworkPath,
+          generation: generation,
+        ),
+      );
+    });
+  }
 
-    _lastArtworkPath = artworkPath;
-
+  Future<void> _extractColorsFromArtwork({
+    required String requestKey,
+    required String? artworkPath,
+    required int generation,
+  }) async {
+    ArtworkPalette palette = ColorExtractor.defaultPalette();
+    bool hasRealPalette = false;
     try {
-      final File imageFile = File(artworkPath);
-      final bool exists = await imageFile.exists();
-      debugPrint('[HomeScreen] Image file exists: $exists');
-
-      if (exists) {
-        final List<Color> colors =
-            await ColorExtractor.extractColorsFromImageProvider(
-              FileImage(imageFile),
-              dominantCount: 2, // 1 или 2 доминирующих цвета
-            );
-
-        debugPrint(
-          '[HomeScreen] Extracted colors: ${colors.map((c) => c.toARGB32().toRadixString(16)).join(", ")}',
-        );
-
-        if (mounted) {
-          setState(() {
-            _albumColors = colors;
-          });
+      if (artworkPath != null) {
+        final File imageFile = File(artworkPath);
+        if (await imageFile.exists()) {
+          final ArtworkPalette? extracted =
+              await ColorExtractor.tryExtractPaletteFromImageProvider(
+                ResizeImage(FileImage(imageFile), width: 160, height: 160),
+              );
+          if (extracted != null) {
+            palette = extracted;
+            hasRealPalette = true;
+          }
         }
       }
-    } catch (e) {
-      debugPrint('[HomeScreen] Error extracting colors: $e');
+    } catch (error) {
+      debugPrint('[HomeScreen] Artwork palette error: $error');
     }
+
+    if (!mounted ||
+        generation != _paletteRequestGeneration ||
+        requestKey != _paletteRequestKey) {
+      return;
+    }
+    setState(() {
+      _albumPalette = palette;
+      _paletteReadyIsFallback = !hasRealPalette;
+      _paletteReadyKey = requestKey;
+    });
   }
 
   void _onTabSelected(int index) {
@@ -171,6 +340,77 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
+  Future<void> _openFullPlayer() async {
+    if (_isFullPlayerOpen || !mounted) return;
+    setState(() => _isFullPlayerOpen = true);
+    _animatePlayerChrome(hidden: true);
+
+    try {
+      await Navigator.of(context).push(fullPlayerRoute());
+    } finally {
+      if (mounted) {
+        setState(() => _isFullPlayerOpen = false);
+        if (!_isStatusCenterOpen) _animatePlayerChrome(hidden: false);
+      }
+    }
+  }
+
+  void _onStatusCenterVisibilityChanged(bool visible) {
+    if (!mounted || _isStatusCenterOpen == visible) return;
+    setState(() => _isStatusCenterOpen = visible);
+    if (visible) {
+      _animatePlayerChrome(hidden: true);
+    } else if (!_isFullPlayerOpen) {
+      _animatePlayerChrome(hidden: false);
+    }
+  }
+
+  void _animatePlayerChrome({required bool hidden}) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _playerChromeController.value = hidden ? 1 : 0;
+      return;
+    }
+    if (hidden) {
+      unawaited(
+        _playerChromeController.animateTo(
+          1,
+          duration: fullPlayerEnterDuration,
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    } else {
+      unawaited(
+        _playerChromeController.animateBack(
+          0,
+          duration: fullPlayerExitDuration,
+          curve: Curves.easeInOutCubic,
+        ),
+      );
+    }
+  }
+
+  Widget _slidePlayerChrome({required String keyName, required Widget child}) {
+    return AnimatedBuilder(
+      key: ValueKey<String>(keyName),
+      animation: _playerChromeController,
+      child: child,
+      builder: (BuildContext context, Widget? child) {
+        final double slideDistance =
+            180 + MediaQuery.viewPaddingOf(context).bottom;
+        return IgnorePointer(
+          ignoring:
+              _isFullPlayerOpen ||
+              _isStatusCenterOpen ||
+              _playerChromeController.value > 0.001,
+          child: Transform.translate(
+            offset: Offset(0, slideDistance * _playerChromeController.value),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+
   void _onPageChanged(int index) {
     setState(() {
       _selectedTabIndex = index;
@@ -179,6 +419,10 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _openSearchOverlay() {
+    final String currentQuery = _searchController.text.trim();
+    final bool hasRestorableResults =
+        currentQuery == _cachedSearchQuery && _cachedSearchTracks.isNotEmpty;
+    final bool shouldOpenKeyboard = !hasRestorableResults;
     setState(() {
       _isSearchOverlayOpen = true;
     });
@@ -192,7 +436,20 @@ class _HomeScreenState extends State<HomeScreen>
                   Animation<double> animation,
                   Animation<double> secondaryAnimation,
                 ) {
-                  return SearchOverlay(animation: animation);
+                  return SearchOverlay(
+                    animation: animation,
+                    searchController: _searchController,
+                    autofocus: shouldOpenKeyboard,
+                    initialQuery: _cachedSearchQuery,
+                    initialTracks: _cachedSearchTracks,
+                    onResultsChanged:
+                        (String query, List<CatalogTrack> tracks) {
+                          _cachedSearchQuery = query;
+                          _cachedSearchTracks = List<CatalogTrack>.unmodifiable(
+                            tracks,
+                          );
+                        },
+                  );
                 },
             transitionsBuilder:
                 (
@@ -207,38 +464,27 @@ class _HomeScreenState extends State<HomeScreen>
           ),
         )
         .then((_) {
-          _searchFocusNode.unfocus();
           setState(() {
             _isSearchOverlayOpen = false;
           });
         });
-
-    // Активируем фокус после того как overlay отрисовался
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (_isSearchOverlayOpen) {
-        _searchFocusNode.requestFocus();
-      }
-    });
   }
 
-  String _searchPlaceholder(
-    RoomController roomController,
-    BackendStatusService backendStatus,
-  ) {
-    if (roomController.isConnecting) {
-      return 'Подключение к комнате...';
-    }
-    if (roomController.hasActiveRoom && !roomController.isConnected) {
-      return 'Восстанавливаем комнату...';
-    }
-    if (roomController.hasActiveRoom && !roomController.isLocallyInSync) {
-      return 'Синхронизация...';
-    }
-    if (backendStatus.isChecking) {
+  String _searchPlaceholder(_HomeVisualState state) {
+    if (state.backendInitialCheck) {
       return 'Проверка сервера...';
     }
-    if (backendStatus.error != null) {
+    if (!state.backendConnected) {
       return 'Сервер недоступен';
+    }
+    if (state.roomConnecting) {
+      return 'Подключение к комнате...';
+    }
+    if (state.roomHasActive && !state.roomConnected) {
+      return 'Восстанавливаем комнату...';
+    }
+    if (state.roomHasActive && !state.roomInSync) {
+      return 'Синхронизация...';
     }
     return 'Поиск...';
   }
@@ -256,402 +502,489 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _scheduleColorExtraction();
-  }
-
-  bool _colorExtractionScheduled = false;
-
-  void _scheduleColorExtraction() {
-    // Защита от повторного вызова didChangeDependencies (каскадный вызов при смене темы/локали/MediaQuery).
-    if (_colorExtractionScheduled) return;
-    _colorExtractionScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((Duration _) {
-      _colorExtractionScheduled = false;
-      if (!mounted) return;
-      final LocalPlayerController localPlayer = context
-          .read<LocalPlayerController>();
-      final RoomController roomController = context.read<RoomController>();
-      final String? artworkPath = roomController.hasActiveRoom
-          ? roomController.currentTrackArtworkPath
-          : localPlayer.currentArtworkPath;
-      if (artworkPath != _lastArtworkPath) {
-        _extractColorsFromArtwork(artworkPath);
-      }
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
     final bool isProfileTab = _selectedTabIndex == 0;
     final bool isRoomsTab = _selectedTabIndex == 1;
 
-    return Consumer3<
+    return Selector3<
       LocalPlayerController,
       RoomController,
-      BackendStatusService
+      BackendStatusService,
+      _HomeVisualState
     >(
-      builder:
+      selector:
           (
             BuildContext context,
             LocalPlayerController localPlayer,
             RoomController roomController,
             BackendStatusService backendStatus,
-            Widget? child,
           ) {
-            // Планируем извлечение цветов при смене трека (не в билде)
-            final String? artworkPath = roomController.hasActiveRoom
-                ? roomController.currentTrackArtworkPath
-                : localPlayer.currentArtworkPath;
-
-            if (artworkPath != _lastArtworkPath) {
-              _scheduleColorExtraction();
-            }
-
-            final bool isPlaying =
-                localPlayer.hasTrack || roomController.hasActiveRoom;
-            final double targetMix = isPlaying ? 1.0 : 0.0;
-
-            // Задаём цели для интерполяции. _onColorTick плавно подтянет _lerp* к _target*.
-            _targetColor1 = isPlaying && _albumColors.isNotEmpty
-                ? _albumColors[0]
-                : _defaultColor;
-            _targetColor2 = isPlaying && _albumColors.length > 1
-                ? _albumColors[1]
-                : _defaultColor2;
-            _targetColor3 = isPlaying && _albumColors.length > 2
-                ? _albumColors[2]
-                : _defaultColor3;
-            _targetColorMix = targetMix;
-            if (_lerpColor1 != _targetColor1 ||
-                _lerpColor2 != _targetColor2 ||
-                _lerpColor3 != _targetColor3 ||
-                (_lerpColorMix - _targetColorMix).abs() > 0.0001) {
-              _ensureColorAnimation();
-            }
-
-            final String searchPlaceholder = _searchPlaceholder(
-              roomController,
-              backendStatus,
+            final bool usesRoomPlayback = roomController.hasActiveRoom;
+            return (
+              usesRoomPlayback: usesRoomPlayback,
+              artworkPath: usesRoomPlayback
+                  ? roomController.currentTrackArtworkPath
+                  : localPlayer.currentArtworkPath,
+              trackKey: usesRoomPlayback
+                  ? roomController.currentTrackUrl
+                  : localPlayer.currentTrackId,
+              hasPlaybackIntent: usesRoomPlayback
+                  ? roomController.hasPlaybackIntent
+                  : localPlayer.hasPlaybackIntent,
+              backendInitialCheck: backendStatus.isInitialCheck,
+              backendConnected: backendStatus.isConnected,
+              roomConnecting: roomController.isConnecting,
+              roomHasActive: roomController.hasActiveRoom,
+              roomConnected: roomController.isConnected,
+              roomInSync: roomController.isLocallyInSync,
             );
+          },
+      builder: (BuildContext context, _HomeVisualState visualState, Widget? child) {
+        final String paletteRequestKey =
+            '${visualState.usesRoomPlayback ? 'room' : 'local'}:'
+            '${visualState.trackKey ?? 'none'}:'
+            '${visualState.artworkPath ?? 'none'}';
+        _schedulePaletteExtraction(
+          requestKey: paletteRequestKey,
+          artworkPath: visualState.artworkPath,
+        );
 
-            return Stack(
-              children: <Widget>[
-                // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
-                Positioned.fill(
-                  child: ShaderBackground(
+        final bool isPaletteReady = _paletteReadyKey == paletteRequestKey;
+        final bool hasUsablePalette =
+            isPaletteReady && !_paletteReadyIsFallback;
+        final bool canKeepPreviousPalette =
+            visualState.hasPlaybackIntent &&
+            !isPaletteReady &&
+            _paletteReadyKey != null &&
+            !_paletteTargetIsFallback &&
+            (_targetColorMix > 0.001 || _lerpColorMix > 0.001);
+        final double targetMix =
+            visualState.hasPlaybackIntent &&
+                (hasUsablePalette || canKeepPreviousPalette)
+            ? 1.0
+            : 0.0;
+
+        if (isPaletteReady && _paletteTargetKey != paletteRequestKey) {
+          if (visualState.hasPlaybackIntent) {
+            // При смене играющего трека сохраняем старую палитру до
+            // готовности новой, затем делаем прямой цветовой кроссфейд.
+            _setReadyPaletteAsTarget();
+          } else if (_lerpColorMix <= 0.001) {
+            // В нейтральном состоянии можно сменить скрытую палитру без
+            // отдельной невидимой многосекундной анимации.
+            _snapToReadyPalette();
+          }
+        }
+
+        // _onColorTick плавно подтягивает видимые значения к целям.
+        _targetColorMix = targetMix;
+        _targetTopBarAccent = _paletteTargetIsFallback
+            ? UiColorUtils.neutralTopBarAccent
+            : UiColorUtils.topBarAccent(
+                _targetColor1,
+                activation: _targetColorMix,
+              );
+        if (_lerpColor1 != _targetColor1 ||
+            _lerpColor2 != _targetColor2 ||
+            _lerpColor3 != _targetColor3 ||
+            (_lerpSecondaryInfluence - _targetSecondaryInfluence).abs() >
+                0.001 ||
+            (_lerpTertiaryInfluence - _targetTertiaryInfluence).abs() > 0.001 ||
+            _lerpTopBarAccent != _targetTopBarAccent ||
+            (_lerpColorMix - _targetColorMix).abs() > 0.0001) {
+          _ensureColorAnimation();
+        }
+
+        final String searchPlaceholder = _searchPlaceholder(visualState);
+        final bool isBackendUnavailable =
+            !visualState.backendInitialCheck && !visualState.backendConnected;
+        return Stack(
+          children: <Widget>[
+            // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
+            Positioned.fill(
+              child: ValueListenableBuilder<int>(
+                valueListenable: _colorFrame,
+                builder: (BuildContext context, int frame, Widget? child) {
+                  return ShaderBackground(
                     color1: _lerpColor1,
                     color2: _lerpColor2,
                     color3: _lerpColor3,
                     colorMix: _lerpColorMix,
-                  ),
+                    secondaryInfluence: _lerpSecondaryInfluence,
+                    tertiaryInfluence: _lerpTertiaryInfluence,
+                    lowPerformanceMode: DevicePerformanceService.isLowEndDevice,
+                  );
+                },
+              ),
+            ),
+            Scaffold(
+              backgroundColor: Colors.transparent,
+              // Search lives in the fixed app bar. Keeping the home viewport
+              // unchanged prevents page content (especially empty states)
+              // from jumping upward when the Android keyboard appears.
+              resizeToAvoidBottomInset: false,
+              extendBodyBehindAppBar: true,
+              extendBody: true,
+              appBar: PreferredSize(
+                preferredSize: Size.fromHeight(
+                  64 + MediaQuery.of(context).padding.top,
                 ),
-                Scaffold(
-                  backgroundColor: Colors.transparent,
-                  resizeToAvoidBottomInset: true,
-                  extendBodyBehindAppBar: true,
-                  extendBody: true,
-                  appBar: PreferredSize(
-                    preferredSize: Size.fromHeight(
-                      64 + MediaQuery.of(context).padding.top,
-                    ),
-                    child: Container(
-                      height: 64 + MediaQuery.of(context).padding.top,
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(
-                            color: Colors.white.withValues(
-                              alpha: UIConstants.borderOpacity,
-                            ),
-                            width: UIConstants.borderWidth,
-                          ),
+                child: Container(
+                  height: 64 + MediaQuery.of(context).padding.top,
+                  decoration: BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(
+                        color: Colors.white.withValues(
+                          alpha: UIConstants.borderOpacity,
                         ),
+                        width: UIConstants.borderWidth,
                       ),
-                      child: ClipRect(
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(
-                            sigmaX: UIConstants.blurSigma,
-                            sigmaY: UIConstants.blurSigma,
-                          ),
-                          child: Container(
-                            color: Colors.black.withValues(
-                              alpha: UIConstants.blurOpacity,
-                            ),
-                            padding: EdgeInsets.only(
-                              top: MediaQuery.of(context).padding.top,
-                              left: 16,
-                              right: 16,
-                            ),
-                            child: Stack(
-                              children: <Widget>[
-                                // Поле поиска с фиксированными отступами
-                                AnimatedPositioned(
+                    ),
+                  ),
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: DevicePerformanceService.isLowEndDevice
+                            ? 2
+                            : UIConstants.blurSigma,
+                        sigmaY: DevicePerformanceService.isLowEndDevice
+                            ? 2
+                            : UIConstants.blurSigma,
+                      ),
+                      child: Container(
+                        color: Colors.black.withValues(
+                          alpha: UIConstants.blurOpacity,
+                        ),
+                        padding: EdgeInsets.only(
+                          top: MediaQuery.of(context).padding.top,
+                          left: 16,
+                          right: 16,
+                        ),
+                        child: Stack(
+                          children: <Widget>[
+                            // Поле поиска с фиксированными отступами
+                            AnimatedPositioned(
+                              duration: const Duration(milliseconds: 250),
+                              curve: Curves.easeInOut,
+                              left: _isSearchOverlayOpen ? 57 : 60,
+                              right: _isSearchOverlayOpen ? 57 : 60,
+                              top: _isSearchOverlayOpen ? 9 : 12,
+                              child: Transform.translate(
+                                offset: const Offset(0, -6),
+                                child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 250),
                                   curve: Curves.easeInOut,
-                                  left: _isSearchOverlayOpen ? 57 : 60,
-                                  right: _isSearchOverlayOpen ? 57 : 60,
-                                  top: _isSearchOverlayOpen ? 9 : 12,
-                                  child: Transform.translate(
-                                    offset: const Offset(0, -6),
-                                    child: AnimatedContainer(
-                                      duration: const Duration(
-                                        milliseconds: 250,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(
+                                      alpha: UIConstants.navBarSelectedOpacity,
+                                    ),
+                                    borderRadius: BorderRadius.circular(
+                                      _isSearchOverlayOpen ? 23 : 20,
+                                    ),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: UIConstants.borderOpacity,
                                       ),
-                                      curve: Curves.easeInOut,
-                                      height: _isSearchOverlayOpen ? 46 : 40,
-                                      decoration: BoxDecoration(
-                                        color: Colors.white.withValues(
-                                          alpha:
-                                              UIConstants.navBarSelectedOpacity,
-                                        ),
-                                        borderRadius: BorderRadius.circular(
-                                          _isSearchOverlayOpen ? 23 : 20,
-                                        ),
-                                        border: Border.all(
-                                          color: Colors.white.withValues(
-                                            alpha: UIConstants.borderOpacity,
-                                          ),
-                                          width: UIConstants.borderWidth,
-                                        ),
-                                      ),
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () {
-                                          if (!_isSearchOverlayOpen) {
-                                            _openSearchOverlay();
-                                          }
-                                        },
-                                        child: AbsorbPointer(
-                                          absorbing: !_isSearchOverlayOpen,
-                                          child: Row(
-                                            children: <Widget>[
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  left: 12,
-                                                ),
-                                                child: Icon(
-                                                  Icons.search,
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.6),
-                                                  size: 20,
-                                                ),
+                                      width: UIConstants.borderWidth,
+                                    ),
+                                  ),
+                                  child: Semantics(
+                                    button: !_isSearchOverlayOpen,
+                                    textField: _isSearchOverlayOpen,
+                                    label: 'Поиск музыки',
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        if (!_isSearchOverlayOpen) {
+                                          _openSearchOverlay();
+                                        }
+                                      },
+                                      child: AbsorbPointer(
+                                        absorbing: !_isSearchOverlayOpen,
+                                        child: Row(
+                                          children: <Widget>[
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 12,
                                               ),
-                                              const SizedBox(width: 8),
-                                              Expanded(
-                                                child: TextField(
-                                                  controller: _searchController,
-                                                  focusNode: _searchFocusNode,
-                                                  readOnly:
-                                                      !_isSearchOverlayOpen,
-                                                  enableInteractiveSelection:
-                                                      _isSearchOverlayOpen,
-                                                  style: const TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 14,
-                                                  ),
-                                                  decoration: InputDecoration(
-                                                    hintText: searchPlaceholder,
-                                                    hintStyle: const TextStyle(
-                                                      color: Color(0x80FFFFFF),
-                                                      fontSize: 14,
+                                              child: Icon(
+                                                Icons.search,
+                                                color: Colors.white.withValues(
+                                                  alpha: 0.6,
+                                                ),
+                                                size: 20,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            Expanded(
+                                              child: _isSearchOverlayOpen
+                                                  ? const SizedBox.expand()
+                                                  : TextField(
+                                                      key:
+                                                          const ValueKey<
+                                                            String
+                                                          >(
+                                                            'home-search-field',
+                                                          ),
+                                                      controller:
+                                                          _searchController,
+                                                      readOnly: true,
+                                                      enableInteractiveSelection:
+                                                          false,
+                                                      showCursor: false,
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 14,
+                                                      ),
+                                                      textAlign:
+                                                          isBackendUnavailable
+                                                          ? TextAlign.center
+                                                          : TextAlign.start,
+                                                      decoration: InputDecoration(
+                                                        hintText:
+                                                            searchPlaceholder,
+                                                        hintStyle: TextStyle(
+                                                          color: const Color(
+                                                            0x80FFFFFF,
+                                                          ),
+                                                          fontSize: 14,
+                                                          fontWeight:
+                                                              isBackendUnavailable
+                                                              ? FontWeight.w600
+                                                              : FontWeight.w400,
+                                                        ),
+                                                        border:
+                                                            InputBorder.none,
+                                                        enabledBorder:
+                                                            InputBorder.none,
+                                                        focusedBorder:
+                                                            InputBorder.none,
+                                                        disabledBorder:
+                                                            InputBorder.none,
+                                                        errorBorder:
+                                                            InputBorder.none,
+                                                        focusedErrorBorder:
+                                                            InputBorder.none,
+                                                        isDense: true,
+                                                        contentPadding:
+                                                            isBackendUnavailable
+                                                            ? const EdgeInsets.only(
+                                                                right: 40,
+                                                              )
+                                                            : EdgeInsets.zero,
+                                                        filled: false,
+                                                      ),
                                                     ),
-                                                    border: InputBorder.none,
-                                                    enabledBorder:
-                                                        InputBorder.none,
-                                                    focusedBorder:
-                                                        InputBorder.none,
-                                                    disabledBorder:
-                                                        InputBorder.none,
-                                                    errorBorder:
-                                                        InputBorder.none,
-                                                    focusedErrorBorder:
-                                                        InputBorder.none,
-                                                    isDense: true,
-                                                    contentPadding:
-                                                        EdgeInsets.zero,
-                                                    filled: false,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
+                                            ),
+                                          ],
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
-                                // Иконки поверх
-                                Row(
-                                  children: <Widget>[
-                                    Transform.translate(
-                                      offset: const Offset(6, 0),
-                                      child: Text(
-                                        'R',
-                                        style: TextStyle(
-                                          fontSize: 36,
-                                          fontWeight: FontWeight.w100,
-                                          fontFamily: 'Sonic',
-                                          color: _lerpColor1,
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Transform.translate(
+                                offset: const Offset(0, -6),
+                                child: ValueListenableBuilder<int>(
+                                  valueListenable: _colorFrame,
+                                  builder:
+                                      (
+                                        BuildContext context,
+                                        int frame,
+                                        Widget? child,
+                                      ) {
+                                        return AppStatusOrb(
+                                          accentColor: _lerpTopBarAccent,
+                                          onDetailsVisibilityChanged:
+                                              _onStatusCenterVisibilityChanged,
+                                        );
+                                      },
+                                ),
+                              ),
+                            ),
+                            // Одинаковый центр по вертикали у сферы, поиска и
+                            // правой кнопки. SizedBox сохраняет удобную область
+                            // нажатия независимо от размера самой иконки.
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Transform.translate(
+                                offset: const Offset(0, -6),
+                                child: SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: Semantics(
+                                    button: true,
+                                    label: isRoomsTab
+                                        ? 'Создать комнату'
+                                        : isProfileTab
+                                        ? 'Редактировать профиль'
+                                        : 'Открыть настройки',
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {
+                                        if (isRoomsTab) {
+                                          _roomsKey.currentState
+                                              ?.showCreateRoomDialog();
+                                        } else if (isProfileTab) {
+                                          _profileKey.currentState
+                                              ?.toggleSettings();
+                                        } else {
+                                          // TODO: Open general settings
+                                        }
+                                      },
+                                      child: Center(
+                                        child: ValueListenableBuilder<int>(
+                                          valueListenable: _colorFrame,
+                                          builder:
+                                              (
+                                                BuildContext context,
+                                                int frame,
+                                                Widget? child,
+                                              ) {
+                                                if (isRoomsTab) {
+                                                  return SvgPicture.asset(
+                                                    'assets/icon/Plus.svg',
+                                                    width: 36,
+                                                    height: 36,
+                                                    colorFilter:
+                                                        ColorFilter.mode(
+                                                          _lerpTopBarAccent,
+                                                          BlendMode.srcIn,
+                                                        ),
+                                                  );
+                                                }
+                                                if (isProfileTab) {
+                                                  return SvgPicture.asset(
+                                                    'assets/icon/Edit.svg',
+                                                    width: 24,
+                                                    height: 24,
+                                                    colorFilter:
+                                                        ColorFilter.mode(
+                                                          _lerpTopBarAccent,
+                                                          BlendMode.srcIn,
+                                                        ),
+                                                  );
+                                                }
+                                                return Icon(
+                                                  Icons.settings_outlined,
+                                                  size: 24,
+                                                  color: _lerpTopBarAccent,
+                                                );
+                                              },
                                         ),
                                       ),
                                     ),
-                                    const Spacer(),
-                                    if (isRoomsTab)
-                                      Transform.translate(
-                                        offset: const Offset(-3, 0),
-                                        child: GestureDetector(
-                                          onTap: () {
-                                            _roomsKey.currentState
-                                                ?.showCreateRoomDialog();
-                                          },
-                                          child: SvgPicture.asset(
-                                            'assets/icon/Plus.svg',
-                                            width: 36,
-                                            height: 36,
-                                            colorFilter: ColorFilter.mode(
-                                              _lerpColor1,
-                                              BlendMode.srcIn,
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      GestureDetector(
-                                        onTap: () {
-                                          if (isProfileTab) {
-                                            _profileKey.currentState
-                                                ?.toggleSettings();
-                                          } else {
-                                            // TODO: Open general settings
-                                          }
-                                        },
-                                        child: isProfileTab
-                                            ? SvgPicture.asset(
-                                                'assets/icon/Edit.svg',
-                                                width: 24,
-                                                height: 24,
-                                                colorFilter:
-                                                    const ColorFilter.mode(
-                                                      Colors.white,
-                                                      BlendMode.srcIn,
-                                                    ),
-                                              )
-                                            : const Icon(
-                                                Icons.settings_outlined,
-                                                size: 24,
-                                                color: Colors.white,
-                                              ),
-                                      ),
-                                  ],
+                                  ),
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                  body: Column(
+                ),
+              ),
+              body: AnimatedOpacity(
+                key: const ValueKey<String>('home-page-content-opacity'),
+                opacity: _isFullPlayerOpen ? 0 : 1,
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeOutCubic,
+                child: IgnorePointer(
+                  ignoring: _isFullPlayerOpen,
+                  child: Column(
                     children: <Widget>[
                       Expanded(
-                        child: Consumer2<RoomController, LocalPlayerController>(
-                          builder:
-                              (
-                                BuildContext context,
-                                RoomController roomController,
-                                LocalPlayerController localPlayer,
-                                Widget? child,
-                              ) {
-                                return ScrollConfiguration(
-                                  behavior: ScrollConfiguration.of(context)
-                                      .copyWith(
-                                        physics: const ClampingScrollPhysics(),
-                                        overscroll: false,
-                                      ),
-                                  child: PageView(
-                                    controller: _pageController,
-                                    onPageChanged: _onPageChanged,
-                                    physics: const ClampingScrollPhysics(),
-                                    children: <Widget>[
-                                      ProfileScreen(key: _profileKey),
-                                      RoomsScreen(key: _roomsKey),
-                                      const LibraryScreen(),
-                                    ],
-                                  ),
-                                );
-                              },
+                        child: ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(context).copyWith(
+                            physics: const BouncingScrollPhysics(),
+                            // Bounce comes from the physics; disable the Android
+                            // stretch indicator so blurred layers are not
+                            // re-rasterised during the gesture.
+                            overscroll: false,
+                          ),
+                          child: PageView(
+                            controller: _pageController,
+                            onPageChanged: _onPageChanged,
+                            physics: const BouncingScrollPhysics(),
+                            children: <Widget>[
+                              ProfileScreen(key: _profileKey),
+                              RoomsScreen(
+                                key: _roomsKey,
+                                onOpenFullPlayer: _openFullPlayer,
+                                emptyStateAccent: _topBarAccentFrame,
+                              ),
+                              const LibraryScreen(),
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ),
-                  bottomNavigationBar: CustomNavigationBar(
-                    selectedIndex: _selectedTabIndex,
-                    onDestinationSelected: _onTabSelected,
-                    destinations: <CustomNavigationDestination>[
-                      CustomNavigationDestination(
-                        icon: _buildNavIcon(
-                          'assets/icon/Profile.svg',
-                          selected: false,
-                        ),
-                        selectedIcon: _buildNavIcon(
-                          'assets/icon/Profile.svg',
-                          selected: true,
-                        ),
-                        label: 'Профиль',
-                      ),
-                      CustomNavigationDestination(
-                        icon: _buildNavIcon(
-                          'assets/icon/Rooms.svg',
-                          selected: false,
-                        ),
-                        selectedIcon: _buildNavIcon(
-                          'assets/icon/Rooms.svg',
-                          selected: true,
-                        ),
-                        label: 'Комнаты',
-                      ),
-                      CustomNavigationDestination(
-                        icon: _buildNavIcon(
-                          'assets/icon/Library.svg',
-                          selected: false,
-                        ),
-                        selectedIcon: _buildNavIcon(
-                          'assets/icon/Library.svg',
-                          selected: true,
-                        ),
-                        label: 'Библиотека',
-                      ),
-                    ],
-                  ),
                 ),
-                // Mini-player внизу
-                Positioned(
-                  bottom: 92 + MediaQuery.of(context).padding.bottom,
-                  left: 0,
-                  right: 0,
-                  child: Consumer2<RoomController, LocalPlayerController>(
-                    builder:
-                        (
-                          BuildContext context,
-                          RoomController roomController,
-                          LocalPlayerController localPlayer,
-                          Widget? child,
-                        ) {
-                          if (!roomController.hasActiveRoom &&
-                              !localPlayer.hasTrack) {
-                            return const SizedBox.shrink();
-                          }
-                          return const IgnorePointer(
-                            ignoring: false,
-                            child: MiniPlayer(),
-                          );
-                        },
-                  ),
+              ),
+              bottomNavigationBar: _slidePlayerChrome(
+                keyName: 'bottom-navigation-slide',
+                child: CustomNavigationBar(
+                  selectedIndex: _selectedTabIndex,
+                  onDestinationSelected: _onTabSelected,
+                  destinations: <CustomNavigationDestination>[
+                    CustomNavigationDestination(
+                      icon: _buildNavIcon(
+                        'assets/icon/Profile.svg',
+                        selected: false,
+                      ),
+                      selectedIcon: _buildNavIcon(
+                        'assets/icon/Profile.svg',
+                        selected: true,
+                      ),
+                      label: 'Профиль',
+                    ),
+                    CustomNavigationDestination(
+                      icon: _buildNavIcon(
+                        'assets/icon/Rooms.svg',
+                        selected: false,
+                      ),
+                      selectedIcon: _buildNavIcon(
+                        'assets/icon/Rooms.svg',
+                        selected: true,
+                      ),
+                      label: 'Комнаты',
+                    ),
+                    CustomNavigationDestination(
+                      icon: _buildNavIcon(
+                        'assets/icon/Library.svg',
+                        selected: false,
+                      ),
+                      selectedIcon: _buildNavIcon(
+                        'assets/icon/Library.svg',
+                        selected: true,
+                      ),
+                      label: 'Библиотека',
+                    ),
+                  ],
                 ),
-              ],
-            );
-          },
+              ),
+            ),
+            // Mini-player внизу
+            Positioned(
+              bottom: 92 + MediaQuery.viewPaddingOf(context).bottom,
+              left: 0,
+              right: 0,
+              child: _slidePlayerChrome(
+                keyName: 'mini-player-slide',
+                child: MiniPlayer(
+                  onOpenFullPlayer: () => unawaited(_openFullPlayer()),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

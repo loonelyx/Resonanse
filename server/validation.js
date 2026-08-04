@@ -22,6 +22,9 @@ function validateUserId(userId) {
   if (userId.length < 3 || userId.length > 50) {
     return { valid: false, error: 'userId должен быть от 3 до 50 символов' };
   }
+  if (!/^[a-zA-Z0-9_-]+$/.test(userId)) {
+    return { valid: false, error: 'userId может содержать только буквы, цифры, _ и -' };
+  }
   return { valid: true };
 }
 
@@ -59,19 +62,24 @@ function validateNickname(nickname) {
   return { valid: true };
 }
 
+// Удалить HTML-теги из строки (для чата — только plain text)
+function stripHtmlTags(str) {
+  return str.replace(/<[^>]*>/g, '');
+}
+
 // Валидация текста сообщения
 function validateChatMessage(text) {
   if (!text || typeof text !== 'string') {
     return { valid: false, error: 'Сообщение не может быть пустым' };
   }
-  if (text.length > 1000) {
+  const cleaned = stripHtmlTags(text).trim();
+  if (cleaned.length === 0) {
+    return { valid: false, error: 'Сообщение не может быть пустым' };
+  }
+  if (cleaned.length > 1000) {
     return { valid: false, error: 'Сообщение слишком длинное (максимум 1000 символов)' };
   }
-  // Базовая защита от XSS
-  if (/<script|javascript:|onerror=/i.test(text)) {
-    return { valid: false, error: 'Недопустимое содержимое сообщения' };
-  }
-  return { valid: true };
+  return { valid: true, cleaned };
 }
 
 // Валидация названия комнаты
@@ -97,9 +105,29 @@ function validateTrackUrl(url) {
   try {
     new URL(url);
     return { valid: true };
-  } catch (e) {
+  } catch (_e) {
     return { valid: false, error: 'Неверный формат URL' };
   }
+}
+
+// Метаданные приходят из локальных файлов пользователя и считаются
+// недоверенным вводом. В протоколе разрешён только короткий plain text.
+function validateTrackMetadata(value, fieldName = 'Метаданные трека') {
+  if (value == null || value === '') {
+    return { valid: true, cleaned: null };
+  }
+  if (typeof value !== 'string') {
+    return { valid: false, error: `${fieldName}: ожидается текст` };
+  }
+  // eslint-disable-next-line no-control-regex -- control bytes are removed from file metadata.
+  const cleaned = stripHtmlTags(value).replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
+  if (cleaned.length === 0) {
+    return { valid: true, cleaned: null };
+  }
+  if (cleaned.length > 200) {
+    return { valid: false, error: `${fieldName}: максимум 200 символов` };
+  }
+  return { valid: true, cleaned };
 }
 
 module.exports = {
@@ -110,4 +138,5 @@ module.exports = {
   validateChatMessage,
   validateRoomName,
   validateTrackUrl,
+  validateTrackMetadata,
 };

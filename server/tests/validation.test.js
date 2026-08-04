@@ -34,6 +34,12 @@ describe('validation', () => {
       const result = validation.validateUserId('');
       expect(result.valid).toBe(false);
     });
+
+    test('rejects dots, spaces and control characters', () => {
+      expect(validation.validateUserId('user.name').valid).toBe(false);
+      expect(validation.validateUserId('user name').valid).toBe(false);
+      expect(validation.validateUserId('user\nname').valid).toBe(false);
+    });
   });
 
   describe('validateUsername', () => {
@@ -74,6 +80,7 @@ describe('validation', () => {
     test('accepts valid message', () => {
       const result = validation.validateChatMessage('Hello world');
       expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('Hello world');
     });
 
     test('rejects empty message', () => {
@@ -86,8 +93,20 @@ describe('validation', () => {
       expect(result.valid).toBe(false);
     });
 
-    test('rejects XSS attempts', () => {
-      const result = validation.validateChatMessage('<script>alert(1)</script>');
+    test('strips HTML tags from message', () => {
+      const result = validation.validateChatMessage('<script>alert(1)</script>Hello');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('alert(1)Hello');
+    });
+
+    test('strips img onfire XSS', () => {
+      const result = validation.validateChatMessage('<img src=x onerror=alert(1)>Hello');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('Hello');
+    });
+
+    test('rejects message that is only tags', () => {
+      const result = validation.validateChatMessage('<script></script>');
       expect(result.valid).toBe(false);
     });
   });
@@ -118,6 +137,17 @@ describe('validation', () => {
     test('rejects empty URL', () => {
       const result = validation.validateTrackUrl('');
       expect(result.valid).toBe(false);
+    });
+  });
+
+  describe('validateTrackMetadata', () => {
+    test('sanitizes untrusted local metadata', () => {
+      expect(validation.validateTrackMetadata('<b>Song</b>\u0000 title').cleaned)
+        .toBe('Song  title');
+    });
+
+    test('rejects oversized metadata', () => {
+      expect(validation.validateTrackMetadata('a'.repeat(201)).valid).toBe(false);
     });
   });
 });

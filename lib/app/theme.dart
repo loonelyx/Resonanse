@@ -11,7 +11,9 @@ abstract final class ResonanseColors {
   /// Primary readable text on dark surfaces (not in the icon; required for UI)
   static const Color onBackground = Color(0xFFE0E0E0);
 
-  static const Color onForeground = Color(0xFFE0E0E0);
+  // Primary surfaces are medium grey. Dark ink gives normal-size button text
+  // an AA contrast ratio; light-on-grey was only about 3.2:1.
+  static const Color onForeground = Color(0xFF050505);
 
   /// M3 accent colors
   static const Color primaryAccent = Color(0xFF7B7B7B);
@@ -21,29 +23,30 @@ abstract final class ResonanseColors {
 }
 
 ThemeData buildResonanseDarkTheme() {
-  final ColorScheme scheme = ColorScheme.fromSeed(
-    seedColor: ResonanseColors.primaryAccent,
-    brightness: Brightness.dark,
-  ).copyWith(
-    surface: ResonanseColors.background,
-    onSurface: ResonanseColors.onBackground,
-    surfaceContainerLowest: ResonanseColors.background,
-    surfaceContainerLow: Color(0xFF1A1A1A),
-    surfaceContainer: ResonanseColors.surfaceContainer,
-    surfaceContainerHigh: ResonanseColors.surfaceContainerHigh,
-    surfaceContainerHighest: Color(0xFF353535),
-    primary: ResonanseColors.primaryAccent,
-    onPrimary: ResonanseColors.onForeground,
-    secondary: ResonanseColors.secondaryAccent,
-    onSecondary: ResonanseColors.onForeground,
-    outline: ResonanseColors.iconForeground,
-    outlineVariant: Color(0xFF353535),
-    onSurfaceVariant: Color.lerp(
-      ResonanseColors.iconForeground,
-      ResonanseColors.onBackground,
-      0.45,
-    )!,
-  );
+  final ColorScheme scheme =
+      ColorScheme.fromSeed(
+        seedColor: ResonanseColors.primaryAccent,
+        brightness: Brightness.dark,
+      ).copyWith(
+        surface: ResonanseColors.background,
+        onSurface: ResonanseColors.onBackground,
+        surfaceContainerLowest: ResonanseColors.background,
+        surfaceContainerLow: Color(0xFF1A1A1A),
+        surfaceContainer: ResonanseColors.surfaceContainer,
+        surfaceContainerHigh: ResonanseColors.surfaceContainerHigh,
+        surfaceContainerHighest: Color(0xFF353535),
+        primary: ResonanseColors.primaryAccent,
+        onPrimary: ResonanseColors.onForeground,
+        secondary: ResonanseColors.secondaryAccent,
+        onSecondary: ResonanseColors.onForeground,
+        outline: ResonanseColors.iconForeground,
+        outlineVariant: Color(0xFF353535),
+        onSurfaceVariant: Color.lerp(
+          ResonanseColors.iconForeground,
+          ResonanseColors.onBackground,
+          0.45,
+        )!,
+      );
 
   return ThemeData(
     useMaterial3: true,
@@ -59,7 +62,9 @@ ThemeData buildResonanseDarkTheme() {
       titleMedium: const TextStyle(fontWeight: FontWeight.w600),
       titleLarge: const TextStyle(fontWeight: FontWeight.w700),
     ),
-    scaffoldBackgroundColor: scheme.surface,
+    // Every full-screen route sits above the shared neutral shader installed
+    // by ResonanseApp. Component surfaces keep their opaque theme colors.
+    scaffoldBackgroundColor: Colors.transparent,
     appBarTheme: AppBarTheme(
       backgroundColor: scheme.surfaceContainer,
       foregroundColor: scheme.onSurface,
@@ -70,36 +75,23 @@ ThemeData buildResonanseDarkTheme() {
     cardTheme: CardThemeData(
       color: scheme.surfaceContainer,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
     ),
     listTileTheme: ListTileThemeData(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     ),
-    dividerTheme: DividerThemeData(
-      color: scheme.outlineVariant,
-      thickness: 1,
-    ),
+    dividerTheme: DividerThemeData(color: scheme.outlineVariant, thickness: 1),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: scheme.surfaceContainer,
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-          color: scheme.outlineVariant,
-          width: 1,
-        ),
+        borderSide: BorderSide(color: scheme.outlineVariant, width: 1),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-          color: scheme.outlineVariant,
-          width: 1,
-        ),
+        borderSide: BorderSide(color: scheme.outlineVariant, width: 1),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
@@ -107,17 +99,11 @@ ThemeData buildResonanseDarkTheme() {
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-          color: scheme.error,
-          width: 1,
-        ),
+        borderSide: BorderSide(color: scheme.error, width: 1),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(
-          color: scheme.error,
-          width: 2,
-        ),
+        borderSide: BorderSide(color: scheme.error, width: 2),
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       hintStyle: TextStyle(color: scheme.onSurfaceVariant),
@@ -129,9 +115,7 @@ ThemeData buildResonanseDarkTheme() {
         disabledBackgroundColor: scheme.primary.withValues(alpha: 0.35),
         disabledForegroundColor: scheme.onPrimary.withValues(alpha: 0.55),
         minimumSize: const Size(0, 48),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
@@ -140,71 +124,83 @@ ThemeData buildResonanseDarkTheme() {
         foregroundColor: scheme.onSurface,
         elevation: 0,
         minimumSize: const Size(0, 48),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    ),
+    iconButtonTheme: const IconButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll<Size>(Size.square(48)),
+        tapTargetSize: MaterialTapTargetSize.padded,
+      ),
+    ),
+    textButtonTheme: const TextButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll<Size>(Size(48, 48)),
+        tapTargetSize: MaterialTapTargetSize.padded,
+      ),
+    ),
+    outlinedButtonTheme: const OutlinedButtonThemeData(
+      style: ButtonStyle(
+        minimumSize: WidgetStatePropertyAll<Size>(Size(48, 48)),
+        tapTargetSize: MaterialTapTargetSize.padded,
       ),
     ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
-        backgroundColor: WidgetStateProperty.resolveWith<Color>(
-          (Set<WidgetState> states) {
-            if (states.contains(WidgetState.selected)) {
-              return scheme.surfaceContainerHigh;
-            }
-            return scheme.surfaceContainer;
-          },
-        ),
-        foregroundColor: WidgetStateProperty.resolveWith<Color>(
-          (Set<WidgetState> states) {
-            if (states.contains(WidgetState.selected)) {
-              return scheme.onSurface;
-            }
-            return scheme.onSurfaceVariant;
-          },
-        ),
-        side: WidgetStateProperty.resolveWith<BorderSide>(
-          (Set<WidgetState> states) {
-            if (states.contains(WidgetState.selected)) {
-              return BorderSide(
-                color: scheme.outlineVariant,
-                width: 1,
-              );
-            }
-            return BorderSide.none;
-          },
-        ),
+        backgroundColor: WidgetStateProperty.resolveWith<Color>((
+          Set<WidgetState> states,
+        ) {
+          if (states.contains(WidgetState.selected)) {
+            return scheme.surfaceContainerHigh;
+          }
+          return scheme.surfaceContainer;
+        }),
+        foregroundColor: WidgetStateProperty.resolveWith<Color>((
+          Set<WidgetState> states,
+        ) {
+          if (states.contains(WidgetState.selected)) {
+            return scheme.onSurface;
+          }
+          return scheme.onSurfaceVariant;
+        }),
+        side: WidgetStateProperty.resolveWith<BorderSide>((
+          Set<WidgetState> states,
+        ) {
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide(color: scheme.outlineVariant, width: 1);
+          }
+          return BorderSide.none;
+        }),
         shape: WidgetStateProperty.all(
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-          ),
+          RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
       ),
     ),
     switchTheme: SwitchThemeData(
-      thumbColor: WidgetStateProperty.resolveWith<Color>(
-        (Set<WidgetState> states) {
-          if (states.contains(WidgetState.selected)) {
-            return scheme.primary;
-          }
-          return scheme.outline;
-        },
-      ),
-      trackColor: WidgetStateProperty.resolveWith<Color>(
-        (Set<WidgetState> states) {
-          if (states.contains(WidgetState.selected)) {
-            return scheme.primary.withValues(alpha: 0.5);
-          }
-          return scheme.surfaceContainerHigh;
-        },
-      ),
+      thumbColor: WidgetStateProperty.resolveWith<Color>((
+        Set<WidgetState> states,
+      ) {
+        if (states.contains(WidgetState.selected)) {
+          return scheme.primary;
+        }
+        return scheme.outline;
+      }),
+      trackColor: WidgetStateProperty.resolveWith<Color>((
+        Set<WidgetState> states,
+      ) {
+        if (states.contains(WidgetState.selected)) {
+          return scheme.primary.withValues(alpha: 0.5);
+        }
+        return scheme.surfaceContainerHigh;
+      }),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: scheme.surfaceContainerHigh,
-      elevation: 3,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(28),
-      ),
+      backgroundColor: Color(0xE61B1B1B),
+      surfaceTintColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
     ),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: Colors.transparent,
@@ -212,14 +208,14 @@ ThemeData buildResonanseDarkTheme() {
       labelTextStyle: WidgetStateProperty.all(
         const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
       ),
-      iconTheme: WidgetStateProperty.resolveWith<IconThemeData>(
-        (Set<WidgetState> states) {
-          if (states.contains(WidgetState.selected)) {
-            return IconThemeData(color: scheme.onSurface);
-          }
-          return IconThemeData(color: scheme.onSurfaceVariant);
-        },
-      ),
+      iconTheme: WidgetStateProperty.resolveWith<IconThemeData>((
+        Set<WidgetState> states,
+      ) {
+        if (states.contains(WidgetState.selected)) {
+          return IconThemeData(color: scheme.onSurface);
+        }
+        return IconThemeData(color: scheme.onSurfaceVariant);
+      }),
     ),
   );
 }

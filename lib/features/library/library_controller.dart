@@ -1,51 +1,414 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:metadata_god/metadata_god.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/utils/audio_metadata_service.dart';
+import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/error_log_service.dart';
+import 'library_store.dart';
+import 'models/catalog_track.dart';
 import 'models/track.dart';
 
+typedef AudioPermissionRequest = Future<PermissionStatus> Function();
+typedef AudioPermissionResultRequest = Future<AudioPermissionResult> Function();
+typedef AppSettingsOpener = Future<bool> Function();
+typedef AudioMetadataReader = Future<AudioMetadata> Function(String path);
+typedef ScanPermissionRequest = Future<bool> Function();
+typedef MusicPathsProvider = List<String> Function();
+typedef DocumentsDirectoryProvider = Future<Directory> Function();
+typedef ArtworkCacheClearer = Future<void> Function();
+
+/// Android auto-discovery deliberately stays inside folders where users
+/// normally expect music. Other files can still be selected explicitly by the
+/// system picker without recursively inspecting photos, alarms or ringtones.
+@visibleForTesting
+const List<String> androidDefaultMusicScanPaths = <String>[
+  '/storage/emulated/0/Music',
+  '/storage/emulated/0/Download',
+  '/storage/emulated/0/Downloads',
+];
+
+@visibleForTesting
+String crossPlatformBasename(String path) =>
+    p.posix.basename(path.replaceAll('\\', '/'));
+
+@visibleForTesting
+String crossPlatformBasenameWithoutExtension(String path) =>
+    p.posix.basenameWithoutExtension(path.replaceAll('\\', '/'));
+
+typedef _LocalScanResult = ({
+  Track? track,
+  String? oldId,
+  bool metadataError,
+  bool fileError,
+  bool reusedMetadata,
+});
+
+/// Executes asynchronous I/O with a hard concurrency ceiling and preserves
+/// input order. Cancellation stops scheduling new work; already-started native
+/// operations are drained before the result is returned.
+@visibleForTesting
+Future<List<R>> boundedConcurrentMap<T, R>(
+  List<T> items, {
+  required int maxConcurrent,
+  required Future<R> Function(T item) operation,
+  bool Function()? shouldContinue,
+  void Function(int completed, int total)? onCompleted,
+}) async {
+  if (maxConcurrent < 1) {
+    throw ArgumentError.value(
+      maxConcurrent,
+      'maxConcurrent',
+      'must be positive',
+    );
+  }
+  if (items.isEmpty) return <R>[];
+
+  final Map<int, R> results = <int, R>{};
+  var nextIndex = 0;
+  var completed = 0;
+
+  Future<void> worker() async {
+    while (true) {
+      if (shouldContinue?.call() == false) return;
+      final int index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      final R result = await operation(items[index]);
+      results[index] = result;
+      completed += 1;
+      onCompleted?.call(completed, items.length);
+    }
+  }
+
+  final int workers = items.length < maxConcurrent
+      ? items.length
+      : maxConcurrent;
+  await Future.wait(List<Future<void>>.generate(workers, (_) => worker()));
+  final List<int> indexes = results.keys.toList()..sort();
+  return indexes
+      .map((int index) => results[index] as R)
+      .toList(growable: false);
+}
+
+/// `Permission.audio` maps to READ_MEDIA_AUDIO and only exists on Android 13+.
+/// On older Android versions permission_handler reports it as denied without
+/// showing a system prompt, so we must explicitly fall back to the legacy
+/// READ_EXTERNAL_STORAGE permission.
+class AudioPermissionResult {
+  const AudioPermissionResult({
+    required this.granted,
+    required this.permanentlyDenied,
+  });
+
+  final bool granted;
+  final bool permanentlyDenied;
+}
+
+@visibleForTesting
+Future<AudioPermissionResult> requestAndroidAudioPermission({
+  AudioPermissionRequest? requestModernAudio,
+  AudioPermissionRequest? requestLegacyStorage,
+}) async {
+  final PermissionStatus audioStatus =
+      await (requestModernAudio ?? Permission.audio.request)();
+  if (audioStatus.isGranted || audioStatus.isLimited) {
+    return const AudioPermissionResult(granted: true, permanentlyDenied: false);
+  }
+
+  final PermissionStatus storageStatus =
+      await (requestLegacyStorage ?? Permission.storage.request)();
+  final bool granted = storageStatus.isGranted || storageStatus.isLimited;
+  return AudioPermissionResult(
+    granted: granted,
+    permanentlyDenied:
+        !granted &&
+        (audioStatus.isPermanentlyDenied || storageStatus.isPermanentlyDenied),
+  );
+}
+
+@visibleForTesting
+String normalizeLocalTrackPath(String path, {bool? caseInsensitive}) {
+  String normalized = path.trim().replaceAll('\\', '/');
+  while (normalized.contains('//')) {
+    normalized = normalized.replaceAll('//', '/');
+  }
+  if (caseInsensitive ?? Platform.isWindows) {
+    normalized = normalized.toLowerCase();
+  }
+  return normalized;
+}
+
+@visibleForTesting
+String stableLocalTrackId(String path, {bool? caseInsensitive}) {
+  final String normalized = normalizeLocalTrackPath(
+    path,
+    caseInsensitive: caseInsensitive,
+  );
+  final String encoded = base64Url.encode(utf8.encode(normalized));
+  return 'local_v2_${encoded.replaceAll('=', '')}';
+}
+
+@visibleForTesting
+void migratePlaylistTrackIds(
+  List<Playlist> playlists,
+  Map<String, String> aliases,
+) {
+  if (aliases.isEmpty) return;
+  for (final Playlist playlist in playlists) {
+    final Set<String> seen = <String>{};
+    playlist.trackIds = playlist.trackIds
+        .map((String id) => aliases[id] ?? id)
+        .where(seen.add)
+        .toList();
+  }
+}
+
+@visibleForTesting
+String libraryAccountStorageSegment(String accountId) {
+  final String normalized = accountId.trim();
+  if (normalized.isEmpty) {
+    throw ArgumentError.value(accountId, 'accountId', 'must not be empty');
+  }
+  return base64Url.encode(utf8.encode(normalized)).replaceAll('=', '');
+}
+
+@visibleForTesting
+String librarySnapshotKeyForAccount(String accountId) =>
+    'library/account/${libraryAccountStorageSegment(accountId)}/snapshot_v1';
+
+@visibleForTesting
+String libraryBackupKeyForAccount(String accountId) =>
+    'library/account/${libraryAccountStorageSegment(accountId)}/snapshot_v1_backup';
+
 class LibraryController extends ChangeNotifier {
-  static const String _librarySnapshotKey = 'library_snapshot_v1';
-  static const String _libraryBackupKey = 'library_snapshot_v1_backup';
+  LibraryController({
+    String? accountId,
+    AudioMetadataReader metadataReader = AudioMetadataService.readFile,
+    ScanPermissionRequest? scanPermissionRequest,
+    AudioPermissionResultRequest? audioPermissionRequest,
+    AppSettingsOpener? appSettingsOpener,
+    MusicPathsProvider? musicPathsProvider,
+    DocumentsDirectoryProvider documentsDirectoryProvider =
+        getApplicationDocumentsDirectory,
+    ArtworkCacheClearer? artworkCacheClearer,
+    LibraryStore? libraryStore,
+    int metadataConcurrency = 4,
+    int maxTraversalEntries = 25000,
+    Duration maxTraversalDuration = const Duration(seconds: 30),
+  }) : assert(metadataConcurrency > 0),
+       assert(maxTraversalEntries > 0),
+       assert(!maxTraversalDuration.isNegative),
+       _metadataReader = metadataReader,
+       _scanPermissionRequest = scanPermissionRequest,
+       _audioPermissionRequest = audioPermissionRequest,
+       _appSettingsOpener = appSettingsOpener ?? openAppSettings,
+       _musicPathsProvider = musicPathsProvider,
+       _documentsDirectoryProvider = documentsDirectoryProvider,
+       _artworkCacheClearer =
+           artworkCacheClearer ?? ArtworkCacheManager.instance.clearAll,
+       _libraryStore = libraryStore ?? _defaultLibraryStore(),
+       _metadataConcurrency = metadataConcurrency,
+       _maxTraversalEntries = maxTraversalEntries,
+       _maxTraversalDuration = maxTraversalDuration,
+       _accountId = _normalizeAccountId(accountId);
+
+  static const String _legacyLibrarySnapshotKey = 'library_snapshot_v1';
+  static const String _legacyLibraryBackupKey = 'library_snapshot_v1_backup';
+  static const String _legacyTracksKey = 'library_tracks';
+  static const String _legacyPlaylistsKey = 'library_playlists';
+  static const String _legacyClaimKey = 'library_legacy_claim_v1';
+
+  final AudioMetadataReader _metadataReader;
+  final ScanPermissionRequest? _scanPermissionRequest;
+  final AudioPermissionResultRequest? _audioPermissionRequest;
+  final AppSettingsOpener _appSettingsOpener;
+  final MusicPathsProvider? _musicPathsProvider;
+  final DocumentsDirectoryProvider _documentsDirectoryProvider;
+  final ArtworkCacheClearer _artworkCacheClearer;
+  final LibraryStore _libraryStore;
+  final int _metadataConcurrency;
+  final int _maxTraversalEntries;
+  final Duration _maxTraversalDuration;
+
+  static String? _normalizeAccountId(String? accountId) {
+    final String normalized = accountId?.trim() ?? '';
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  static LibraryStore _defaultLibraryStore() =>
+      Platform.isAndroid ? SqliteLibraryStore() : MemoryLibraryStore();
+
+  String? _accountId;
+  int _accountGeneration = 0;
   List<Track> _tracks = <Track>[];
   List<Playlist> _playlists = <Playlist>[];
   String _searchQuery = '';
+  bool _isInitialized = false;
   bool _isLoading = false;
   String? _lastError;
   String? _scanProgressMessage;
   int _scanRunId = 0;
   bool _isScanCancelled = false;
+  bool _audioPermissionPermanentlyDenied = false;
   Future<void> _saveQueue = Future<void>.value();
+  Future<void>? _initializationFuture;
 
   // Текущий плейлист и индекс трека
-  List<Track> _currentPlaylist = <Track>[];
+  List<Track> _currentPlaylist = const <Track>[];
   int _currentTrackIndex = -1;
+  int _playlistRevision = 0;
 
   List<Track> get tracks => _tracks;
   List<Playlist> get playlists => _playlists;
+  String? get accountId => _accountId;
   String get searchQuery => _searchQuery;
+  bool get isInitialized => _isInitialized;
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
   String? get scanProgressMessage => _scanProgressMessage;
+  bool get audioPermissionPermanentlyDenied =>
+      _audioPermissionPermanentlyDenied;
   List<Track> get currentPlaylist => _currentPlaylist;
   int get currentTrackIndex => _currentTrackIndex;
+  int get playlistRevision => _playlistRevision;
 
-  Track? get currentTrack => _currentTrackIndex >= 0 && _currentTrackIndex < _currentPlaylist.length
+  Track? get currentTrack =>
+      _currentTrackIndex >= 0 && _currentTrackIndex < _currentPlaylist.length
       ? _currentPlaylist[_currentTrackIndex]
       : null;
+
+  Track? trackById(String? trackId) {
+    if (trackId == null || trackId.isEmpty) return null;
+    for (final Track track in _tracks) {
+      if (track.id == trackId || track.catalogId == trackId) return track;
+    }
+    return null;
+  }
 
   bool get hasNext => _currentTrackIndex < _currentPlaylist.length - 1;
   bool get hasPrevious => _currentTrackIndex > 0;
 
-  List<Track> get likedTracks => _tracks.where((Track t) => t.isLiked).toList();
+  List<Track> get likedTracks =>
+      _uniqueTracks(_tracks.where((Track track) => track.isLiked));
+
+  /// Tracks discovered on the device. This deliberately ignores the search
+  /// query so a preview section cannot disappear because another screen's
+  /// filter is active.
+  List<Track> get deviceTracks =>
+      _uniqueTracks(_tracks.where((Track track) => track.isLocal));
+
+  /// The number shown by the library is the unique union of its durable user
+  /// collections. A liked local track is counted once, while a remote track
+  /// that only appears in listening history is deliberately excluded.
+  int get uniqueLibraryTrackCount =>
+      _uniqueTracks(<Track>[...deviceTracks, ...likedTracks]).length;
+
+  static String _trackIdentity(Track track) {
+    final String? catalogId = track.catalogId?.trim();
+    return catalogId == null || catalogId.isEmpty
+        ? 'track:${track.id}'
+        : 'catalog:$catalogId';
+  }
+
+  static List<Track> _uniqueTracks(Iterable<Track> tracks) {
+    final Map<String, Track> unique = <String, Track>{};
+    for (final Track track in tracks) {
+      unique.putIfAbsent(_trackIdentity(track), () => track);
+    }
+    return unique.values.toList();
+  }
+
+  /// Server-catalog tracks explicitly cached for offline playback. Legacy
+  /// snapshots have no cache marker and therefore safely produce an empty
+  /// section until the download flow sets [Track.isDownloaded].
+  List<Track> get downloadedTracks =>
+      _tracks.where((Track track) => track.isDownloaded).toList();
+
+  Future<void> rememberCatalogTrack(
+    CatalogTrack track, {
+    String? artworkPath,
+    bool markPlayed = true,
+  }) async {
+    final String? targetAccountId = _accountId;
+    await initialize();
+    if (targetAccountId == null || targetAccountId != _accountId) return;
+    final Track remembered = _upsertCatalogTrack(
+      track,
+      artworkPath: artworkPath,
+      markPlayed: markPlayed,
+    );
+    await _saveTrack(remembered);
+    notifyListeners();
+  }
+
+  Future<void> hydrateCatalogTracks(List<CatalogTrack> tracks) async {
+    final String? targetAccountId = _accountId;
+    await initialize();
+    if (targetAccountId == null || targetAccountId != _accountId) return;
+    final Set<String> serverIds = tracks
+        .map((CatalogTrack track) => track.id)
+        .toSet();
+    _tracks.removeWhere(
+      (Track track) =>
+          !track.isLocal &&
+          !track.isDownloaded &&
+          !track.isLiked &&
+          track.lastPlayed == null &&
+          track.catalogId != null &&
+          !serverIds.contains(track.catalogId),
+    );
+    for (final CatalogTrack track in tracks) {
+      _upsertCatalogTrack(track, markPlayed: false);
+    }
+    await _replaceStoredAccount();
+    notifyListeners();
+  }
+
+  Track _upsertCatalogTrack(
+    CatalogTrack track, {
+    String? artworkPath,
+    required bool markPlayed,
+  }) {
+    final int existingIndex = _tracks.indexWhere(
+      (Track item) => item.id == track.id,
+    );
+    final Track? existing = existingIndex >= 0 ? _tracks[existingIndex] : null;
+    final Track remembered = Track(
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      // Playback URLs are intentionally not persisted: SoundCloud streams and
+      // signed server media links expire and must be resolved again by ID.
+      filePath: existing?.isDownloaded == true ? existing!.filePath : '',
+      duration: track.duration,
+      artworkPath: artworkPath ?? existing?.artworkPath,
+      artworkUrl: track.artworkUrl,
+      isLocal: false,
+      catalogId: track.id,
+      isStoredOnServer: track.isStored,
+      isDownloaded: existing?.isDownloaded ?? false,
+      isLiked: existing?.isLiked ?? false,
+      lastPlayed: markPlayed ? DateTime.now() : existing?.lastPlayed,
+    );
+    if (existingIndex >= 0) {
+      _tracks[existingIndex] = remembered;
+    } else {
+      _tracks.add(remembered);
+    }
+    return remembered;
+  }
+
   List<Track> get recentlyPlayed {
-    final List<Track> recent = _tracks.where((Track t) => t.lastPlayed != null).toList();
+    final List<Track> recent = _uniqueTracks(
+      _tracks.where((Track track) => track.lastPlayed != null),
+    );
     recent.sort((Track a, Track b) {
       final DateTime? aTime = a.lastPlayed;
       final DateTime? bTime = b.lastPlayed;
@@ -53,6 +416,16 @@ class LibraryController extends ChangeNotifier {
       return bTime.compareTo(aTime);
     });
     return recent.take(20).toList();
+  }
+
+  List<Track> tracksForPlaylist(Playlist playlist) {
+    final Map<String, Track> byId = <String, Track>{
+      for (final Track track in _tracks) track.id: track,
+    };
+    return playlist.trackIds
+        .map((String id) => byId[id])
+        .whereType<Track>()
+        .toList();
   }
 
   List<Track> get filteredTracks {
@@ -66,24 +439,130 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> initialize() async {
-    await _loadFromStorage();
+    if (_isInitialized) return;
+    final int generation = _accountGeneration;
+    final String? targetAccountId = _accountId;
+    _initializationFuture ??= _loadFromStorage(
+      accountId: targetAccountId,
+      generation: generation,
+    );
+    await _initializationFuture;
   }
 
-  Future<bool> requestPermissions() async {
-    if (Platform.isAndroid) {
-      // Android 13+ (API 33): READ_MEDIA_AUDIO
-      // Android 10-12 (API 29-32): READ_EXTERNAL_STORAGE
-      final PermissionStatus audioStatus = await Permission.audio.request();
-      if (!audioStatus.isGranted && !audioStatus.isLimited) {
-        return false;
-      }
-      return audioStatus.isGranted || audioStatus.isLimited;
+  /// Changes the in-memory and durable library namespace.
+  ///
+  /// A signed-out session intentionally has no persistent anonymous library:
+  /// its state is empty until a concrete account becomes active. Device audio
+  /// can be discovered independently by each account without sharing likes,
+  /// history or playlists.
+  Future<void> switchAccount(String? accountId) async {
+    final String? normalized = _normalizeAccountId(accountId);
+    if (_accountId == normalized) {
+      await initialize();
+      return;
     }
+
+    _accountGeneration++;
+    _scanRunId++;
+    _isScanCancelled = true;
+    _accountId = normalized;
+    _initializationFuture = null;
+    _resetInMemoryState();
+    notifyListeners();
+    await initialize();
+  }
+
+  Future<void> deleteAccountData(String accountId) async {
+    final String? normalized = _normalizeAccountId(accountId);
+    if (normalized == null) return;
+    if (_accountId == normalized) await switchAccount(null);
+
+    // Every queued save captures its original account and snapshot. Waiting
+    // here prevents an older write from recreating rows after deletion.
+    await _saveQueue;
+    await _libraryStore.deleteAccount(normalized);
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    await prefs.remove(librarySnapshotKeyForAccount(normalized));
+    await prefs.remove(libraryBackupKeyForAccount(normalized));
+
+    final String segment = libraryAccountStorageSegment(normalized);
+    if (prefs.getString(_legacyClaimKey) == segment) {
+      await prefs.remove(_legacyLibrarySnapshotKey);
+      await prefs.remove(_legacyLibraryBackupKey);
+      await prefs.remove(_legacyTracksKey);
+      await prefs.remove(_legacyPlaylistsKey);
+      await prefs.remove(_legacyClaimKey);
+    }
+
+    try {
+      final Directory appDir = await _documentsDirectoryProvider();
+      final Directory artworkDir = _accountArtworkDirectory(appDir, normalized);
+      if (await artworkDir.exists()) await artworkDir.delete(recursive: true);
+    } catch (error, stackTrace) {
+      await ErrorLogService.record(
+        'LibraryController.deleteAccountData',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      await _artworkCacheClearer();
+    } catch (error, stackTrace) {
+      await ErrorLogService.record(
+        'LibraryController.deleteAccountArtworkCache',
+        error,
+        stackTrace,
+      );
+    }
+  }
+
+  void _resetInMemoryState() {
+    _tracks = <Track>[];
+    _playlists = <Playlist>[];
+    _currentPlaylist = const <Track>[];
+    _currentTrackIndex = -1;
+    _playlistRevision += 1;
+    _searchQuery = '';
+    _isInitialized = false;
+    _isLoading = false;
+    _lastError = null;
+    _scanProgressMessage = null;
+    _audioPermissionPermanentlyDenied = false;
+  }
+
+  static Directory _accountArtworkDirectory(
+    Directory appDirectory,
+    String accountId,
+  ) => Directory(
+    '${appDirectory.path}${Platform.pathSeparator}artworks'
+    '${Platform.pathSeparator}accounts'
+    '${Platform.pathSeparator}${libraryAccountStorageSegment(accountId)}',
+  );
+
+  Future<bool> requestPermissions() async {
+    if (_audioPermissionRequest != null || Platform.isAndroid) {
+      // Android 13+ (API 33): READ_MEDIA_AUDIO
+      // Android 6-12 (API 23-32): READ_EXTERNAL_STORAGE
+      final AudioPermissionResult result =
+          await (_audioPermissionRequest ?? requestAndroidAudioPermission)();
+      _audioPermissionPermanentlyDenied = result.permanentlyDenied;
+      return result.granted;
+    }
+    _audioPermissionPermanentlyDenied = false;
     return true;
   }
 
+  Future<bool> openAudioPermissionSettings() async {
+    if (!_audioPermissionPermanentlyDenied) return false;
+    final bool opened = await _appSettingsOpener();
+    if (!opened) {
+      _lastError = 'Не удалось открыть настройки приложения';
+      notifyListeners();
+    }
+    return opened;
+  }
+
   static const int _maxAudioFilesPerScan = 5000;
-  static const int _progressNotifyEveryFiles = 25;
 
   static const Set<String> _supportedExtensions = <String>{
     'mp3',
@@ -94,19 +573,12 @@ class LibraryController extends ChangeNotifier {
   };
 
   /// Возвращает платформенно-зависимые пути для сканирования музыки.
-  /// Android — стандартные директории, iOS — документы/Downloads,
+  /// Android — только ожидаемые пользователем Music/Downloads,
+  /// без DCIM/Alarms/Notifications/Ringtones; iOS — документы/Downloads,
   /// десктоп — домашняя музыкальная папка.
   static List<String> _platformMusicPaths() {
     if (Platform.isAndroid) {
-      return <String>[
-        '/storage/emulated/0/Music',
-        '/storage/emulated/0/Download',
-        '/storage/emulated/0/Downloads',
-        '/storage/emulated/0/DCIM',
-        '/storage/emulated/0/Alarms',
-        '/storage/emulated/0/Notifications',
-        '/storage/emulated/0/Ringtones',
-      ];
+      return androidDefaultMusicScanPaths;
     }
     if (Platform.isIOS) {
       // iOS: песочница приложения, пользователь может импортировать через file_selector.
@@ -117,7 +589,8 @@ class LibraryController extends ChangeNotifier {
       ];
     }
     // Desktop: Windows / macOS / Linux
-    final String home = Platform.environment['HOME'] ??
+    final String home =
+        Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         '';
     return <String>[
@@ -125,11 +598,6 @@ class LibraryController extends ChangeNotifier {
       if (home.isNotEmpty) '$home/Downloads',
       if (home.isNotEmpty) '$home/Desktop',
     ];
-  }
-
-  String _stableTrackId(String path, int size, DateTime modified) {
-    final String raw = '$path|$size|${modified.millisecondsSinceEpoch}';
-    return base64Url.encode(utf8.encode(raw)).replaceAll('=', '');
   }
 
   bool _isSupportedAudioFile(File file) {
@@ -150,6 +618,14 @@ class LibraryController extends ChangeNotifier {
   Future<void> scanLocalMusic() async {
     if (_isLoading) return;
 
+    await initialize();
+    final String? scanAccountId = _accountId;
+    if (scanAccountId == null) {
+      _lastError = 'Войдите в аккаунт, чтобы создать локальную библиотеку';
+      notifyListeners();
+      return;
+    }
+
     final int scanId = ++_scanRunId;
     _isLoading = true;
     _isScanCancelled = false;
@@ -158,17 +634,28 @@ class LibraryController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final bool hasPermission = await requestPermissions();
+      late final bool hasPermission;
+      if (_scanPermissionRequest != null) {
+        _audioPermissionPermanentlyDenied = false;
+        hasPermission = await _scanPermissionRequest();
+      } else {
+        hasPermission = await requestPermissions();
+      }
 
       if (!hasPermission) {
-        _lastError = 'Нет разрешения на чтение аудио';
+        _lastError = _audioPermissionPermanentlyDenied
+            ? 'Доступ к аудио запрещён в настройках Android'
+            : 'Нет разрешения на чтение аудио';
         _scanProgressMessage = null;
         debugPrint('[LibraryController] Permission denied');
         return;
       }
 
-      final Directory appDir = await getApplicationDocumentsDirectory();
-      final Directory artworkDir = Directory('${appDir.path}/artworks');
+      final Directory appDir = await _documentsDirectoryProvider();
+      final Directory artworkDir = _accountArtworkDirectory(
+        appDir,
+        scanAccountId,
+      );
       if (!await artworkDir.exists()) {
         await artworkDir.create(recursive: true);
       }
@@ -176,25 +663,45 @@ class LibraryController extends ChangeNotifier {
       final Map<String, Track> existingById = <String, Track>{
         for (final Track track in _tracks) track.id: track,
       };
+      final Map<String, Track> existingByPath = <String, Track>{
+        for (final Track track in _tracks)
+          if (track.isLocal && track.filePath.trim().isNotEmpty)
+            normalizeLocalTrackPath(track.filePath): track,
+      };
+      final Map<String, String> idAliases = <String, String>{};
       final Map<String, Track> uniqueTracks = <String, Track>{};
+      final Map<String, File> candidateFiles = <String, File>{};
       int traversalErrors = 0;
       int metadataErrors = 0;
       int scannedFiles = 0;
+      int traversedEntries = 0;
       int foundAudioFiles = 0;
+      int reusedMetadataFiles = 0;
       bool reachedLimit = false;
+      bool reachedTraversalEntryLimit = false;
+      bool reachedTraversalTimeLimit = false;
       bool shouldStop = false;
+      final Stopwatch progressClock = Stopwatch()..start();
+      final Stopwatch traversalClock = Stopwatch()..start();
+      var lastProgressNotificationMs = 0;
+      var lastProgressNotificationCount = 0;
 
-      final List<String> musicPaths = _platformMusicPaths();
+      final List<String> musicPaths =
+          _musicPathsProvider?.call() ?? _platformMusicPaths();
       for (final String path in musicPaths) {
         if (_isScanCancelled || scanId != _scanRunId || shouldStop) break;
-        _scanProgressMessage = 'Проверяем ${path.split('/').last}...';
+        _scanProgressMessage = 'Проверяем ${crossPlatformBasename(path)}...';
         notifyListeners();
         final Directory musicDir = Directory(path);
         try {
           if (!await musicDir.exists()) continue;
         } catch (e, stackTrace) {
           traversalErrors++;
-          await ErrorLogService.record('LibraryController.exists:$path', e, stackTrace);
+          await ErrorLogService.record(
+            'LibraryController.exists:$path',
+            e,
+            stackTrace,
+          );
           continue;
         }
 
@@ -203,100 +710,260 @@ class LibraryController extends ChangeNotifier {
           entities = musicDir.list(recursive: true, followLinks: false);
         } catch (e, stackTrace) {
           traversalErrors++;
-          await ErrorLogService.record('LibraryController.list:$path', e, stackTrace);
+          await ErrorLogService.record(
+            'LibraryController.list:$path',
+            e,
+            stackTrace,
+          );
           continue;
         }
 
-        await for (final FileSystemEntity entity in entities.handleError((Object error, StackTrace stackTrace) async {
+        await for (final FileSystemEntity entity in entities.handleError((
+          Object error,
+          StackTrace stackTrace,
+        ) async {
           traversalErrors++;
-          await ErrorLogService.record('LibraryController.scanStream:$path', error, stackTrace);
+          await ErrorLogService.record(
+            'LibraryController.scanStream:$path',
+            error,
+            stackTrace,
+          );
         })) {
           if (_isScanCancelled || scanId != _scanRunId) {
             shouldStop = true;
             break;
           }
+          if (traversedEntries >= _maxTraversalEntries) {
+            reachedTraversalEntryLimit = true;
+            shouldStop = true;
+            break;
+          }
+          if (traversalClock.elapsed >= _maxTraversalDuration) {
+            reachedTraversalTimeLimit = true;
+            shouldStop = true;
+            break;
+          }
+          traversedEntries += 1;
           if (entity is! File || !_isSupportedAudioFile(entity)) continue;
 
-          scannedFiles++;
-          if (scannedFiles % _progressNotifyEveryFiles == 0) {
-            _scanProgressMessage = 'Найдено $foundAudioFiles треков • проверено $scannedFiles файлов';
-            notifyListeners();
-          }
-
-          if (scannedFiles > _maxAudioFilesPerScan) {
+          final String normalizedPath = normalizeLocalTrackPath(entity.path);
+          if (candidateFiles.containsKey(normalizedPath)) continue;
+          if (candidateFiles.length >= _maxAudioFilesPerScan) {
             reachedLimit = true;
             shouldStop = true;
             break;
           }
+          candidateFiles[normalizedPath] = entity;
+          scannedFiles = candidateFiles.length;
+          final int elapsedMs = progressClock.elapsedMilliseconds;
+          if (scannedFiles - lastProgressNotificationCount >= 100 &&
+              elapsedMs - lastProgressNotificationMs >= 200) {
+            lastProgressNotificationCount = scannedFiles;
+            lastProgressNotificationMs = elapsedMs;
+            _scanProgressMessage = 'Подготовлено $scannedFiles аудиофайлов...';
+            notifyListeners();
+          }
+        }
+      }
+
+      Future<_LocalScanResult> processCandidate(File entity) async {
+        try {
+          final FileStat stat = await entity.stat();
+          final int fileSize = stat.size;
+          if (fileSize <= 0) {
+            return (
+              track: null,
+              oldId: null,
+              metadataError: false,
+              fileError: false,
+              reusedMetadata: false,
+            );
+          }
+
+          final String fileName = _getFileNameWithoutExtension(entity.path);
+          final String normalizedPath = normalizeLocalTrackPath(entity.path);
+          final String id = stableLocalTrackId(entity.path);
+          final Track? existing =
+              existingById[id] ?? existingByPath[normalizedPath];
+          final int modifiedAtMs = stat.modified.millisecondsSinceEpoch;
+          final bool artworkStillExists =
+              existing?.artworkPath == null ||
+              await File(existing!.artworkPath!).exists();
+          final bool canReuseMetadata =
+              existing != null &&
+              existing.sourceFileSizeBytes == fileSize &&
+              existing.sourceModifiedAtMs == modifiedAtMs &&
+              artworkStillExists;
+
+          if (canReuseMetadata) {
+            return (
+              track: Track(
+                id: id,
+                title: existing.title,
+                artist: existing.artist,
+                album: existing.album,
+                duration: existing.duration,
+                filePath: entity.path,
+                artworkPath: existing.artworkPath,
+                artworkUrl: existing.artworkUrl,
+                catalogId: existing.catalogId,
+                isLiked: existing.isLiked,
+                lastPlayed: existing.lastPlayed,
+                isLocal: true,
+                isDownloaded: existing.isDownloaded,
+                isStoredOnServer: existing.isStoredOnServer,
+                sourceFileSizeBytes: fileSize,
+                sourceModifiedAtMs: modifiedAtMs,
+              ),
+              oldId: existing.id == id ? null : existing.id,
+              metadataError: false,
+              fileError: false,
+              reusedMetadata: true,
+            );
+          }
+
+          String title = existing?.title ?? fileName;
+          String artist = existing?.artist ?? 'Неизвестный исполнитель';
+          String? album = existing?.album;
+          Duration? duration = existing?.duration;
+          String? artworkPath;
+          var metadataFailed = false;
 
           try {
-            final FileStat stat = await entity.stat();
-            final int fileSize = stat.size;
-            if (fileSize <= 0) continue;
+            final AudioMetadata metadata = await _metadataReader(
+              entity.path,
+            ).timeout(const Duration(seconds: 8));
+            title = metadata.title?.isNotEmpty == true
+                ? metadata.title!
+                : fileName;
+            artist = metadata.artist?.isNotEmpty == true
+                ? metadata.artist!
+                : 'Неизвестный исполнитель';
+            album = metadata.album;
+            duration = metadata.durationMs == null
+                ? null
+                : Duration(milliseconds: metadata.durationMs!);
 
-            final String fileName = _getFileNameWithoutExtension(entity.path);
-            final String id = _stableTrackId(entity.path, fileSize, stat.modified);
-            final String uniqueKey = '${entity.path.toLowerCase()}-$fileSize';
-
-            if (uniqueTracks.containsKey(uniqueKey)) continue;
-            foundAudioFiles++;
-
-            String title = fileName;
-            String artist = 'Неизвестный исполнитель';
-            String? album;
-            String? artworkPath;
-
-            try {
-              final Metadata metadata = await MetadataGod.readMetadata(
-                file: entity.path,
-              ).timeout(const Duration(seconds: 8));
-              title = metadata.title?.isNotEmpty == true ? metadata.title! : fileName;
-              artist = metadata.artist?.isNotEmpty == true
-                  ? metadata.artist!
-                  : 'Неизвестный исполнитель';
-              album = metadata.album;
-
-              final Picture? picture = metadata.picture;
-              if (picture != null && picture.data.isNotEmpty) {
-                final File artworkFile = File('${artworkDir.path}/$id.jpg');
-                if (!await artworkFile.exists()) {
-                  await artworkFile.writeAsBytes(picture.data, flush: false);
-                }
-                artworkPath = artworkFile.path;
+            final List<int>? picture = metadata.picture;
+            if (picture != null && picture.isNotEmpty) {
+              final File artworkFile = File('${artworkDir.path}/$id.jpg');
+              if (!await artworkFile.exists()) {
+                await artworkFile.writeAsBytes(picture, flush: false);
               }
-            } catch (e, stackTrace) {
-              metadataErrors++;
-              await ErrorLogService.record('LibraryController.metadata', e, stackTrace);
+              artworkPath = artworkFile.path;
+            }
+          } catch (e, stackTrace) {
+            metadataFailed = true;
+            await ErrorLogService.record(
+              'LibraryController.metadata',
+              e,
+              stackTrace,
+            );
+            if (existing == null) {
               final List<String> parts = fileName.split(' - ');
               if (parts.length > 1) {
                 artist = parts.first.trim();
                 title = parts.sublist(1).join(' - ').trim();
               }
             }
+          }
 
-            final Track? existing = existingById[id];
-            uniqueTracks[uniqueKey] = Track(
+          return (
+            track: Track(
               id: id,
               title: title,
               artist: artist,
               album: album,
+              duration: duration,
               filePath: entity.path,
               artworkPath: artworkPath ?? existing?.artworkPath,
+              artworkUrl: existing?.artworkUrl,
+              catalogId: existing?.catalogId,
               isLiked: existing?.isLiked ?? false,
               lastPlayed: existing?.lastPlayed,
-            );
-          } catch (e, stackTrace) {
-            traversalErrors++;
-            await ErrorLogService.record('LibraryController.file', e, stackTrace);
-          }
+              isLocal: true,
+              isDownloaded: existing?.isDownloaded ?? false,
+              isStoredOnServer: existing?.isStoredOnServer ?? false,
+              sourceFileSizeBytes: metadataFailed ? null : fileSize,
+              sourceModifiedAtMs: metadataFailed ? null : modifiedAtMs,
+            ),
+            oldId: existing != null && existing.id != id ? existing.id : null,
+            metadataError: metadataFailed,
+            fileError: false,
+            reusedMetadata: false,
+          );
+        } catch (e, stackTrace) {
+          await ErrorLogService.record('LibraryController.file', e, stackTrace);
+          return (
+            track: null,
+            oldId: null,
+            metadataError: false,
+            fileError: true,
+            reusedMetadata: false,
+          );
         }
       }
 
+      lastProgressNotificationCount = 0;
+      lastProgressNotificationMs = progressClock.elapsedMilliseconds;
+      final List<_LocalScanResult>
+      scanResults = await boundedConcurrentMap<File, _LocalScanResult>(
+        candidateFiles.values.toList(growable: false),
+        maxConcurrent: _metadataConcurrency,
+        shouldContinue: () =>
+            !_isScanCancelled &&
+            scanId == _scanRunId &&
+            scanAccountId == _accountId,
+        operation: processCandidate,
+        onCompleted: (int completed, int total) {
+          final int elapsedMs = progressClock.elapsedMilliseconds;
+          final bool countDue = completed - lastProgressNotificationCount >= 50;
+          final bool timeDue = elapsedMs - lastProgressNotificationMs >= 200;
+          if ((completed == total || (countDue && timeDue)) &&
+              scanId == _scanRunId &&
+              scanAccountId == _accountId) {
+            lastProgressNotificationCount = completed;
+            lastProgressNotificationMs = elapsedMs;
+            _scanProgressMessage =
+                'Обработано $completed из $total аудиофайлов';
+            notifyListeners();
+          }
+        },
+      );
+      for (final _LocalScanResult result in scanResults) {
+        if (result.fileError) traversalErrors += 1;
+        if (result.metadataError) metadataErrors += 1;
+        if (result.reusedMetadata) reusedMetadataFiles += 1;
+        final Track? track = result.track;
+        if (track == null) continue;
+        foundAudioFiles += 1;
+        uniqueTracks[normalizeLocalTrackPath(track.filePath)] = track;
+        if (result.oldId != null) idAliases[result.oldId!] = track.id;
+      }
+
+      if (scanId != _scanRunId || scanAccountId != _accountId) return;
+      if (_isScanCancelled) {
+        // A cancelled scan is transactional from the controller's point of
+        // view: native reads that had already started are drained, but their
+        // partial result never replaces the last complete library snapshot.
+        _lastError = 'Сканирование остановлено';
+        _scanProgressMessage = null;
+        return;
+      }
+
       final bool completeScan =
-          !_isScanCancelled && !reachedLimit && traversalErrors == 0;
+          !reachedLimit &&
+          !reachedTraversalEntryLimit &&
+          !reachedTraversalTimeLimit &&
+          traversalErrors == 0;
       final Map<String, Track> mergedTracks = <String, Track>{
         for (final Track track in uniqueTracks.values) track.id: track,
       };
+      // A device scan only owns local discoveries. Server-catalog entries must
+      // survive a successful scan just as they survive a partial one.
+      for (final Track track in _tracks.where((Track item) => !item.isLocal)) {
+        mergedTracks.putIfAbsent(track.id, () => track);
+      }
       if (!completeScan) {
         // При частичном/ошибочном обходе сохраняем ранее известные записи:
         // отсутствие файла в таком проходе ещё не означает, что он удалён.
@@ -305,16 +972,42 @@ class LibraryController extends ChangeNotifier {
         }
       }
       _tracks = mergedTracks.values.toList()
-        ..sort((Track a, Track b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+        ..sort(
+          (Track a, Track b) =>
+              a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+
+      if (idAliases.isNotEmpty) {
+        migratePlaylistTrackIds(_playlists, idAliases);
+        final String? selectedId = currentTrack?.id;
+        _currentPlaylist = List<Track>.unmodifiable(
+          _currentPlaylist.map((Track track) {
+            final String migratedId = idAliases[track.id] ?? track.id;
+            return mergedTracks[migratedId] ?? track;
+          }),
+        );
+        _playlistRevision += 1;
+        if (selectedId != null) {
+          final String migratedSelectedId = idAliases[selectedId] ?? selectedId;
+          _currentTrackIndex = _currentPlaylist.indexWhere(
+            (Track track) => track.id == migratedSelectedId,
+          );
+        }
+      }
 
       if (completeScan) {
         await _deleteOrphanedArtwork(artworkDir);
       }
 
-      if (_isScanCancelled) {
-        _lastError = 'Сканирование остановлено';
-      } else if (reachedLimit) {
-        _lastError = 'Сканирование остановлено после $_maxAudioFilesPerScan аудиофайлов';
+      if (reachedLimit) {
+        _lastError =
+            'Сканирование остановлено после $_maxAudioFilesPerScan аудиофайлов';
+      } else if (reachedTraversalEntryLimit) {
+        _lastError =
+            'Сканирование остановлено после $_maxTraversalEntries элементов файловой системы';
+      } else if (reachedTraversalTimeLimit) {
+        _lastError =
+            'Сканирование остановлено по лимиту времени. Уже найденные треки сохранены';
       } else if (_tracks.isEmpty) {
         _lastError = traversalErrors > 0
             ? 'Музыка не найдена. Некоторые папки были недоступны.'
@@ -329,17 +1022,29 @@ class LibraryController extends ChangeNotifier {
           ? null
           : 'Готово: найдено ${_tracks.length} треков';
 
-      debugPrint('[LibraryController] Scan complete: ${_tracks.length} tracks found, traversalErrors=$traversalErrors, metadataErrors=$metadataErrors, reachedLimit=$reachedLimit, cancelled=$_isScanCancelled');
-      await _saveToStorage();
+      debugPrint(
+        '[LibraryController] Scan complete: ${_tracks.length} tracks found, '
+        'entries=$traversedEntries candidates=$scannedFiles '
+        'audio=$foundAudioFiles reused=$reusedMetadataFiles '
+        'traversalErrors=$traversalErrors metadataErrors=$metadataErrors '
+        'audioLimit=$reachedLimit entryLimit=$reachedTraversalEntryLimit '
+        'timeLimit=$reachedTraversalTimeLimit cancelled=$_isScanCancelled',
+      );
+      await _replaceStoredAccount();
     } catch (e, stackTrace) {
       _lastError = 'Ошибка сканирования музыки';
       _scanProgressMessage = null;
       debugPrint('[LibraryController] Error scanning music: $e');
-      await ErrorLogService.record('LibraryController.scanLocalMusic', e, stackTrace);
+      await ErrorLogService.record(
+        'LibraryController.scanLocalMusic',
+        e,
+        stackTrace,
+      );
     } finally {
       if (scanId == _scanRunId) {
         _isLoading = false;
-        if (_scanProgressMessage != null && !_scanProgressMessage!.startsWith('Готово')) {
+        if (_scanProgressMessage != null &&
+            !_scanProgressMessage!.startsWith('Готово')) {
           _scanProgressMessage = null;
         }
         notifyListeners();
@@ -359,32 +1064,36 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> toggleLike(String trackId) async {
     final Track? track = _tracks.cast<Track?>().firstWhere(
-          (Track? t) => t?.id == trackId,
-          orElse: () => null,
-        );
+      (Track? t) => t?.id == trackId,
+      orElse: () => null,
+    );
     if (track != null) {
       track.isLiked = !track.isLiked;
-      await _saveToStorage();
+      if (_currentPlaylist.any((Track item) => item.id == trackId)) {
+        _playlistRevision += 1;
+      }
+      await _saveTrack(track);
       notifyListeners();
     }
   }
 
   Future<void> markAsPlayed(String trackId) async {
     final Track? track = _tracks.cast<Track?>().firstWhere(
-          (Track? t) => t?.id == trackId,
-          orElse: () => null,
-        );
+      (Track? t) => t?.id == trackId,
+      orElse: () => null,
+    );
     if (track != null) {
       track.lastPlayed = DateTime.now();
-      await _saveToStorage();
+      await _saveTrack(track);
       notifyListeners();
     }
   }
 
   // Установить текущий плейлист и трек
   void setCurrentPlaylist(List<Track> playlist, String trackId) {
-    _currentPlaylist = playlist;
+    _currentPlaylist = List<Track>.unmodifiable(playlist);
     _currentTrackIndex = playlist.indexWhere((Track t) => t.id == trackId);
+    _playlistRevision += 1;
     notifyListeners();
   }
 
@@ -420,8 +1129,9 @@ class LibraryController extends ChangeNotifier {
 
   // Очистить текущий плейлист
   void clearCurrentPlaylist() {
-    _currentPlaylist = <Track>[];
+    _currentPlaylist = const <Track>[];
     _currentTrackIndex = -1;
+    _playlistRevision += 1;
     notifyListeners();
   }
 
@@ -432,25 +1142,24 @@ class LibraryController extends ChangeNotifier {
       trackIds: <String>[],
     );
     _playlists.add(playlist);
-    await _saveToStorage();
+    await _savePlaylist(playlist);
     notifyListeners();
   }
 
   Future<void> addToPlaylist(String playlistId, String trackId) async {
     final Playlist? playlist = _playlists.cast<Playlist?>().firstWhere(
-          (Playlist? p) => p?.id == playlistId,
-          orElse: () => null,
-        );
+      (Playlist? p) => p?.id == playlistId,
+      orElse: () => null,
+    );
     if (playlist != null && !playlist.trackIds.contains(trackId)) {
       playlist.trackIds.add(trackId);
-      await _saveToStorage();
+      await _savePlaylist(playlist);
       notifyListeners();
     }
   }
 
   String _getFileNameWithoutExtension(String path) {
-    final String fileName = path.split('/').last;
-    return fileName.substring(0, fileName.lastIndexOf('.'));
+    return crossPlatformBasenameWithoutExtension(path);
   }
 
   Future<void> _deleteOrphanedArtwork(Directory artworkDir) async {
@@ -465,76 +1174,272 @@ class LibraryController extends ChangeNotifier {
         }
       }
     } catch (e, stackTrace) {
-      await ErrorLogService.record('LibraryController.cleanupArtwork', e, stackTrace);
+      await ErrorLogService.record(
+        'LibraryController.cleanupArtwork',
+        e,
+        stackTrace,
+      );
     }
   }
 
-  Future<void> _loadFromStorage() async {
+  Future<void> _loadFromStorage({
+    required String? accountId,
+    required int generation,
+  }) async {
+    List<Track> loadedTracks = <Track>[];
+    List<Playlist> loadedPlaylists = <Playlist>[];
+    bool loadedDurableState = false;
     try {
-      final SharedPreferences prefs = await SharedPreferences.getInstance();
-      String? tracksJson = prefs.getString('library_tracks');
-      String? playlistsJson = prefs.getString('library_playlists');
-      final String? snapshot = prefs.getString(_librarySnapshotKey) ??
-          prefs.getString(_libraryBackupKey);
-      if (snapshot != null) {
-        final Map<String, dynamic> decoded =
-            Map<String, dynamic>.from(jsonDecode(snapshot) as Map<dynamic, dynamic>);
-        tracksJson = jsonEncode(decoded['tracks'] ?? <dynamic>[]);
-        playlistsJson = jsonEncode(decoded['playlists'] ?? <dynamic>[]);
-      }
+      if (accountId != null) {
+        final LibraryAccountData stored = await _libraryStore.loadAccount(
+          accountId,
+        );
+        if (stored.exists) {
+          loadedDurableState = true;
+          loadedTracks = stored.tracks;
+          loadedPlaylists = stored.playlists;
+        } else {
+          final SharedPreferences prefs = await SharedPreferences.getInstance();
+          final ({List<Track> tracks, List<Playlist> playlists})? legacy =
+              await _readLegacyLibrary(prefs, accountId);
+          if (legacy == null) {
+            // The marker is intentional: corrupt or stale legacy keys must not
+            // be reconsidered on every startup, and an empty account is still
+            // a real durable library namespace.
+            await _libraryStore.ensureAccount(accountId);
+          } else {
+            // Import is one transaction. Legacy keys are removed only after
+            // the database confirms the complete replacement.
+            await _libraryStore.replaceAccount(
+              accountId,
+              legacy.tracks,
+              legacy.playlists,
+            );
+            loadedTracks = legacy.tracks;
+            loadedPlaylists = legacy.playlists;
+            loadedDurableState = true;
+            await _removeMigratedLegacyLibrary(prefs, accountId);
+          }
+        }
 
-      if (tracksJson != null) {
-        final List<dynamic> decoded = jsonDecode(tracksJson) as List<dynamic>;
-        _tracks = decoded.map((dynamic e) => Track.fromJson(e as Map<String, dynamic>)).toList();
-        debugPrint('[LibraryController] Loaded ${_tracks.length} tracks from storage');
-
-        // Проверяем первые 3 трека на наличие обложек (асинхронно)
-        for (int i = 0; i < _tracks.length && i < 3; i++) {
-          final Track track = _tracks[i];
-          if (track.artworkPath != null) {
-            final bool exists = await File(track.artworkPath!).exists();
-            if (!exists) debugPrint('[LibraryController] Stored artwork is missing');
+        debugPrint(
+          '[LibraryController] Loaded ${loadedTracks.length} tracks for the active account',
+        );
+        for (int i = 0; i < loadedTracks.length && i < 3; i++) {
+          final Track track = loadedTracks[i];
+          if (track.artworkPath != null &&
+              !await File(track.artworkPath!).exists()) {
+            debugPrint('[LibraryController] Stored artwork is missing');
           }
         }
       }
-
-      if (playlistsJson != null) {
-        final List<dynamic> decoded = jsonDecode(playlistsJson) as List<dynamic>;
-        _playlists = decoded.map((dynamic e) => Playlist.fromJson(e as Map<String, dynamic>)).toList();
-      }
-
-      notifyListeners();
     } catch (e, stackTrace) {
       debugPrint('[LibraryController] Error loading from storage: $e');
-      await ErrorLogService.record('LibraryController._loadFromStorage', e, stackTrace);
+      await ErrorLogService.record(
+        'LibraryController._loadFromStorage',
+        e,
+        stackTrace,
+      );
+    } finally {
+      if (generation == _accountGeneration && accountId == _accountId) {
+        if (loadedDurableState) {
+          _tracks = loadedTracks;
+          _playlists = loadedPlaylists;
+        }
+        _isInitialized = true;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> _saveToStorage() {
-    final Future<void> save = _saveQueue.then((_) => _persistSnapshot());
+  Future<({List<Track> tracks, List<Playlist> playlists})?> _readLegacyLibrary(
+    SharedPreferences prefs,
+    String accountId,
+  ) async {
+    final String primaryKey = librarySnapshotKeyForAccount(accountId);
+    final String backupKey = libraryBackupKeyForAccount(accountId);
+    final List<({String label, String? value})> scopedCandidates =
+        <({String label, String? value})>[
+          (label: 'scoped_primary', value: prefs.getString(primaryKey)),
+          (label: 'scoped_backup', value: prefs.getString(backupKey)),
+        ];
+    final ({List<Track> tracks, List<Playlist> playlists})? scoped =
+        await _decodeFirstLegacySnapshot(scopedCandidates);
+    if (scoped != null) return scoped;
+
+    final bool hasGlobalLegacy =
+        prefs.containsKey(_legacyLibrarySnapshotKey) ||
+        prefs.containsKey(_legacyLibraryBackupKey) ||
+        prefs.containsKey(_legacyTracksKey) ||
+        prefs.containsKey(_legacyPlaylistsKey);
+    if (!hasGlobalLegacy) return null;
+
+    final String accountSegment = libraryAccountStorageSegment(accountId);
+    final String? claimedBy = prefs.getString(_legacyClaimKey);
+    if (claimedBy != null && claimedBy != accountSegment) return null;
+    if (claimedBy == null) {
+      await prefs.setString(_legacyClaimKey, accountSegment);
+    }
+
+    final ({List<Track> tracks, List<Playlist> playlists})? snapshot =
+        await _decodeFirstLegacySnapshot(<({String label, String? value})>[
+          (
+            label: 'global_primary',
+            value: prefs.getString(_legacyLibrarySnapshotKey),
+          ),
+          (
+            label: 'global_backup',
+            value: prefs.getString(_legacyLibraryBackupKey),
+          ),
+        ]);
+    if (snapshot != null) return snapshot;
+
+    if (prefs.containsKey(_legacyTracksKey) ||
+        prefs.containsKey(_legacyPlaylistsKey)) {
+      try {
+        final Object tracks = jsonDecode(
+          prefs.getString(_legacyTracksKey) ?? '[]',
+        );
+        final Object playlists = jsonDecode(
+          prefs.getString(_legacyPlaylistsKey) ?? '[]',
+        );
+        if (tracks is! List || playlists is! List) {
+          throw const FormatException('Legacy library data must be lists');
+        }
+        return _decodeLegacyLists(tracks, playlists);
+      } catch (error, stackTrace) {
+        await ErrorLogService.record(
+          'LibraryController.snapshot.global_lists',
+          error,
+          stackTrace,
+        );
+      }
+    }
+    return null;
+  }
+
+  Future<({List<Track> tracks, List<Playlist> playlists})?>
+  _decodeFirstLegacySnapshot(
+    List<({String label, String? value})> candidates,
+  ) async {
+    for (final ({String label, String? value}) candidate in candidates) {
+      final String? raw = candidate.value;
+      if (raw == null) continue;
+      try {
+        final Object? parsed = jsonDecode(raw);
+        if (parsed is! Map) {
+          throw const FormatException('Library snapshot must be an object');
+        }
+        final Map<String, dynamic> decoded = Map<String, dynamic>.from(parsed);
+        if (decoded['tracks'] is! List || decoded['playlists'] is! List) {
+          throw const FormatException(
+            'Library snapshot must contain tracks and playlists lists',
+          );
+        }
+        return _decodeLegacyLists(
+          decoded['tracks'] as List<dynamic>,
+          decoded['playlists'] as List<dynamic>,
+        );
+      } catch (error, stackTrace) {
+        await ErrorLogService.record(
+          'LibraryController.snapshot.${candidate.label}',
+          error,
+          stackTrace,
+        );
+      }
+    }
+    return null;
+  }
+
+  static ({List<Track> tracks, List<Playlist> playlists}) _decodeLegacyLists(
+    List<dynamic> decodedTracks,
+    List<dynamic> decodedPlaylists,
+  ) => (
+    tracks: decodedTracks
+        .map(
+          (dynamic item) => Track.fromJson(
+            Map<String, dynamic>.from(item as Map<dynamic, dynamic>),
+          ),
+        )
+        .toList(),
+    playlists: decodedPlaylists
+        .map(
+          (dynamic item) => Playlist.fromJson(
+            Map<String, dynamic>.from(item as Map<dynamic, dynamic>),
+          ),
+        )
+        .toList(),
+  );
+
+  Future<void> _removeMigratedLegacyLibrary(
+    SharedPreferences prefs,
+    String accountId,
+  ) async {
+    await prefs.remove(librarySnapshotKeyForAccount(accountId));
+    await prefs.remove(libraryBackupKeyForAccount(accountId));
+    final String accountSegment = libraryAccountStorageSegment(accountId);
+    final String? claimedBy = prefs.getString(_legacyClaimKey);
+    if (claimedBy == null || claimedBy == accountSegment) {
+      await prefs.remove(_legacyLibrarySnapshotKey);
+      await prefs.remove(_legacyLibraryBackupKey);
+      await prefs.remove(_legacyTracksKey);
+      await prefs.remove(_legacyPlaylistsKey);
+      await prefs.remove(_legacyClaimKey);
+    }
+  }
+
+  Future<void> _saveTrack(Track track) {
+    final String? targetAccountId = _accountId;
+    if (targetAccountId == null) return Future<void>.value();
+    final Track captured = Track.fromJson(track.toJson());
+    return _queueStoreWrite(
+      'LibraryController.upsertTrack',
+      () => _libraryStore.upsertTrack(targetAccountId, captured),
+    );
+  }
+
+  Future<void> _savePlaylist(Playlist playlist) {
+    final String? targetAccountId = _accountId;
+    if (targetAccountId == null) return Future<void>.value();
+    final Playlist captured = Playlist.fromJson(playlist.toJson());
+    return _queueStoreWrite(
+      'LibraryController.upsertPlaylist',
+      () => _libraryStore.upsertPlaylist(targetAccountId, captured),
+    );
+  }
+
+  Future<void> _replaceStoredAccount() {
+    final String? targetAccountId = _accountId;
+    if (targetAccountId == null) return Future<void>.value();
+    final List<Track> capturedTracks = _tracks
+        .map((Track track) => Track.fromJson(track.toJson()))
+        .toList();
+    final List<Playlist> capturedPlaylists = _playlists
+        .map((Playlist playlist) => Playlist.fromJson(playlist.toJson()))
+        .toList();
+    return _queueStoreWrite(
+      'LibraryController.replaceAccount',
+      () => _libraryStore.replaceAccount(
+        targetAccountId,
+        capturedTracks,
+        capturedPlaylists,
+      ),
+    );
+  }
+
+  Future<void> _queueStoreWrite(
+    String context,
+    Future<void> Function() operation,
+  ) {
+    final Future<void> save = _saveQueue.then((_) async {
+      try {
+        await operation();
+      } catch (error, stackTrace) {
+        debugPrint('[LibraryController] Error saving library: $error');
+        await ErrorLogService.record(context, error, stackTrace);
+      }
+    });
     _saveQueue = save.catchError((Object _) {});
     return save;
-  }
-
-  Future<void> _persistSnapshot() async {
-    try {
-      final SharedPreferences prefs = await SharedPreferences.getInstance();
-      final String snapshot = jsonEncode(<String, dynamic>{
-        'version': 1,
-        'tracks': _tracks.map((Track t) => t.toJson()).toList(),
-        'playlists': _playlists.map((Playlist p) => p.toJson()).toList(),
-      });
-      final String? previous = prefs.getString(_librarySnapshotKey);
-      if (previous != null) {
-        await prefs.setString(_libraryBackupKey, previous);
-      }
-      await prefs.setString(_librarySnapshotKey, snapshot);
-      // Удаляем legacy-ключи только после успешной записи snapshot.
-      await prefs.remove('library_tracks');
-      await prefs.remove('library_playlists');
-    } catch (e, stackTrace) {
-      debugPrint('[LibraryController] Error saving to storage: $e');
-      await ErrorLogService.record('LibraryController._saveToStorage', e, stackTrace);
-    }
   }
 }

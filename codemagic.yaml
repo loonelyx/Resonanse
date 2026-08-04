@@ -4,67 +4,42 @@ workflows:
     instance_type: linux_x2
     environment:
       flutter: stable
+      android_signing:
+        - resonanse_release
     scripts:
-      - name: Install Rust
-        script: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-          source $HOME/.cargo/env
       - name: Get Flutter dependencies
         script: |
           flutter --version
           flutter pub get
       - name: Analyze and test
         script: |
+          dart format --output=none --set-exit-if-changed lib test
           flutter analyze
           flutter test
           cd server
           npm ci
+          npm run lint
           npm test
-      - name: Build Android APK
+          npm audit --audit-level=high
+      - name: Build signed Android APK
         script: |
-          source $HOME/.cargo/env
+          cd server
+          RESONANSE_RELEASE_RISK_MODE=owner_accepted \
+          RESONANSE_CATALOG_RELEASE_ENABLED=true \
+            npm run release:gate
+          cd ..
           test -n "$API_BASE_URL"
           test -n "$WS_URL"
+          test -f "$CM_KEYSTORE_PATH"
+          test -n "$CM_KEYSTORE_PASSWORD"
+          test -n "$CM_KEY_ALIAS"
+          test -n "$CM_KEY_PASSWORD"
           flutter build apk --release \
             --dart-define=API_BASE_URL="$API_BASE_URL" \
             --dart-define=WS_URL="$WS_URL"
+          sha256sum build/app/outputs/flutter-apk/app-release.apk \
+            > build/app/outputs/flutter-apk/app-release.apk.sha256
     artifacts:
-      - build/app/outputs/flutter-apk/*.apk
-
-  ios-workflow:
-    name: iOS Build
-    instance_type: mac_mini_m2
-    environment:
-      flutter: stable
-      xcode: latest
-    scripts:
-      - name: Install Rust
-        script: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-          source $HOME/.cargo/env
-      - name: Get Flutter dependencies
-        script: |
-          flutter --version
-          flutter pub get
-      - name: Analyze and test
-        script: |
-          flutter analyze
-          flutter test
-          cd server
-          npm ci
-          npm test
-      - name: Install CocoaPods dependencies
-        script: |
-          cd ios
-          pod install
-          cd ..
-      - name: Build iOS
-        script: |
-          source $HOME/.cargo/env
-          test -n "$API_BASE_URL"
-          test -n "$WS_URL"
-          flutter build ios --release --no-codesign \
-            --dart-define=API_BASE_URL="$API_BASE_URL" \
-            --dart-define=WS_URL="$WS_URL"
-    artifacts:
-      - build/ios/iphoneos/Runner.app
+      - build/app/outputs/flutter-apk/app-release.apk
+      - build/app/outputs/flutter-apk/app-release.apk.sha256
+      - build/app/outputs/mapping/release/mapping.txt

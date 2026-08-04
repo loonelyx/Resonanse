@@ -1,0 +1,14 @@
+{
+  "status": "PENDING",
+  "catalogReleaseEnabled": false,
+  "soundCloudOfficialApiApproved": false,
+  "soundCloudPublicWebApproved": false,
+  "downloadApproved": false,
+  "persistentStorageApproved": false,
+  "transcodingApproved": false,
+  "externalFfmpegBuildReviewed": false,
+  "approvedBy": "",
+  "approvedAt": "",
+  "reviewReference": "",
+  "notes": "Keep every catalog operation release-disabled until a scoped decision is signed."
+}

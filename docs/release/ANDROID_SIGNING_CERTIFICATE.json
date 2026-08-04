@@ -1,0 +1,15 @@
+{
+  "alias": "resonanse_release",
+  "certificateSubject": "CN=Resonanse Android Release, OU=Mobile, O=Resonanse, L=Saratov, ST=Saratov, C=RU",
+  "certificateSha256": "29fc301b471ffafd3693e35f7a8cfe76118b8318ff089d5d84f5ddc29c483b9a",
+  "certificateSha1": "0051ed24bf31719d74c778a4537e4253003b103c",
+  "publicKeySha256": "28e984dfef555cb0ff164a2a603c63d01cf90844d6c8e1c65be24c31f1bd37f1",
+  "keyAlgorithm": "RSA",
+  "keySizeBits": 4096,
+  "signatureAlgorithm": "SHA256withRSA",
+  "validFrom": "2026-08-04T17:57:22+04:00",
+  "validUntil": "2053-12-20T17:57:22+04:00",
+  "localKeystorePath": "C:\\Users\\Max\\.resonanse-release\\resonanse-release.p12",
+  "credentialStorage": "Windows DPAPI, current user and machine",
+  "containsSecrets": false
+}

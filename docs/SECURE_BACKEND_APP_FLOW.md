@@ -16,13 +16,9 @@ flutter build apk \
   --dart-define=WS_URL=wss://api.example.com
 ```
 
-```bash
-flutter build ipa \
-  --dart-define=API_BASE_URL=https://api.example.com \
-  --dart-define=WS_URL=wss://api.example.com
-```
-
-`API_BASE_URL` и `WS_URL` не должны быть IP VPS.
+`API_BASE_URL` и `WS_URL` не должны быть IP VPS. iOS сейчас не входит в
+подтверждённую support matrix; не используйте `flutter build ipa` как
+production-инструкцию до реализации и device-проверки всех platform channels.
 
 ## Network model
 
@@ -38,15 +34,30 @@ The VPS should accept traffic only from the proxy/WAF.
 ## App backend protections currently implemented
 
 - No hardcoded LAN/VPS IP in `api_config.dart`.
-- HTTP client sends Resonanse protocol headers.
-- WebSocket client sends Resonanse protocol headers.
+- HTTP/WS client sends Resonanse protocol headers. Это compatibility markers,
+  а не аутентификация: их может повторить любой клиент.
 - Server can require proxy-injected `x-resonanse-edge-secret` via `RESONANSE_EDGE_SECRET`.
-- Server rejects generic HTTP/WS clients without Resonanse protocol headers.
+- Server скрывает API за `404` без protocol headers, но это не security boundary.
 - Direct `/uploads` static serving is disabled.
-- Uploaded tracks are returned as short-lived signed `/media/:token/:filename` URLs.
+- Room uploads возвращаются как bearer `/media/:token/:filename` URL. Они не
+  подписаны HMAC и имеют абсолютный TTL 12 часов; GET не продлевает срок.
+- Catalog media использует отдельный HMAC-signed URL.
+- Room и catalog media URL не доверяют request `Host`: production использует
+  canonical HTTPS `RESONANSE_PUBLIC_BASE_URL`, dev/LAN — local socket address.
 - `/rooms` does not expose current track URLs.
 - Server logs do not include chat text or full track URLs.
 - Upload requires room upload token and leader status.
+- Room create/join/control/chat работают fail closed при SQLite failure. Control
+  публикуется только после записи, automatic leadership succession транзакционна,
+  а неоднозначная lifecycle-ошибка закрывает и карантинит runtime комнаты.
+- SQLite работает в WAL (`FULL` synchronous в production), каждый process
+  удерживает ownership lock, periodic/shutdown checkpoint задокументированы.
+  Online backup использует SQLite Backup API; checksum/integrity/FK/schema и
+  offline media bundle/restore проверяются CLI и regression tests. Runbook:
+  `server/BACKUP_RESTORE.md`.
+- Production public signup запрещён. `invite` mode принимает только one-time
+  HMAC-stored code; login/recovery/signup ограничиваются persistent SQLite
+  buckets по keyed username/IP digest до запуска bcrypt.
 
 ## Important note about `RESONANSE_EDGE_SECRET`
 
@@ -58,9 +69,35 @@ If direct app requests include this secret, it can be extracted from APK/IPA.
 
 ## Server environment variables
 
-- `RESONANSE_EDGE_SECRET` — optional shared secret between proxy and backend origin.
-- `RESONANSE_ALLOWED_ORIGINS` — comma-separated CORS origins for web/edge clients.
-- `TRUST_PROXY_HOPS` — Express trusted proxy hops, default `1`.
+- `RESONANSE_EDGE_SECRET` — shared secret минимум 32 bytes между proxy и backend
+  origin; обязателен при `NODE_ENV=production`.
+- `RESONANSE_ALLOWED_ORIGINS` — comma-separated CORS origins; непустое значение
+  обязательно при `NODE_ENV=production`. CORS не аутентифицирует native clients.
+- `RESONANSE_PUBLIC_BASE_URL` — canonical HTTPS media origin; обязателен в production.
+- `RESONANSE_AUTH_ABUSE_SECRET` — отдельный HMAC secret минимум 32 bytes для
+  persistent auth buckets и invite hashes; обязателен в production.
+- `RESONANSE_SIGNUP_MODE` — production `disabled` или `invite`; значение
+  `public` в production отклоняется при startup. В invite mode обязательны
+  `RESONANSE_SIGNUP_INVITES` с one-time codes длиной не менее 24 символов.
+- Поддерживается один production reverse proxy: `TRUST_PROXY_HOPS=1`, backend
+  bindится только на private/loopback address (default `127.0.0.1`). Proxy обязан
+  overwrite-ить XFF одним IP и выставлять HTTPS proto; backend отклоняет appended
+  XFF, `Forwarded` и `X-Real-IP`. Reference —
+  `server/deploy/nginx-resonanse.conf.example`.
+
+## Current release gate
+
+Production startup guards не делают сервер production-ready автоматически.
+Strict release gate сохраняет fail-closed `APPROVED` mode; неофициальный release
+явно использует проверяемый `owner_accepted` record и не превращает его в legal
+approval.
+Room create/join races, initial leader hijack, legacy SQLite migration,
+unauthenticated WS slot exhaustion, upload quota/transaction isolation и
+fail-open room persistence и persistent auth abuse controls уже закрыты. До
+публикации остаются реальный HTTPS/WSS endpoint, live WAF/CDN/DDoS policy,
+автоматизация encrypted off-host backup/retention, deployment/rollback,
+privacy/legal/moderation gaps, real-device soak и независимый security review из
+[полного аудита](../AUDIT.md).
 
 ## Object storage
 

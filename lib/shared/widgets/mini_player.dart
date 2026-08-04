@@ -7,196 +7,316 @@ import 'package:provider/provider.dart';
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/local_player_controller.dart';
+import '../../core/utils/url_utils.dart';
 import '../../features/rooms/room_controller.dart';
 import 'blurred_container.dart';
-import 'full_player_screen.dart';
+
+typedef _MiniPlayerVisualState = ({
+  bool showRoomPlayer,
+  bool showLocalPlayer,
+  String? artworkPath,
+  String trackName,
+  String subtitle,
+  bool roomLeader,
+  bool roomConnected,
+  bool roomDisplayPlaying,
+  bool localPlayWhenReady,
+  String progressSourceKey,
+});
 
 class MiniPlayer extends StatefulWidget {
-  const MiniPlayer({super.key});
+  const MiniPlayer({required this.onOpenFullPlayer, super.key});
+
+  final VoidCallback onOpenFullPlayer;
 
   @override
   State<MiniPlayer> createState() => _MiniPlayerState();
 }
 
 class _MiniPlayerState extends State<MiniPlayer> {
+  Future<void> _togglePlayback({
+    required bool showRoomPlayer,
+    required RoomController roomController,
+    required LocalPlayerController localPlayer,
+  }) async {
+    if (showRoomPlayer) {
+      roomController.togglePlayback();
+    } else {
+      await AudioPlayerService.instance.toggleLocalPlayback();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Consumer2<RoomController, LocalPlayerController>(
-      builder: (BuildContext context, RoomController roomController, LocalPlayerController localPlayer, Widget? child) {
-        // Приоритет: если есть активная комната, показываем room player
-        // Иначе показываем local player если есть трек
-        final bool showRoomPlayer = roomController.hasActiveRoom;
-        final bool showLocalPlayer = !showRoomPlayer && localPlayer.hasTrack;
-
-        if (!showRoomPlayer && !showLocalPlayer) {
-          return const SizedBox.shrink();
-        }
-
-        final String? artworkPath = showRoomPlayer
-            ? roomController.currentTrackArtworkPath
-            : localPlayer.currentArtworkPath;
-
-        final String trackName = showRoomPlayer
-            ? (roomController.currentTrackTitle ??
-               (roomController.currentTrackUrl != null
-                ? _trackLabelFromUrl(roomController.currentTrackUrl!)
-                : 'Ничего не играет'))
-            : (localPlayer.currentTitle ?? 'Ничего не играет');
-
-        final String subtitle = showRoomPlayer
-            ? (roomController.currentTrackArtist ?? roomController.activeRoomName ?? '')
-            : (localPlayer.currentArtist ?? '');
-
-        return Semantics(
-          button: true,
-          label: 'Открыть плеер. $trackName${subtitle.isEmpty ? '' : ', $subtitle'}',
-          child: GestureDetector(
-            onTap: () {
-            Navigator.of(context).push(
-              PageRouteBuilder<void>(
-                pageBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
-                  return const FullPlayerScreen();
-                },
-                transitionsBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
-                  const Offset begin = Offset(0.0, 1.0);
-                  const Offset end = Offset.zero;
-                  const Cubic curve = Curves.easeInOut;
-
-                  final Animatable<Offset> tween = Tween<Offset>(begin: begin, end: end).chain(CurveTween(curve: curve));
-                  final Animation<Offset> offsetAnimation = animation.drive(tween);
-
-                  return SlideTransition(
-                    position: offsetAnimation,
-                    child: child,
-                  );
-                },
-              ),
+    return Selector2<
+      RoomController,
+      LocalPlayerController,
+      _MiniPlayerVisualState
+    >(
+      selector:
+          (
+            BuildContext context,
+            RoomController roomController,
+            LocalPlayerController localPlayer,
+          ) {
+            final bool showRoomPlayer = roomController.hasActiveRoom;
+            final bool showLocalPlayer =
+                !showRoomPlayer && localPlayer.hasTrack;
+            final String? roomTrackUrl = roomController.currentTrackUrl;
+            return (
+              showRoomPlayer: showRoomPlayer,
+              showLocalPlayer: showLocalPlayer,
+              artworkPath: showRoomPlayer
+                  ? roomController.currentTrackArtworkPath
+                  : localPlayer.currentArtworkPath,
+              trackName: showRoomPlayer
+                  ? (roomController.currentTrackTitle ??
+                        (roomTrackUrl != null
+                            ? trackLabelFromUrl(roomTrackUrl)
+                            : 'Ничего не играет'))
+                  : (localPlayer.currentTitle ?? 'Ничего не играет'),
+              subtitle: showRoomPlayer
+                  ? (roomController.currentTrackArtist ??
+                        roomController.activeRoomName ??
+                        '')
+                  : (localPlayer.currentArtist ?? ''),
+              roomLeader: roomController.isRoomLeader,
+              roomConnected: roomController.isConnected,
+              roomDisplayPlaying: roomController.displayIsPlaying,
+              localPlayWhenReady: localPlayer.playWhenReady,
+              progressSourceKey: showRoomPlayer
+                  ? 'room:${roomTrackUrl ?? 'none'}'
+                  : 'local:${localPlayer.currentTrackId ?? 'none'}',
             );
           },
-            child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: BlurredContainer(
-                sigma: UIConstants.blurSigma,
-                opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
-                  width: UIConstants.borderWidth,
-                ),
-                child: SizedBox(
-                  height: 72,
-                  child: Stack(
-                    children: <Widget>[
-                      // Прогресс-бар как фон всего мини-плеера
-                      Positioned.fill(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
-                          child: _SmoothProgressBackground(
-                            showRoomPlayer: showRoomPlayer,
-                            roomController: roomController,
-                            localPlayer: localPlayer,
+      builder:
+          (
+            BuildContext context,
+            _MiniPlayerVisualState visualState,
+            Widget? child,
+          ) {
+            if (!visualState.showRoomPlayer && !visualState.showLocalPlayer) {
+              return const SizedBox.shrink();
+            }
+
+            final RoomController roomController = context
+                .read<RoomController>();
+            final LocalPlayerController localPlayer = context
+                .read<LocalPlayerController>();
+            final bool playbackControlEnabled =
+                !visualState.showRoomPlayer ||
+                (visualState.roomConnected && visualState.roomLeader);
+
+            return Semantics(
+              button: true,
+              label:
+                  'Открыть плеер. ${visualState.trackName}'
+                  '${visualState.subtitle.isEmpty ? '' : ', ${visualState.subtitle}'}',
+              child: GestureDetector(
+                onTap: widget.onOpenFullPlayer,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: DecoratedBox(
+                    key: const ValueKey<String>('mini-player-elevation'),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(
+                        UIConstants.borderRadiusMedium,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.14),
+                          blurRadius: 14,
+                          spreadRadius: -4,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(
+                        UIConstants.borderRadiusMedium,
+                      ),
+                      child: BlurredContainer(
+                        sigma: UIConstants.blurSigma,
+                        opacity: UIConstants.blurOpacity,
+                        borderRadius: BorderRadius.circular(
+                          UIConstants.borderRadiusMedium,
+                        ),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.05),
+                          width: UIConstants.borderWidth,
+                        ),
+                        child: SizedBox(
+                          height: 72,
+                          child: Stack(
+                            children: <Widget>[
+                              // Лёгкая нижняя тень отделяет стекло от шейдера.
+                              const Positioned.fill(
+                                child: IgnorePointer(
+                                  child: DecoratedBox(
+                                    key: ValueKey<String>(
+                                      'mini-player-bottom-shade',
+                                    ),
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: <Color>[
+                                          Color(0x00000000),
+                                          Color(0x03000000),
+                                          Color(0x0C000000),
+                                        ],
+                                        stops: <double>[0, 0.68, 1],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              // Прогресс-бар как фон всего мини-плеера.
+                              Positioned.fill(
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(12),
+                                  child: _SmoothProgressBackground(
+                                    showRoomPlayer: visualState.showRoomPlayer,
+                                    sourceKey: visualState.progressSourceKey,
+                                    roomController: roomController,
+                                    localPlayer: localPlayer,
+                                  ),
+                                ),
+                              ),
+                              // Контент
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  10,
+                                  12,
+                                  10,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    // Обложка
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: Container(
+                                        width: 50,
+                                        height: 50,
+                                        decoration: BoxDecoration(
+                                          color: Colors.white.withValues(
+                                            alpha: 0.1,
+                                          ),
+                                        ),
+                                        child: visualState.artworkPath != null
+                                            ? Image.file(
+                                                File(visualState.artworkPath!),
+                                                fit: BoxFit.cover,
+                                                width: 50,
+                                                height: 50,
+                                                errorBuilder:
+                                                    (
+                                                      BuildContext context,
+                                                      Object error,
+                                                      StackTrace? stackTrace,
+                                                    ) => _buildArtworkFallback(
+                                                      context,
+                                                    ),
+                                              )
+                                            : _buildArtworkFallback(context),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    // Название трека и комнаты
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          _ScrollingTextLine(
+                                            text: visualState.trackName,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodyMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w500,
+                                                  color: Colors.white,
+                                                ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          _ScrollingTextLine(
+                                            text: visualState.subtitle,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall
+                                                ?.copyWith(
+                                                  color: Colors.white60,
+                                                  fontSize: 12,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    // Play/Pause кнопка
+                                    IconButton(
+                                      tooltip:
+                                          visualState.showRoomPlayer &&
+                                              !visualState.roomLeader
+                                          ? 'Управляет лидер комнаты'
+                                          : (visualState.showRoomPlayer
+                                                ? (visualState
+                                                          .roomDisplayPlaying
+                                                      ? 'Пауза'
+                                                      : 'Воспроизвести')
+                                                : (visualState
+                                                          .localPlayWhenReady
+                                                      ? 'Пауза'
+                                                      : 'Воспроизвести')),
+                                      icon: Icon(
+                                        visualState.showRoomPlayer
+                                            ? (visualState.roomDisplayPlaying
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded)
+                                            : (visualState.localPlayWhenReady
+                                                  ? Icons.pause_rounded
+                                                  : Icons.play_arrow_rounded),
+                                        size: 40,
+                                      ),
+                                      // Material's inherited IconButton color is
+                                      // intentionally muted in this theme. The
+                                      // primary playback action uses the same
+                                      // clean white accent as the rest of the
+                                      // player controls.
+                                      style: IconButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        disabledForegroundColor: Colors.white38,
+                                      ),
+                                      onPressed: !playbackControlEnabled
+                                          ? null
+                                          : () => _togglePlayback(
+                                              showRoomPlayer:
+                                                  visualState.showRoomPlayer,
+                                              roomController: roomController,
+                                              localPlayer: localPlayer,
+                                            ),
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 50,
+                                        minHeight: 50,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                      // Контент
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                        child: Row(
-                          children: <Widget>[
-                            // Обложка
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Container(
-                                width: 50,
-                                height: 50,
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.1),
-                                ),
-                                child: artworkPath != null
-                                    ? Image.file(
-                                        File(artworkPath),
-                                        fit: BoxFit.cover,
-                                        width: 50,
-                                        height: 50,
-                                        errorBuilder: (BuildContext context, Object error, StackTrace? stackTrace) =>
-                                            _buildArtworkFallback(context),
-                                      )
-                                    : _buildArtworkFallback(context),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            // Название трека и комнаты
-                            Expanded(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  _ScrollingTextLine(
-                                    text: trackName,
-                                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                          fontWeight: FontWeight.w500,
-                                          color: Colors.white,
-                                        ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  _ScrollingTextLine(
-                                    text: subtitle,
-                                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                          color: Colors.white60,
-                                          fontSize: 12,
-                                        ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            // Play/Pause кнопка
-                            IconButton(
-                              tooltip: showRoomPlayer
-                                  ? (roomController.isPlaying ? 'Пауза' : 'Воспроизвести')
-                                  : (localPlayer.isPlaying ? 'Пауза' : 'Воспроизвести'),
-                              icon: Icon(
-                                showRoomPlayer
-                                    ? (roomController.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded)
-                                    : (localPlayer.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
-                                size: 40,
-                              ),
-                              onPressed: () async {
-                                if (showRoomPlayer) {
-                                  if (roomController.isPlaying) {
-                                    roomController.pause();
-                                  } else if (roomController.currentTrackUrl != null) {
-                                    roomController.play(roomController.currentTrackUrl!);
-                                  }
-                                } else {
-                                  if (localPlayer.isPlaying) {
-                                    await AudioPlayerService.instance.pause();
-                                  } else {
-                                    await AudioPlayerService.instance.play();
-                                  }
-                                }
-                              },
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 50,
-                                minHeight: 50,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            ),
-          ),
-        );
-      },
+            );
+          },
     );
   }
 
@@ -213,25 +333,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
       ),
     );
   }
-
-  String _trackLabelFromUrl(String trackUrl) {
-    final Uri uri = Uri.parse(trackUrl);
-    if (uri.pathSegments.isEmpty) {
-      return 'Ничего не играет';
-    }
-    final String segment = uri.pathSegments.last.trim();
-    if (segment.isEmpty) {
-      return 'Ничего не играет';
-    }
-    return Uri.decodeComponent(segment);
-  }
 }
 
 class _ScrollingTextLine extends StatefulWidget {
-  const _ScrollingTextLine({
-    required this.text,
-    this.style,
-  });
+  const _ScrollingTextLine({required this.text, this.style});
 
   final String text;
   final TextStyle? style;
@@ -252,90 +357,76 @@ class _ScrollingTextLineState extends State<_ScrollingTextLine> {
   }
 }
 
-class _SmoothProgressBackground extends StatefulWidget {
+class _SmoothProgressBackground extends StatelessWidget {
   const _SmoothProgressBackground({
     required this.showRoomPlayer,
+    required this.sourceKey,
     required this.roomController,
     required this.localPlayer,
   });
 
   final bool showRoomPlayer;
+  final String sourceKey;
   final RoomController roomController;
   final LocalPlayerController localPlayer;
 
   @override
-  State<_SmoothProgressBackground> createState() => _SmoothProgressBackgroundState();
-}
-
-class _SmoothProgressBackgroundState extends State<_SmoothProgressBackground> with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
-  double _targetProgress = 0.0;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 300),
-    );
-    _animation = Tween<double>(begin: 0.0, end: 0.0).animate(_controller);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return StreamBuilder<Duration>(
-      stream: AudioPlayerService.instance.player.positionStream,
-      builder: (BuildContext context, AsyncSnapshot<Duration> snapshot) {
-        final Duration position = snapshot.data ?? Duration.zero;
-        final Duration? duration = widget.showRoomPlayer
-            ? widget.roomController.currentDuration
-            : widget.localPlayer.duration;
+    final Duration initialPosition = showRoomPlayer
+        ? roomController.currentPosition
+        : localPlayer.position;
+    final Duration? initialDuration = showRoomPlayer
+        ? roomController.currentDuration
+        : localPlayer.duration;
 
-        double progress = 0.0;
-        if (duration != null && duration.inMilliseconds > 0) {
-          progress = position.inMilliseconds / duration.inMilliseconds;
-          progress = progress.clamp(0.0, 1.0);
-        }
+    return StreamBuilder<Duration?>(
+      key: ValueKey<String>('duration:$sourceKey'),
+      stream: AudioPlayerService.instance.player.durationStream,
+      initialData: initialDuration,
+      builder: (BuildContext context, AsyncSnapshot<Duration?> durationState) {
+        return StreamBuilder<Duration>(
+          key: ValueKey<String>('position:$sourceKey'),
+          stream: AudioPlayerService.instance.player.positionStream,
+          initialData: initialPosition,
+          builder:
+              (BuildContext context, AsyncSnapshot<Duration> positionState) {
+                final Duration position = positionState.data ?? initialPosition;
+                final Duration? duration =
+                    durationState.data ?? initialDuration;
+                final double progress = miniPlayerProgress(position, duration);
 
-        if ((progress - _targetProgress).abs() > 0.002) {
-          _targetProgress = progress;
-          _animation = Tween<double>(
-            begin: _animation.value,
-            end: progress,
-          ).animate(CurvedAnimation(
-            parent: _controller,
-            curve: Curves.linear,
-          ));
-          // Перезапускаем только если контроллер не в середине анимации.
-          if (!_controller.isAnimating) {
-            _controller.forward(from: 0.0);
-          } else {
-            // Уже анимируется — просто обновляем tween, он подхватится.
-            _controller.value = 0.0;
-            _controller.forward();
-          }
-        }
-
-        return AnimatedBuilder(
-          animation: _animation,
-          builder: (BuildContext context, Widget? child) {
-            return CustomPaint(
-              painter: _ProgressBackgroundPainter(
-                progress: _animation.value,
-              ),
-            );
-          },
+                // Both streams matter here: on some Android devices duration is
+                // reported after the first position event. Listening only to
+                // position left the background stuck at zero for that track.
+                return TweenAnimationBuilder<double>(
+                  key: ValueKey<String>(sourceKey),
+                  tween: Tween<double>(end: progress),
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.linear,
+                  builder:
+                      (
+                        BuildContext context,
+                        double animatedProgress,
+                        Widget? child,
+                      ) {
+                        return CustomPaint(
+                          painter: _ProgressBackgroundPainter(
+                            progress: animatedProgress,
+                          ),
+                        );
+                      },
+                );
+              },
         );
       },
     );
   }
+}
+
+@visibleForTesting
+double miniPlayerProgress(Duration position, Duration? duration) {
+  if (duration == null || duration.inMicroseconds <= 0) return 0;
+  return (position.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0);
 }
 
 class _ProgressBackgroundPainter extends CustomPainter {
@@ -345,23 +436,15 @@ class _ProgressBackgroundPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Заполненная часть (прогресс) - используем тот же opacity что и в навбаре
+    // Сдержанный стеклянный слой постепенно заполняет весь мини-плеер.
     final Paint progressPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.03)
+      ..color = Colors.white.withValues(alpha: 0.05)
       ..style = PaintingStyle.fill;
 
     final double progressWidth = size.width * progress;
     final Rect progressRect = Rect.fromLTWH(0, 0, progressWidth, size.height);
 
     canvas.drawRect(progressRect, progressPaint);
-
-    // Добавляем border как у selected rectangle в навбаре
-    final Paint borderPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.04)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8;
-
-    canvas.drawRect(progressRect, borderPaint);
   }
 
   @override

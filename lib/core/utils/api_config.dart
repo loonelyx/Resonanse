@@ -139,7 +139,21 @@ void pinBaseUrlsFromApi(String apiUrl) {
   _activeWsUrl = configuredWsUrl;
 }
 
-List<String> apiBaseUrlCandidates() => _apiBaseUrlCandidates();
+void resetPinnedBaseUrls() {
+  _activeApiBaseUrl = _apiBaseUrlFromEnv;
+  _activeWsUrl = _wsUrlFromEnv.isNotEmpty
+      ? _wsUrlFromEnv
+      : (_apiBaseUrlFromEnv.isEmpty
+            ? ''
+            : _deriveWebSocketUrl(_apiBaseUrlFromEnv));
+}
+
+List<String> apiBaseUrlCandidates() {
+  final List<String> configured = _apiBaseUrlCandidates();
+  if (_activeApiBaseUrl.isEmpty) return configured;
+  return <String>{_activeApiBaseUrl, ...configured}.toList();
+}
+
 List<String> wsUrlCandidates() => _wsUrlCandidates();
 
 String get uploadEndpoint => '$apiBaseUrl/upload';

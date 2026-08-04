@@ -1,0 +1,16 @@
+{
+  "status": "PENDING",
+  "policyVersion": "2026-08-03",
+  "operatorLegalName": "",
+  "operatorContact": "https://t.me/resonanse_app",
+  "applicableLaw": "",
+  "privacyUrl": "",
+  "termsUrl": "",
+  "privacySha256": "",
+  "termsSha256": "",
+  "moderationOwner": "",
+  "approvedBy": "",
+  "approvedAt": "",
+  "reviewReference": "",
+  "notes": "Fill and set APPROVED only after owner/privacy/legal review."
+}

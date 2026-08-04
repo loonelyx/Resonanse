@@ -45,7 +45,7 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
   @override
   Widget build(BuildContext context) {
     // Получаем высоту системной навигации для Edge-to-Edge
-    final double bottomPadding = MediaQuery.of(context).padding.bottom;
+    final double bottomPadding = MediaQuery.viewPaddingOf(context).bottom;
 
     return ClipRect(
       child: BackdropFilter(

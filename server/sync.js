@@ -1,65 +1,68 @@
-// Модуль для компенсации сетевой задержки
+// Модуль для компенсации сетевой задержки. RTT измеряется только сервером:
+// клиент возвращает opaque probeId, поэтому его wall-clock не участвует.
+const { performance } = require("perf_hooks");
+
+const MAX_RTT_MS = 5000;
+const FRESH_RTT_MS = 30000;
+const SESSION_RETENTION_MS = 300000;
 
 class NetworkSyncManager {
   constructor() {
-    // Хранилище RTT для каждого пользователя
-    this.userRTT = new Map(); // userId -> { rtt: number, lastMeasured: timestamp }
+    // Отдельное состояние на каждое WebSocket-соединение. Два устройства
+    // одного аккаунта не перезаписывают измерения друг друга.
+    this.sessionRTT = new Map();
   }
 
-  // Измерить RTT для пользователя
-  measureRTT(userId, clientTimestamp) {
-    const serverTimestamp = Date.now();
-    const rtt = serverTimestamp - clientTimestamp;
+  monotonicNow() {
+    return performance.now();
+  }
 
-    // Сохраняем RTT (игнорируем аномально большие значения > 5 секунд)
-    if (rtt > 0 && rtt < 5000) {
-      this.userRTT.set(userId, {
-        rtt,
-        lastMeasured: serverTimestamp,
-      });
-    }
-
-    return {
-      serverTimestamp,
-      rtt: rtt > 0 ? rtt : null,
+  beginRTTProbe(sessionId, probeId, startedAt = this.monotonicNow()) {
+    if (!sessionId || !probeId || !Number.isFinite(startedAt)) return false;
+    const data = this.sessionRTT.get(sessionId) || {
+      rtt: null,
+      lastMeasured: null,
+      pending: null,
+      lastActivity: startedAt,
     };
+    data.pending = { probeId, startedAt };
+    data.lastActivity = startedAt;
+    this.sessionRTT.set(sessionId, data);
+    return true;
   }
 
-  // Записать RTT, измеренный серверным heartbeat.
-  recordRTT(userId, rtt) {
-    const serverTimestamp = Date.now();
-    if (!userId || !Number.isFinite(rtt)) {
-      return;
-    }
-    if (rtt > 0 && rtt < 5000) {
-      this.userRTT.set(userId, {
-        rtt,
-        lastMeasured: serverTimestamp,
-      });
-    }
-  }
-
-  // Получить RTT пользователя
-  getUserRTT(userId) {
-    const data = this.userRTT.get(userId);
-    if (!data) {
+  completeRTTProbe(sessionId, probeId, completedAt = this.monotonicNow()) {
+    const data = this.sessionRTT.get(sessionId);
+    if (!data?.pending || data.pending.probeId !== probeId ||
+        !Number.isFinite(completedAt)) {
       return null;
     }
 
-    // Если измерение старше 30 секунд, считаем его устаревшим
-    if (Date.now() - data.lastMeasured > 30000) {
+    const rtt = completedAt - data.pending.startedAt;
+    data.pending = null;
+    data.lastActivity = completedAt;
+    if (!Number.isFinite(rtt) || rtt < 0 || rtt >= MAX_RTT_MS) return null;
+
+    data.rtt = Math.round(rtt);
+    data.lastMeasured = completedAt;
+    return data.rtt;
+  }
+
+  getSessionRTT(sessionId, now = this.monotonicNow()) {
+    const data = this.sessionRTT.get(sessionId);
+    if (!data || data.lastMeasured === null ||
+        now - data.lastMeasured > FRESH_RTT_MS) {
       return null;
     }
-
     return data.rtt;
   }
 
   // Создать sync payload с серверным временем.
   // Сервер является источником истины: клиентам нельзя принимать локальные
   // решения о позиции без stateVersion/playbackVersion.
-  createSyncPayload(roomState, userId, reason = "periodic") {
+  createSyncPayload(roomState, sessionId, reason = "periodic") {
     const serverTime = Date.now();
-    const rtt = this.getUserRTT(userId);
+    const rtt = this.getSessionRTT(sessionId);
 
     let position = roomState.position;
     if (roomState.isPlaying && roomState.lastStartedAt) {
@@ -73,6 +76,8 @@ class NetworkSyncManager {
         roomId: roomState.roomId,
         isPlaying: roomState.isPlaying,
         currentTrack: roomState.currentTrack,
+        trackTitle: roomState.currentTrackTitle || null,
+        trackArtist: roomState.currentTrackArtist || null,
         position,
         lastStartedAt: roomState.lastStartedAt,
         leaderId: roomState.leaderId,
@@ -81,24 +86,20 @@ class NetworkSyncManager {
         playbackVersion: roomState.playbackVersion || 0,
       },
       serverTime,
-      rtt: rtt || null,
+      rtt: rtt ?? null,
     };
   }
 
-  // Очистить устаревшие RTT данные
-  cleanup() {
-    const now = Date.now();
-    for (const [userId, data] of this.userRTT.entries()) {
-      // Удаляем данные старше 5 минут
-      if (now - data.lastMeasured > 300000) {
-        this.userRTT.delete(userId);
+  cleanup(now = this.monotonicNow()) {
+    for (const [sessionId, data] of this.sessionRTT.entries()) {
+      if (now - data.lastActivity > SESSION_RETENTION_MS) {
+        this.sessionRTT.delete(sessionId);
       }
     }
   }
 
-  // Удалить данные пользователя
-  removeUser(userId) {
-    this.userRTT.delete(userId);
+  removeSession(sessionId) {
+    this.sessionRTT.delete(sessionId);
   }
 }
 

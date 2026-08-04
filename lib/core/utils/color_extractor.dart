@@ -5,43 +5,92 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-class _ColorCandidate {
-  final Color color;
-  final HSLColor hsl;
-  final int population;
+@immutable
+class ArtworkPalette {
+  const ArtworkPalette({required this.colors, required this.shares})
+    : assert(colors.length == 3),
+      assert(shares.length == 3);
 
-  _ColorCandidate({
-    required this.color,
-    required this.hsl,
-    required this.population,
-  });
+  final List<Color> colors;
+  final List<double> shares;
+
+  Color get dominant => colors[0];
+
+  double get secondaryInfluence => _relativeInfluence(1);
+  double get tertiaryInfluence => _relativeInfluence(2);
+
+  double _relativeInfluence(int index) {
+    final double dominantShare = shares[0];
+    if (dominantShare <= 0 || shares[index] <= 0) return 0;
+    final double ratio = (shares[index] / dominantShare).clamp(0.0, 1.0);
+    // Pixel coverage is deliberately not mapped linearly to screen coverage.
+    // A 10-20% artwork accent is visually meaningful and must remain visible
+    // in the fluid field, while a truly tiny mark still receives little room.
+    return math.pow(ratio, 0.55).toDouble();
+  }
 }
 
 class ColorExtractor {
-  static Future<List<Color>> extractColorsFromImage(
+  static const int _shaderColorSlots = 3;
+  static const double _minimumClusterShare = 0.025;
+
+  static ArtworkPalette defaultPalette() =>
+      ArtworkPalette(colors: defaultColors(), shares: const <double>[1, 0, 0]);
+
+  static Future<ArtworkPalette> extractPaletteFromImage(
     ui.Image image, {
-    int dominantCount = 2,
+    int dominantCount = _shaderColorSlots,
   }) async {
     try {
-      final List<Color> pixels = await _samplePixels(image);
-      return _extractDominantColors(pixels, dominantCount);
-    } catch (e) {
-      debugPrint('[ColorExtractor] Error: $e');
-      return _defaultColors();
+      return _extractPalette(await _samplePixels(image), dominantCount);
+    } catch (error) {
+      debugPrint('[ColorExtractor] Error: $error');
+      return defaultPalette();
     }
   }
 
+  static Future<List<Color>> extractColorsFromImage(
+    ui.Image image, {
+    int dominantCount = _shaderColorSlots,
+  }) async => (await extractPaletteFromImage(
+    image,
+    dominantCount: dominantCount,
+  )).colors;
+
   static Future<List<Color>> extractColorsFromImageProvider(
     ImageProvider imageProvider, {
-    int dominantCount = 2,
+    int dominantCount = _shaderColorSlots,
+  }) async {
+    return await tryExtractColorsFromImageProvider(
+          imageProvider,
+          dominantCount: dominantCount,
+        ) ??
+        defaultColors();
+  }
+
+  /// Extracts a palette without hiding an image/decoding failure behind the
+  /// neutral fallback. The player uses this to keep the top bar neutral when
+  /// an artwork palette is not real data.
+  static Future<List<Color>?> tryExtractColorsFromImageProvider(
+    ImageProvider imageProvider, {
+    int dominantCount = _shaderColorSlots,
+  }) async => (await tryExtractPaletteFromImageProvider(
+    imageProvider,
+    dominantCount: dominantCount,
+  ))?.colors;
+
+  static Future<ArtworkPalette?> tryExtractPaletteFromImageProvider(
+    ImageProvider imageProvider, {
+    int dominantCount = _shaderColorSlots,
   }) async {
     try {
       final ui.Image image = await _loadImage(imageProvider);
       final List<Color> pixels = await _samplePixels(image);
-      return _extractDominantColors(pixels, dominantCount);
-    } catch (e) {
-      debugPrint('[ColorExtractor] Error: $e');
-      return _defaultColors();
+      if (pixels.isEmpty) return null;
+      return _extractPalette(pixels, dominantCount);
+    } catch (error) {
+      debugPrint('[ColorExtractor] Error: $error');
+      return null;
     }
   }
 
@@ -54,9 +103,7 @@ class ColorExtractor {
     listener = ImageStreamListener(
       (ImageInfo info, bool synchronousCall) {
         timeout?.cancel();
-        if (!completer.isCompleted) {
-          completer.complete(info.image);
-        }
+        if (!completer.isCompleted) completer.complete(info.image);
         stream.removeListener(listener);
       },
       onError: (Object error, StackTrace? stackTrace) {
@@ -69,278 +116,506 @@ class ColorExtractor {
     );
 
     stream.addListener(listener);
-
-    // Таймаут: если изображение не загрузилось за 5 секунд — отменяем.
     timeout = Timer(const Duration(seconds: 5), () {
       stream.removeListener(listener);
       if (!completer.isCompleted) {
         completer.completeError(TimeoutException('Image load timed out'));
       }
     });
-
     return completer.future;
   }
 
   static Future<List<Color>> _samplePixels(ui.Image image) async {
-    final ByteData? data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final ByteData? data = await image.toByteData(
+      format: ui.ImageByteFormat.rawRgba,
+    );
     if (data == null) return <Color>[];
 
-    final List<Color> pixels = <Color>[];
     final int width = image.width;
     final int height = image.height;
-
-    // Сэмплируем каждый 8-й пиксель для производительности
-    const int step = 8;
+    final int step = math.sqrt((width * height) / 6400).ceil().clamp(1, 32);
+    final List<Color> pixels = <Color>[];
 
     for (int y = 0; y < height; y += step) {
       for (int x = 0; x < width; x += step) {
         final int offset = (y * width + x) * 4;
-        final int r = data.getUint8(offset);
-        final int g = data.getUint8(offset + 1);
-        final int b = data.getUint8(offset + 2);
-        final int a = data.getUint8(offset + 3);
-
-        // Пропускаем прозрачные и почти прозрачные пиксели
-        if (a < 128) continue;
-
-        final Color color = Color.fromARGB(255, r, g, b);
-        final HSLColor hsl = HSLColor.fromColor(color);
-
-        // Фильтруем серые, слишком тёмные и слишком светлые
-        if (hsl.saturation < 0.2) continue;
-        if (hsl.lightness < 0.15 || hsl.lightness > 0.85) continue;
-
-        pixels.add(color);
+        final int alpha = data.getUint8(offset + 3);
+        if (alpha < 128) continue;
+        pixels.add(
+          Color.fromARGB(
+            255,
+            data.getUint8(offset),
+            data.getUint8(offset + 1),
+            data.getUint8(offset + 2),
+          ),
+        );
       }
     }
-
     return pixels;
   }
 
-  static List<Color> _extractDominantColors(List<Color> pixels, int dominantCount) {
-    if (pixels.isEmpty) return _defaultColors();
+  @visibleForTesting
+  static List<Color> extractDominantColorsForTesting(
+    List<Color> opaquePixels, {
+    int dominantCount = _shaderColorSlots,
+  }) => _extractPalette(opaquePixels, dominantCount).colors;
 
-    // Ограничиваем dominantCount от 1 до 2
-    final int count = dominantCount.clamp(1, 2);
+  @visibleForTesting
+  static ArtworkPalette extractPaletteForTesting(
+    List<Color> opaquePixels, {
+    int dominantCount = _shaderColorSlots,
+  }) => _extractPalette(opaquePixels, dominantCount);
 
-    // K-means кластеризация для поиска 3 кластеров
-    const int k = 3;
-    const int maxIterations = 10;
+  static ArtworkPalette _extractPalette(List<Color> pixels, int dominantCount) {
+    final List<_WeightedColor> histogram = _buildHistogram(pixels);
+    if (histogram.isEmpty) return defaultPalette();
 
-    final List<_Cluster> clusters = _kMeansClustering(pixels, k, maxIterations);
+    final int requestedColors = dominantCount.clamp(1, _shaderColorSlots);
+    final int clusterCount = math.min(
+      histogram.length,
+      math.max(requestedColors * 4, 8),
+    );
+    final List<_PaletteCluster> rawClusters = _clusterColors(
+      histogram,
+      clusterCount,
+    );
+    if (rawClusters.isEmpty) return defaultPalette();
+    final List<_PaletteCluster> families = _mergeColorFamilies(rawClusters);
+    if (families.isEmpty) return defaultPalette();
 
-    // Сортируем кластеры по размеру (популярности)
-    clusters.sort((a, b) => b.pixels.length.compareTo(a.pixels.length));
+    final int totalWeight = rawClusters.fold<int>(
+      0,
+      (int sum, _PaletteCluster cluster) => sum + cluster.weight,
+    );
+    final List<_PaletteCluster> meaningfulFamilies =
+        families
+            .where(
+              (_PaletteCluster cluster) =>
+                  cluster.weight / totalWeight >= _minimumClusterShare,
+            )
+            .toList()
+          ..sort(
+            (_PaletteCluster a, _PaletteCluster b) =>
+                b.weight.compareTo(a.weight),
+          );
+    final List<_PaletteCluster> candidates = meaningfulFamilies.isEmpty
+        ? <_PaletteCluster>[families.first]
+        : meaningfulFamilies;
 
-    final List<_ColorCandidate> candidates = <_ColorCandidate>[];
+    // Families determine the true dominant region, but must not replace the
+    // actual display palette. Keeping the raw clusters as secondary candidates
+    // preserves light/dark shades on monochromatic covers and coloured details
+    // on photographic artwork.
+    final List<_PaletteCluster> selected = _selectDisplayClusters(
+      dominant: candidates.first,
+      families: candidates,
+      rawClusters: rawClusters,
+      requestedColors: requestedColors,
+      totalWeight: totalWeight,
+    );
 
-    for (final _Cluster cluster in clusters) {
-      if (cluster.pixels.isEmpty) continue;
-
-      final Color color = cluster.centroid;
-      final HSLColor hsl = HSLColor.fromColor(color);
-
-      candidates.add(_ColorCandidate(
-        color: color,
-        hsl: hsl,
-        population: cluster.pixels.length,
-      ));
+    final List<Color> result = selected
+        .map((_PaletteCluster cluster) => cluster.lab.toColor())
+        .toList();
+    final List<double> shares = selected
+        .map((_PaletteCluster cluster) => cluster.weight / totalWeight)
+        .toList();
+    while (result.length < _shaderColorSlots) {
+      result.add(result[result.length % selected.length]);
+      shares.add(0);
     }
-
-    if (candidates.isEmpty) return _defaultColors();
-
-    // Берём только запрошенное количество доминирующих цветов
-    final List<Color> result = <Color>[];
-
-    for (final _ColorCandidate candidate in candidates.take(count)) {
-      final Color adjusted = _adjustColorForBackground(candidate.hsl);
-
-      // Избегаем слишком похожих цветов
-      if (result.isEmpty || !_isDuplicateColor(result, adjusted)) {
-        result.add(adjusted);
-      }
-    }
-
-    // Если получили меньше цветов чем нужно, добавляем вариации
-    while (result.length < count && result.isNotEmpty) {
-      final HSLColor base = HSLColor.fromColor(result.first);
-      final Color variation = base
-          .withLightness((base.lightness - 0.1).clamp(0.15, 0.5))
-          .toColor();
-
-      if (!_isDuplicateColor(result, variation)) {
-        result.add(variation);
-      } else {
-        break;
-      }
-    }
-
-    // Всегда добавляем третий цвет как тёмный вариант для плавного градиента
-    if (result.isNotEmpty) {
-      final HSLColor base = HSLColor.fromColor(result.first);
-      final Color darkVariation = base
-          .withLightness((base.lightness * 0.6).clamp(0.1, 0.3))
-          .withSaturation((base.saturation * 0.8).clamp(0.2, 1.0))
-          .toColor();
-      result.add(darkVariation);
-    }
-
-    return result.isEmpty ? _defaultColors() : result;
+    return ArtworkPalette(
+      colors: result.take(_shaderColorSlots).toList(growable: false),
+      shares: shares.take(_shaderColorSlots).toList(growable: false),
+    );
   }
 
-  static List<_Cluster> _kMeansClustering(List<Color> pixels, int k, int maxIterations) {
-    if (pixels.length < k) {
-      return pixels.map((c) => _Cluster(c, <Color>[c])).toList();
-    }
+  static const double _displayDuplicateDistance = 0.035;
 
-    final math.Random random = math.Random();
+  static List<_PaletteCluster> _selectDisplayClusters({
+    required _PaletteCluster dominant,
+    required List<_PaletteCluster> families,
+    required List<_PaletteCluster> rawClusters,
+    required int requestedColors,
+    required int totalWeight,
+  }) {
+    final List<_PaletteCluster> selected = <_PaletteCluster>[dominant];
+    if (requestedColors <= 1) return selected;
 
-    // Инициализация центроидов случайными пикселями
-    final List<Color> centroids = <Color>[];
-    final Set<int> usedIndices = <int>{};
-
-    while (centroids.length < k) {
-      final int index = random.nextInt(pixels.length);
-      if (!usedIndices.contains(index)) {
-        centroids.add(pixels[index]);
-        usedIndices.add(index);
+    // Prefer genuinely different colour families first. Only a cover that has
+    // fewer meaningful families (for example, an all-blue portrait) needs raw
+    // light/dark clusters to fill the remaining shader slots.
+    for (final _PaletteCluster family in families.skip(1)) {
+      if (selected.length >= requestedColors) return selected;
+      if (selected.every(
+        (_PaletteCluster item) =>
+            item.lab.distanceTo(family.lab) >= _displayDuplicateDistance,
+      )) {
+        selected.add(family);
       }
     }
+    if (selected.length >= requestedColors) return selected;
 
-    // Итерации k-means
-    for (int iteration = 0; iteration < maxIterations; iteration++) {
-      // Назначаем пиксели к ближайшим центроидам
-      final List<List<Color>> clusters = List.generate(k, (_) => <Color>[]);
+    final List<_PaletteCluster> pool = <_PaletteCluster>[];
+    void addCandidate(_PaletteCluster candidate) {
+      if (candidate.weight / totalWeight < _minimumClusterShare ||
+          selected.any(
+            (_PaletteCluster item) =>
+                item.lab.distanceTo(candidate.lab) < _displayDuplicateDistance,
+          ) ||
+          pool.any(
+            (_PaletteCluster item) =>
+                item.lab.distanceTo(candidate.lab) < _displayDuplicateDistance,
+          )) {
+        return;
+      }
+      pool.add(candidate);
+    }
 
-      for (final Color pixel in pixels) {
-        int nearestIndex = 0;
-        double minDistance = double.infinity;
+    for (final _PaletteCluster cluster in rawClusters) {
+      addCandidate(cluster);
+    }
 
-        for (int i = 0; i < k; i++) {
-          final double distance = _colorDistance(pixel, centroids[i]);
-          if (distance < minDistance) {
-            minDistance = distance;
-            nearestIndex = i;
+    while (selected.length < requestedColors && pool.isNotEmpty) {
+      var bestIndex = 0;
+      var bestScore = -1.0;
+      for (int index = 0; index < pool.length; index++) {
+        final _PaletteCluster candidate = pool[index];
+        final double minimumDistance = selected
+            .map((_PaletteCluster item) => item.lab.distanceTo(candidate.lab))
+            .reduce(math.min);
+        final double diversity = (minimumDistance / 0.32).clamp(0.0, 1.0);
+        final double coverage = candidate.weight / totalWeight;
+        final double score =
+            coverage * (0.85 + diversity * 0.35) + diversity * 0.11;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIndex = index;
+        }
+      }
+
+      final _PaletteCluster chosen = pool.removeAt(bestIndex);
+      selected.add(chosen);
+      pool.removeWhere(
+        (_PaletteCluster item) =>
+            item.lab.distanceTo(chosen.lab) < _displayDuplicateDistance,
+      );
+    }
+    return selected;
+  }
+
+  static const double _nearClusterDistance = 0.05;
+  static const double _neutralChromaThreshold = 0.035;
+  static const double _familyHueDistance = 24;
+  static const double _familyLightnessDistance = 0.38;
+  static const double _familyChromaDistance = 0.12;
+
+  /// Photographic covers contain the same surface at several lightness levels.
+  /// Merge those clusters by hue family before ranking by coverage, otherwise
+  /// a flat accent can outrank a larger textured area split across shadows and
+  /// highlights.
+  static List<_PaletteCluster> _mergeColorFamilies(
+    List<_PaletteCluster> clusters,
+  ) {
+    final List<_PaletteCluster> merged = List<_PaletteCluster>.of(clusters);
+    while (true) {
+      int firstIndex = -1;
+      int secondIndex = -1;
+      double bestDistance = double.infinity;
+      for (int first = 0; first < merged.length; first++) {
+        for (int second = first + 1; second < merged.length; second++) {
+          if (!_belongToSameFamily(merged[first].lab, merged[second].lab)) {
+            continue;
+          }
+          final double distance = merged[first].lab.distanceTo(
+            merged[second].lab,
+          );
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            firstIndex = first;
+            secondIndex = second;
           }
         }
+      }
+      if (firstIndex < 0) break;
+      merged[firstIndex] = _mergeClusters(
+        merged[firstIndex],
+        merged[secondIndex],
+      );
+      merged.removeAt(secondIndex);
+    }
+    merged.sort(
+      (_PaletteCluster a, _PaletteCluster b) => b.weight.compareTo(a.weight),
+    );
+    return merged;
+  }
 
-        clusters[nearestIndex].add(pixel);
+  static bool _belongToSameFamily(_Oklab first, _Oklab second) {
+    if (first.distanceTo(second) <= _nearClusterDistance) return true;
+
+    final bool firstNeutral = first.chroma < _neutralChromaThreshold;
+    final bool secondNeutral = second.chroma < _neutralChromaThreshold;
+    if (firstNeutral || secondNeutral) {
+      return firstNeutral &&
+          secondNeutral &&
+          (first.lightness - second.lightness).abs() <= 0.16;
+    }
+
+    return first.hueDistanceTo(second) <= _familyHueDistance &&
+        (first.lightness - second.lightness).abs() <=
+            _familyLightnessDistance &&
+        (first.chroma - second.chroma).abs() <= _familyChromaDistance;
+  }
+
+  static _PaletteCluster _mergeClusters(
+    _PaletteCluster first,
+    _PaletteCluster second,
+  ) {
+    final int weight = first.weight + second.weight;
+    final double ratio = second.weight / weight;
+    return _PaletteCluster(
+      _Oklab(
+        first.lab.lightness +
+            (second.lab.lightness - first.lab.lightness) * ratio,
+        first.lab.a + (second.lab.a - first.lab.a) * ratio,
+        first.lab.b + (second.lab.b - first.lab.b) * ratio,
+      ),
+      weight,
+    );
+  }
+
+  static List<_WeightedColor> _buildHistogram(List<Color> pixels) {
+    final Map<int, _HistogramBin> bins = <int, _HistogramBin>{};
+    for (final Color color in pixels) {
+      if (color.a < 0.5) continue;
+      final int red = (color.r * 255).round();
+      final int green = (color.g * 255).round();
+      final int blue = (color.b * 255).round();
+      final int key = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
+      bins.putIfAbsent(key, _HistogramBin.new).add(red, green, blue);
+    }
+
+    final List<_WeightedColor> colors =
+        bins.values.map((_HistogramBin bin) => bin.toWeightedColor()).toList()
+          ..sort(
+            (_WeightedColor a, _WeightedColor b) =>
+                b.weight.compareTo(a.weight),
+          );
+    return colors;
+  }
+
+  static List<_PaletteCluster> _clusterColors(
+    List<_WeightedColor> colors,
+    int clusterCount,
+  ) {
+    final List<_Oklab> centroids = <_Oklab>[colors.first.lab];
+    while (centroids.length < clusterCount) {
+      _WeightedColor? best;
+      double bestScore = -1;
+      for (final _WeightedColor color in colors) {
+        final double nearestSquared = centroids
+            .map((_Oklab centroid) => color.lab.distanceSquaredTo(centroid))
+            .reduce(math.min);
+        final double score = nearestSquared * math.sqrt(color.weight);
+        if (score > bestScore) {
+          bestScore = score;
+          best = color;
+        }
+      }
+      if (best == null || bestScore < 0.000001) break;
+      centroids.add(best.lab);
+    }
+
+    for (int iteration = 0; iteration < 12; iteration++) {
+      final List<_LabAccumulator> accumulators = List<_LabAccumulator>.generate(
+        centroids.length,
+        (_) => _LabAccumulator(),
+      );
+      for (final _WeightedColor color in colors) {
+        final int nearest = _nearestCentroid(color.lab, centroids);
+        accumulators[nearest].add(color.lab, color.weight);
       }
 
-      // Пересчитываем центроиды
-      bool changed = false;
-      for (int i = 0; i < k; i++) {
-        if (clusters[i].isEmpty) continue;
-
-        final Color newCentroid = _calculateCentroid(clusters[i]);
-        if (_colorDistance(centroids[i], newCentroid) > 1.0) {
-          centroids[i] = newCentroid;
+      var changed = false;
+      for (int index = 0; index < centroids.length; index++) {
+        if (accumulators[index].weight == 0) continue;
+        final _Oklab updated = accumulators[index].average;
+        if (updated.distanceSquaredTo(centroids[index]) > 0.000001) {
+          centroids[index] = updated;
           changed = true;
         }
       }
-
-      // Если центроиды не изменились, останавливаемся
       if (!changed) break;
     }
 
-    // Финальное назначение
-    final List<List<Color>> finalClusters = List.generate(k, (_) => <Color>[]);
+    final List<_LabAccumulator> finalAccumulators =
+        List<_LabAccumulator>.generate(
+          centroids.length,
+          (_) => _LabAccumulator(),
+        );
+    for (final _WeightedColor color in colors) {
+      final int nearest = _nearestCentroid(color.lab, centroids);
+      finalAccumulators[nearest].add(color.lab, color.weight);
+    }
 
-    for (final Color pixel in pixels) {
-      int nearestIndex = 0;
-      double minDistance = double.infinity;
+    final List<_PaletteCluster> result =
+        <_PaletteCluster>[
+          for (final _LabAccumulator accumulator in finalAccumulators)
+            if (accumulator.weight > 0)
+              _PaletteCluster(accumulator.average, accumulator.weight),
+        ]..sort(
+          (_PaletteCluster a, _PaletteCluster b) =>
+              b.weight.compareTo(a.weight),
+        );
+    return result;
+  }
 
-      for (int i = 0; i < k; i++) {
-        final double distance = _colorDistance(pixel, centroids[i]);
-        if (distance < minDistance) {
-          minDistance = distance;
-          nearestIndex = i;
-        }
+  static int _nearestCentroid(_Oklab color, List<_Oklab> centroids) {
+    var nearest = 0;
+    var nearestDistance = double.infinity;
+    for (int index = 0; index < centroids.length; index++) {
+      final double distance = color.distanceSquaredTo(centroids[index]);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = index;
       }
-
-      finalClusters[nearestIndex].add(pixel);
     }
-
-    return List.generate(
-      k,
-      (i) => _Cluster(centroids[i], finalClusters[i]),
-    );
+    return nearest;
   }
 
-  static double _colorDistance(Color a, Color b) {
-    // Евклидово расстояние в RGB пространстве
-    final double dr = a.r - b.r;
-    final double dg = a.g - b.g;
-    final double db = a.b - b.b;
-    return math.sqrt(dr * dr + dg * dg + db * db) * 255;
+  static List<Color> defaultColors() => const <Color>[
+    Color(0xFF141414),
+    Color(0xFF0A0A0A),
+    Color(0xFF1A1A1A),
+  ];
+}
+
+class _HistogramBin {
+  int weight = 0;
+  int red = 0;
+  int green = 0;
+  int blue = 0;
+
+  void add(int r, int g, int b) {
+    weight += 1;
+    red += r;
+    green += g;
+    blue += b;
   }
 
-  static Color _calculateCentroid(List<Color> colors) {
-    if (colors.isEmpty) return Colors.black;
-
-    int totalR = 0;
-    int totalG = 0;
-    int totalB = 0;
-
-    for (final Color color in colors) {
-      totalR += (color.r * 255).round();
-      totalG += (color.g * 255).round();
-      totalB += (color.b * 255).round();
-    }
-
-    final int count = colors.length;
-    return Color.fromARGB(
+  _WeightedColor toWeightedColor() {
+    final Color color = Color.fromARGB(
       255,
-      totalR ~/ count,
-      totalG ~/ count,
-      totalB ~/ count,
+      (red / weight).round(),
+      (green / weight).round(),
+      (blue / weight).round(),
     );
-  }
-
-  static Color _adjustColorForBackground(HSLColor hsl) {
-    // Целевая яркость для фона: 0.3-0.45
-    double targetLightness = hsl.lightness;
-
-    if (hsl.lightness > 0.5) {
-      targetLightness = 0.3 + (hsl.lightness - 0.5) * 0.3;
-    } else if (hsl.lightness < 0.25) {
-      targetLightness = 0.25 + hsl.lightness * 0.4;
-    }
-
-    // Сохраняем насыщенность, слегка повышая
-    final double targetSaturation = (hsl.saturation * 1.15).clamp(0.35, 1.0);
-
-    return hsl
-        .withLightness(targetLightness.clamp(0.25, 0.5))
-        .withSaturation(targetSaturation)
-        .toColor();
-  }
-
-  static bool _isDuplicateColor(List<Color> colors, Color newColor) {
-    for (final Color existing in colors) {
-      final double rDiff = (existing.r - newColor.r).abs();
-      final double gDiff = (existing.g - newColor.g).abs();
-      final double bDiff = (existing.b - newColor.b).abs();
-
-      if (rDiff < 0.15 && gDiff < 0.15 && bDiff < 0.15) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  static List<Color> _defaultColors() {
-    return <Color>[
-      const Color(0xFF141414),
-      const Color(0xFF0A0A0A),
-      const Color(0xFF1A1A1A),
-    ];
+    return _WeightedColor(_Oklab.fromColor(color), weight);
   }
 }
 
-class _Cluster {
-  final Color centroid;
-  final List<Color> pixels;
+class _WeightedColor {
+  const _WeightedColor(this.lab, this.weight);
 
-  _Cluster(this.centroid, this.pixels);
+  final _Oklab lab;
+  final int weight;
+}
+
+class _PaletteCluster {
+  const _PaletteCluster(this.lab, this.weight);
+
+  final _Oklab lab;
+  final int weight;
+}
+
+class _LabAccumulator {
+  double lightness = 0;
+  double a = 0;
+  double b = 0;
+  int weight = 0;
+
+  void add(_Oklab color, int colorWeight) {
+    lightness += color.lightness * colorWeight;
+    a += color.a * colorWeight;
+    b += color.b * colorWeight;
+    weight += colorWeight;
+  }
+
+  _Oklab get average => _Oklab(lightness / weight, a / weight, b / weight);
+}
+
+class _Oklab {
+  const _Oklab(this.lightness, this.a, this.b);
+
+  final double lightness;
+  final double a;
+  final double b;
+
+  double get chroma => math.sqrt(a * a + b * b);
+
+  double get hueDegrees {
+    final double degrees = math.atan2(b, a) * 180 / math.pi;
+    return degrees < 0 ? degrees + 360 : degrees;
+  }
+
+  double hueDistanceTo(_Oklab other) {
+    final double difference = (hueDegrees - other.hueDegrees).abs();
+    return math.min(difference, 360 - difference);
+  }
+
+  factory _Oklab.fromColor(Color color) {
+    final double red = _srgbToLinear(color.r);
+    final double green = _srgbToLinear(color.g);
+    final double blue = _srgbToLinear(color.b);
+    final double l =
+        0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue;
+    final double m =
+        0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue;
+    final double s =
+        0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue;
+    final double lRoot = math.pow(l, 1 / 3).toDouble();
+    final double mRoot = math.pow(m, 1 / 3).toDouble();
+    final double sRoot = math.pow(s, 1 / 3).toDouble();
+    return _Oklab(
+      0.2104542553 * lRoot + 0.7936177850 * mRoot - 0.0040720468 * sRoot,
+      1.9779984951 * lRoot - 2.4285922050 * mRoot + 0.4505937099 * sRoot,
+      0.0259040371 * lRoot + 0.7827717662 * mRoot - 0.8086757660 * sRoot,
+    );
+  }
+
+  double distanceSquaredTo(_Oklab other) {
+    final double dl = lightness - other.lightness;
+    final double da = a - other.a;
+    final double db = b - other.b;
+    return dl * dl + da * da + db * db;
+  }
+
+  double distanceTo(_Oklab other) => math.sqrt(distanceSquaredTo(other));
+
+  Color toColor() {
+    final double lRoot = lightness + 0.3963377774 * a + 0.2158037573 * b;
+    final double mRoot = lightness - 0.1055613458 * a - 0.0638541728 * b;
+    final double sRoot = lightness - 0.0894841775 * a - 1.2914855480 * b;
+    final double l = lRoot * lRoot * lRoot;
+    final double m = mRoot * mRoot * mRoot;
+    final double s = sRoot * sRoot * sRoot;
+    final double red = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+    final double green =
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+    final double blue = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+    return Color.fromARGB(
+      255,
+      (_linearToSrgb(red).clamp(0.0, 1.0) * 255).round(),
+      (_linearToSrgb(green).clamp(0.0, 1.0) * 255).round(),
+      (_linearToSrgb(blue).clamp(0.0, 1.0) * 255).round(),
+    );
+  }
+
+  static double _srgbToLinear(double channel) => channel <= 0.04045
+      ? channel / 12.92
+      : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
+
+  static double _linearToSrgb(double channel) => channel <= 0.0031308
+      ? 12.92 * channel
+      : 1.055 * math.pow(channel, 1 / 2.4).toDouble() - 0.055;
 }

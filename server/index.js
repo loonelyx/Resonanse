@@ -2,6 +2,7 @@ const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const express = require("express");
 const cors = require("cors");
 const multer = require("multer");
@@ -12,8 +13,29 @@ const security = require("./security");
 const syncManager = require("./sync");
 const validation = require("./validation");
 const auth = require("./auth");
+const authAbuse = require("./auth_abuse");
+const { CatalogService } = require("./catalog/service");
+const { publicCatalogFailure, privateCatalogDiagnostic } = require("./catalog/errors");
+const { probeAudioFile } = require("./media_probe");
+const { MediaEgressLimiter } = require("./media_egress");
+const { parsePublicOrigin, requestMediaOrigin } = require("./media_origin");
+const {
+  resolveProxyConfig,
+  validateProductionProxyConfig,
+  checkEdgeRequest,
+} = require("./proxy_security");
+const {
+  log,
+  requestContextMiddleware,
+  withLogContext,
+} = require("./structured_logger");
 
 const app = express();
+
+function positiveIntegerEnv(name, fallback) {
+  const parsed = Number.parseInt(process.env[name] || String(fallback), 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
 
 const HTTP_PORT = Number.parseInt(process.env.HTTP_PORT || "4444", 10);
 // По умолчанию WS слушает отдельный порт (8080) для обратной совместимости.
@@ -21,16 +43,13 @@ const HTTP_PORT = Number.parseInt(process.env.HTTP_PORT || "4444", 10);
 // Мы поднимаем WS на том же httpServer (HTTP_PORT) и, при необходимости,
 // дополнительно оставляем legacy-порт (WS_PORT), чтобы ничего не сломать.
 const WS_PORT = Number.parseInt(process.env.WS_PORT || String(HTTP_PORT), 10);
-const HOST = process.env.HOST || "0.0.0.0";
-const EDGE_SECRET = String(process.env.RESONANSE_EDGE_SECRET || "").trim();
+const proxyConfig = resolveProxyConfig();
+const HOST = proxyConfig.host;
 const ALLOWED_ORIGINS = String(process.env.RESONANSE_ALLOWED_ORIGINS || "")
   .split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
-const TRUST_PROXY_HOPS = Number.parseInt(
-  process.env.TRUST_PROXY_HOPS || "0",
-  10,
-);
+const TRUST_PROXY_HOPS = proxyConfig.trustProxyHops;
 
 const MAX_PARTICIPANTS_PER_ROOM = 4;
 const MAX_TOTAL_ROOMS = 100;
@@ -40,32 +59,119 @@ const SYNC_BROADCAST_INTERVAL_MS = Number.parseInt(
 );
 const MAX_SYNC_POSITION_MS = 24 * 60 * 60 * 1000;
 const UPLOAD_TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
-const MEDIA_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const MEDIA_TOKEN_TTL_MS = positiveIntegerEnv(
+  "MEDIA_TOKEN_TTL_MS",
+  12 * 60 * 60 * 1000,
+);
 const WS_TICKET_TTL_MS = 60 * 1000;
 const PROTOCOL_VERSION = 1;
 const MIN_SUPPORTED_PROTOCOL_VERSION = Number.parseInt(
   process.env.MIN_SUPPORTED_PROTOCOL_VERSION || "1",
   10,
 );
-const LATEST_APP_BUILD = process.env.LATEST_APP_BUILD || "1.0.0+1";
+const LATEST_APP_BUILD = process.env.LATEST_APP_BUILD || "1.0.0+6";
 const UPDATE_URL =
   process.env.RESONANSE_UPDATE_URL || "https://t.me/resonanse_app";
-const PUBLIC_BASE_URL = String(process.env.RESONANSE_PUBLIC_BASE_URL || "")
-  .trim()
-  .replace(/\/$/, "");
+const PUBLIC_BASE_URL = parsePublicOrigin(process.env.RESONANSE_PUBLIC_BASE_URL);
 const MINIMUM_APP_BUILD = process.env.MINIMUM_APP_BUILD || "1.0.0+1";
 const UPDATE_MESSAGE = process.env.RESONANSE_UPDATE_MESSAGE || null;
+const CURRENT_POLICY_VERSION = String(
+  process.env.RESONANSE_POLICY_VERSION || "2026-08-03",
+).trim();
+const GOVERNANCE_PUBLISHED =
+  process.env.NODE_ENV !== "production" ||
+  String(process.env.RESONANSE_GOVERNANCE_PUBLISHED || "").toLowerCase() ===
+    "true";
+const CATALOG_ENABLED =
+  process.env.NODE_ENV !== "production" ||
+  String(process.env.RESONANSE_CATALOG_ENABLED || "").toLowerCase() === "true";
+const MODERATION_CATEGORIES = new Set([
+  "spam",
+  "harassment",
+  "hate",
+  "sexual_content",
+  "violence",
+  "illegal_content",
+  "copyright",
+  "other",
+]);
+const MODERATION_STATUSES = new Set([
+  "open",
+  "reviewed",
+  "actioned",
+  "dismissed",
+]);
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
 const MAX_WS_CLIENTS = Number.parseInt(process.env.MAX_WS_CLIENTS || "1000", 10);
-const MAX_UPLOADS_PER_ROOM = Number.parseInt(
-  process.env.MAX_UPLOADS_PER_ROOM || "20",
-  10,
+const DUMMY_PASSWORD_HASH =
+  "$2b$10$M/1iU5zZBMw7Z64.Qxaxl.Gy/Ex3pHr8IjYgtn/skUdqklI56vssG";
+const DEFAULT_MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_UPLOAD_FILE_BYTES = positiveIntegerEnv(
+  "MAX_UPLOAD_FILE_BYTES",
+  DEFAULT_MAX_UPLOAD_FILE_BYTES,
 );
+const MAX_UPLOAD_BODY_BYTES = Math.max(
+  MAX_UPLOAD_FILE_BYTES,
+  positiveIntegerEnv(
+    "MAX_UPLOAD_BODY_BYTES",
+    MAX_UPLOAD_FILE_BYTES + 1024 * 1024,
+  ),
+);
+const MAX_UPLOADS_PER_ROOM = positiveIntegerEnv(
+  "MAX_UPLOADS_PER_ROOM",
+  20,
+);
+const MAX_UPLOAD_STORAGE_BYTES = positiveIntegerEnv(
+  "MAX_UPLOAD_STORAGE_BYTES",
+  2 * 1024 * 1024 * 1024,
+);
+const ROOM_AUDIO_PROBE_TIMEOUT_MS = positiveIntegerEnv(
+  "ROOM_AUDIO_PROBE_TIMEOUT_MS",
+  15_000,
+);
+const MAX_ROOM_AUDIO_DURATION_MS = positiveIntegerEnv(
+  "MAX_ROOM_AUDIO_DURATION_MS",
+  6 * 60 * 60 * 1000,
+);
+const MAX_CONCURRENT_ROOM_AUDIO_PROBES = positiveIntegerEnv(
+  "MAX_CONCURRENT_ROOM_AUDIO_PROBES",
+  2,
+);
+const mediaEgressLimiter = new MediaEgressLimiter({
+  maxConcurrent: positiveIntegerEnv("MEDIA_MAX_CONCURRENT", 64),
+  maxConcurrentPerClient: positiveIntegerEnv("MEDIA_MAX_CONCURRENT_PER_CLIENT", 4),
+  maxBytesPerClientWindow: positiveIntegerEnv(
+    "MEDIA_MAX_BYTES_PER_CLIENT_WINDOW",
+    512 * 1024 * 1024,
+  ),
+  maxBytesPerTokenWindow: positiveIntegerEnv(
+    "MEDIA_MAX_BYTES_PER_TOKEN_WINDOW",
+    1024 * 1024 * 1024,
+  ),
+  maxBytesGlobalWindow: positiveIntegerEnv(
+    "MEDIA_MAX_BYTES_GLOBAL_WINDOW",
+    8 * 1024 * 1024 * 1024,
+  ),
+  windowMs: positiveIntegerEnv("MEDIA_EGRESS_WINDOW_MS", 60 * 1000),
+});
 
-const uploadsDir = path.join(__dirname, "uploads");
+const configuredUploadsDir = String(process.env.RESONANSE_UPLOADS_DIR || "").trim();
+const ownsTemporaryUploadsDir = process.env.NODE_ENV === "test" && !configuredUploadsDir;
+const uploadsDir = configuredUploadsDir
+  ? path.resolve(configuredUploadsDir)
+  : (ownsTemporaryUploadsDir
+    ? fs.mkdtempSync(path.join(os.tmpdir(), "resonanse-uploads-"))
+    : path.join(__dirname, "uploads"));
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
+
+const catalogService = new CatalogService({
+  db,
+  uploadsDir,
+  publicBaseUrl: PUBLIC_BASE_URL,
+  log,
+});
 
 const allowedAudioExtensions = new Set([
   ".mp3",
@@ -99,11 +205,11 @@ function hasAudioSignature(buffer, extension) {
 async function validateUploadedAudio(req, res, next) {
   if (!req.file) return res.status(400).json({ error: "Файл не передан" });
   try {
+    const extension = path.extname(req.file.filename).toLowerCase();
     const handle = await fs.promises.open(req.file.path, "r");
     try {
       const header = Buffer.alloc(16);
       const { bytesRead } = await handle.read(header, 0, header.length, 0);
-      const extension = path.extname(req.file.filename).toLowerCase();
       if (!hasAudioSignature(header.subarray(0, bytesRead), extension)) {
         deleteUploadedFile(req.file.filename);
         req.file = null;
@@ -112,30 +218,204 @@ async function validateUploadedAudio(req, res, next) {
     } finally {
       await handle.close();
     }
+    if (activeRoomAudioProbes >= MAX_CONCURRENT_ROOM_AUDIO_PROBES) {
+      deleteUploadedFile(req.file.filename);
+      req.file = null;
+      return res.status(503).json({
+        code: "upload_probe_busy",
+        error: "Проверка аудиофайлов занята. Попробуйте позже.",
+      });
+    }
+    activeRoomAudioProbes += 1;
+    try {
+      const audioProbeFile = req.app.locals.audioProbeFile || probeAudioFile;
+      req.audioProbe = await audioProbeFile(req.file.path, extension, {
+        timeoutMs: ROOM_AUDIO_PROBE_TIMEOUT_MS,
+        maxDurationMs: MAX_ROOM_AUDIO_DURATION_MS,
+      });
+    } finally {
+      activeRoomAudioProbes -= 1;
+    }
     next();
   } catch (err) {
     deleteUploadedFile(req.file?.filename);
     req.file = null;
+    if (err.code === "upload_audio_invalid") {
+      return res.status(400).json({ code: err.code, error: err.message });
+    }
     next(err);
   }
 }
 
 const rooms = {};
 const roomSockets = {};
+const roomOperationChains = new Map();
+const quarantinedRooms = new Set();
 const socketState = new Map();
 const userCurrentRoom = new Map();
 const userSockets = new Map();
 const uploadTokens = new Map();
 const mediaTokens = new Map();
 const wsTickets = new Map();
+const activeUsers = new Map();
+const activeRoomUploads = new Set();
+const activeUploadGuards = new Set();
+let reservedUploadBytes = 0;
+let activeRoomAudioProbes = 0;
+let serviceReady = false;
+const ACTIVE_USER_TTL_MS = 30_000;
+
+function sendBoundedMedia(req, res, {
+  filePath,
+  sizeBytes,
+  tokenKey,
+  cacheControl,
+}) {
+  let admission;
+  try {
+    admission = mediaEgressLimiter.admit({
+      clientKey: req.ip,
+      tokenKey,
+      sizeBytes,
+      rangeHeader: req.headers.range,
+    });
+  } catch (error) {
+    for (const [header, value] of Object.entries(error.headers || {})) {
+      res.setHeader(header, value);
+    }
+    return res.status(error.status || 429).json({
+      code: error.code || "media_egress_limit",
+      error: error.message,
+    });
+  }
+  res.setHeader("Cache-Control", cacheControl);
+  res.setHeader("Accept-Ranges", "bytes");
+  const release = () => admission.release();
+  res.once("finish", release);
+  res.once("close", release);
+  return res.sendFile(filePath);
+}
+
+function generateRecoveryKey() {
+  return crypto.randomBytes(32).toString("base64url");
+}
+
+function enqueueRoomOperation(roomId, operation) {
+  const previous = roomOperationChains.get(roomId) || Promise.resolve();
+  const current = previous.then(operation, operation);
+  let tracked;
+  tracked = current.finally(() => {
+    if (roomOperationChains.get(roomId) === tracked) {
+      roomOperationChains.delete(roomId);
+    }
+  });
+  roomOperationChains.set(roomId, tracked);
+  return tracked;
+}
 
 function nowIso() {
   return new Date().toISOString();
 }
 
-function log(event, details = "") {
-  const suffix = details ? ` | ${details}` : "";
-  console.log(`[${nowIso()}] ${event}${suffix}`);
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+function metricsToken() {
+  return String(process.env.RESONANSE_METRICS_TOKEN || "").trim();
+}
+
+function hasMetricsAccess(req) {
+  const expected = metricsToken();
+  const provided = String(req.headers["x-resonanse-metrics-token"] || "");
+  if (!expected || !provided) return false;
+  const expectedBytes = Buffer.from(expected);
+  const providedBytes = Buffer.from(provided);
+  return expectedBytes.length === providedBytes.length &&
+    crypto.timingSafeEqual(expectedBytes, providedBytes);
+}
+
+function moderationToken() {
+  return String(process.env.RESONANSE_MODERATION_TOKEN || "").trim();
+}
+
+function hasModerationAccess(req) {
+  const expected = moderationToken();
+  const provided = String(req.headers["x-resonanse-moderation-token"] || "");
+  if (!expected || !provided) return false;
+  const expectedBytes = Buffer.from(expected);
+  const providedBytes = Buffer.from(provided);
+  return expectedBytes.length === providedBytes.length &&
+    crypto.timingSafeEqual(expectedBytes, providedBytes);
+}
+
+function validUserId(value) {
+  const userId = String(value || "").trim();
+  return userId.length >= 3 && userId.length <= 128 ? userId : null;
+}
+
+function requireCatalogEnabled(_req, res, next) {
+  if (CATALOG_ENABLED) return next();
+  return res.status(503).json({
+    code: "catalog_disabled",
+    error: "Каталог отключён владельцем сервера",
+  });
+}
+
+function prometheusMetrics() {
+  const usage = usageStats();
+  const memory = process.memoryUsage();
+  const catalog = catalogService.status;
+  const values = {
+    resonanse_ready: serviceReady ? 1 : 0,
+    resonanse_active_users: usage.activeUsers,
+    resonanse_active_rooms: usage.activeRooms,
+    resonanse_room_participants: usage.roomParticipants,
+    resonanse_room_listeners: usage.roomListeners,
+    resonanse_websocket_connections: socketState.size,
+    resonanse_media_egress_active: mediaEgressLimiter.concurrent,
+    resonanse_catalog_search_ready: catalog.searchReady ? 1 : 0,
+    resonanse_catalog_downloader_ready: catalog.downloaderReady ? 1 : 0,
+    resonanse_process_uptime_seconds: process.uptime(),
+    resonanse_process_rss_bytes: memory.rss,
+    resonanse_process_heap_used_bytes: memory.heapUsed,
+  };
+  return `${Object.entries(values)
+    .map(([name, value]) => `${name} ${Number(value)}`)
+    .join("\n")}\n`;
+}
+
+function asyncHandler(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+async function enforcePersistentAuthRateLimit(
+  req,
+  res,
+  operation,
+  username,
+) {
+  try {
+    await db.consumeAuthRateLimits(
+      authAbuse.requestRateLimitBuckets(operation, username, req.ip),
+    );
+    return true;
+  } catch (error) {
+    if (error.code !== "AUTH_RATE_LIMIT") throw error;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(Number(error.retryAfterMs || 1000) / 1000),
+    );
+    res.setHeader("Retry-After", String(retryAfterSeconds));
+    res.status(429).json({
+      code: "auth_rate_limited",
+      error: "Слишком много попыток. Попробуйте позже.",
+      retryAfterSeconds,
+    });
+    return false;
+  }
 }
 
 function redactedTrackLabel(trackUrl) {
@@ -154,8 +434,61 @@ function safeSend(ws, data) {
   }
 }
 
+function revokeUserWebSockets(userId, reason) {
+  for (const [socket, state] of socketState.entries()) {
+    if (state.userId !== userId) continue;
+    safeSend(socket, { type: "authRevoked", reason });
+    socket.close(4001, reason);
+  }
+}
+
+function revokeUserWsTickets(userId) {
+  for (const [ticket, ticketState] of wsTickets.entries()) {
+    if (ticketState.userId === userId) wsTickets.delete(ticket);
+  }
+}
+
+function updateConnectedBlockCache(userId, targetUserId, blocked) {
+  for (const state of socketState.values()) {
+    if (state.userId !== userId) continue;
+    state.blockedUserIds ??= new Set();
+    if (blocked) state.blockedUserIds.add(targetUserId);
+    else state.blockedUserIds.delete(targetUserId);
+  }
+}
+
 function totalWsClients(servers) {
   return servers.reduce((sum, srv) => sum + (srv?.clients?.size ?? 0), 0);
+}
+
+function markUserActive(userId, at = Date.now()) {
+  if (userId) activeUsers.set(userId, at);
+}
+
+function usageStats(at = Date.now()) {
+  for (const [userId, lastSeenAt] of activeUsers.entries()) {
+    if (at - lastSeenAt > ACTIVE_USER_TTL_MS) activeUsers.delete(userId);
+  }
+
+  const activeRoomStates = activeRoomIds()
+    .map((roomId) => rooms[roomId])
+    .filter(Boolean);
+  const roomUsers = new Set(
+    activeRoomStates.flatMap((room) => room.users),
+  );
+  const recentUsers = new Set([...activeUsers.keys(), ...roomUsers]);
+  const listeners = activeRoomStates.reduce(
+    (total, room) =>
+      total + (room.isPlaying && room.currentTrack ? room.users.length : 0),
+    0,
+  );
+
+  return {
+    activeUsers: recentUsers.size,
+    activeRooms: activeRoomStates.length,
+    roomParticipants: roomUsers.size,
+    roomListeners: listeners,
+  };
 }
 
 function createRoomState(roomId, dbRoom) {
@@ -163,11 +496,18 @@ function createRoomState(roomId, dbRoom) {
     rooms[roomId] = {
       roomId,
       name: dbRoom?.name || `Комната ${roomId}`,
+      ownerId: dbRoom?.owner_id || null,
+      isPrivate: dbRoom?.is_private === 1,
       users: [],
       userNicknames: {},
       userUsernames: {},
-      leaderId: null,
+      // The creator owns the initial control plane even before their socket
+      // joins. Otherwise the first invited/public user to connect could claim
+      // leader-only play/upload/close commands.
+      leaderId: dbRoom?.leader_id || dbRoom?.owner_id || null,
       currentTrack: null,
+      currentTrackTitle: null,
+      currentTrackArtist: null,
       isPlaying: false,
       position: 0,
       lastStartedAt: null,
@@ -201,10 +541,11 @@ async function activeRooms() {
       maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
       isPrivate: room.isPrivate,
       hasCurrentTrack: Boolean(room.currentTrack),
-      currentTrack: room.currentTrack,
       artist: room.currentTrackArtist,
       trackTitle: room.currentTrackTitle,
-      nowPlaying: room.currentTrack ? `${room.currentTrackArtist || ''} - ${room.currentTrackTitle || ''}`.trim() : '',
+      nowPlaying: room.currentTrack
+        ? [room.currentTrackArtist, room.currentTrackTitle].filter(Boolean).join(" - ")
+        : "",
       currentTrackTitle: room.currentTrackTitle,
     });
   }
@@ -234,8 +575,15 @@ function bumpRoomState(
   if (playbackChanged) room.playbackVersion += 1;
 }
 
-function syncToSocket(ws, room, userId, reason = "periodic") {
-  safeSend(ws, syncManager.createSyncPayload(room, userId, reason));
+function syncToSocket(ws, room, reason = "periodic") {
+  const sessionId = socketState.get(ws)?.syncSessionId;
+  safeSend(ws, syncManager.createSyncPayload(room, sessionId, reason));
+}
+
+function sendHeartbeatProbe(ws, state) {
+  const probeId = crypto.randomUUID();
+  syncManager.beginRTTProbe(state.syncSessionId, probeId);
+  safeSend(ws, { type: "ping", probeId, serverTime: Date.now() });
 }
 
 function broadcastToRoom(roomId, data) {
@@ -246,13 +594,22 @@ function broadcastToRoom(roomId, data) {
   }
 }
 
+function broadcastChatToRoom(roomId, data) {
+  const sockets = roomSockets[roomId];
+  if (!sockets) return;
+  for (const socket of sockets) {
+    const blockedUserIds = socketState.get(socket)?.blockedUserIds;
+    if (blockedUserIds === null || blockedUserIds?.has(data.userId)) continue;
+    safeSend(socket, data);
+  }
+}
+
 function broadcastSyncToRoom(roomId, reason = "periodic") {
   const room = rooms[roomId];
   const sockets = roomSockets[roomId];
   if (!room || !sockets) return;
   for (const socket of sockets) {
-    const state = socketState.get(socket);
-    syncToSocket(socket, room, state?.userId, reason);
+    syncToSocket(socket, room, reason);
   }
 }
 
@@ -271,18 +628,51 @@ async function broadcastRoomUsers(roomId) {
     users: room.users,
     usersWithProfiles,
     leaderId: room.leaderId,
+    ownerId: room.ownerId,
+    ownerNickname: room.userNicknames[room.ownerId] || null,
   });
 
   log("ROOM state broadcast", `room=${roomId} users=${room.users.length}`);
 }
 
 async function activeRoomForUser(userId) {
+  const room = await db.getUserActiveRoom(userId);
+  return room ? room.room_id : null;
+}
+
+function persistentRoomState(room, changes = {}) {
+  const next = { ...room, ...changes };
+  return {
+    currentTrack: next.currentTrack,
+    isPlaying: next.isPlaying,
+    position: next.position,
+    lastStartedAt: next.lastStartedAt,
+    leaderId: next.leaderId,
+  };
+}
+
+function rejectRoomPersistence(ws, roomId, action, error) {
+  log(
+    "ERROR persisting room operation",
+    `room=${roomId} action=${action} error=${error.message || String(error)}`,
+  );
+  safeSend(ws, {
+    type: "error",
+    code: "room_persistence_failed",
+    message: "Не удалось сохранить изменение комнаты. Попробуйте снова.",
+  });
+}
+
+async function persistRoomState(ws, room, changes, action) {
   try {
-    const room = await db.getUserActiveRoom(userId);
-    return room ? room.room_id : null;
-  } catch (err) {
-    log("ERROR checking user active room", err.message);
-    return null;
+    await db.updateRoomState(
+      room.roomId,
+      persistentRoomState(room, changes),
+    );
+    return true;
+  } catch (error) {
+    rejectRoomPersistence(ws, room.roomId, action, error);
+    return false;
   }
 }
 
@@ -299,12 +689,24 @@ function revokeUploadToken(token) {
 function createMediaUrl(req, filename) {
   const token = crypto.randomBytes(24).toString("hex");
   const roomId = req.roomId || null;
-  const origin = PUBLIC_BASE_URL || `${req.protocol}://${req.get("host")}`;
-  mediaTokens.set(token, { filename, roomId, origin, createdAt: Date.now() });
+  const origin = requestMediaOrigin(req, { publicOrigin: PUBLIC_BASE_URL });
+  const createdAt = Date.now();
+  mediaTokens.set(token, {
+    filename,
+    roomId,
+    origin,
+    createdAt,
+    expiresAt: createdAt + MEDIA_TOKEN_TTL_MS,
+  });
   return `${origin}/media/${token}/${encodeURIComponent(filename)}`;
 }
 
+function isMediaTokenExpired(tokenState, at = Date.now()) {
+  return !tokenState || at >= tokenState.expiresAt;
+}
+
 function isMediaStateActive(tokenState) {
+  if (isMediaTokenExpired(tokenState)) return false;
   const room = tokenState?.roomId ? rooms[tokenState.roomId] : null;
   if (!room?.currentTrack) return false;
   try {
@@ -340,6 +742,7 @@ function isManagedMediaUrl(trackUrl) {
     const mediaState = mediaTokens.get(token);
     return Boolean(
       mediaState &&
+      !isMediaTokenExpired(mediaState) &&
       mediaState.filename === filename &&
       mediaState.origin === parsed.origin,
     );
@@ -358,14 +761,177 @@ function revokeRoomMediaTokens(roomId) {
   }
 }
 
-function deleteUploadedFile(filename) {
+function deleteUploadedFile(filename, attempt = 0) {
   if (!filename) return;
   const safeFilename = path.basename(filename);
   fs.unlink(path.join(uploadsDir, safeFilename), (err) => {
+    if (
+      err &&
+      (err.code === "EBUSY" || err.code === "EPERM") &&
+      attempt < 3
+    ) {
+      setTimeout(() => deleteUploadedFile(safeFilename, attempt + 1), 25 * (attempt + 1));
+      return;
+    }
     if (err && err.code !== "ENOENT") {
       log("ERROR deleting upload", `file=${safeFilename} error=${err.message}`);
     }
   });
+}
+
+function activeUploadFilenames() {
+  return new Set(
+    [...activeUploadGuards]
+      .map((guard) => guard.filename)
+      .filter(Boolean),
+  );
+}
+
+function uploadStorageBytes({ excludeFilenames = new Set() } = {}) {
+  let total = 0;
+  for (const entry of fs.readdirSync(uploadsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || excludeFilenames.has(entry.name)) continue;
+    try {
+      total += fs.statSync(path.join(uploadsDir, entry.name)).size;
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+    }
+  }
+  return total;
+}
+
+function releaseUploadGuard(req) {
+  const guard = req.uploadGuard;
+  if (!guard || guard.released) return;
+  guard.requestComplete = Boolean(
+    guard.requestComplete || req.complete || req.readableEnded || req.aborted,
+  );
+  if (
+    !guard.processingComplete ||
+    !guard.requestComplete ||
+    !guard.transportComplete
+  ) return;
+
+  guard.released = true;
+  activeUploadGuards.delete(guard);
+  activeRoomUploads.delete(guard.roomId);
+  reservedUploadBytes = Math.max(0, reservedUploadBytes - guard.reservedBytes);
+  if (!guard.committed && guard.filename) deleteUploadedFile(guard.filename);
+}
+
+function markUploadRequestComplete(req) {
+  const guard = req.uploadGuard;
+  if (!guard || guard.released) return;
+  guard.requestComplete = true;
+  releaseUploadGuard(req);
+}
+
+function markUploadTransportComplete(req) {
+  const guard = req.uploadGuard;
+  if (!guard || guard.released) return;
+  guard.transportComplete = true;
+  releaseUploadGuard(req);
+}
+
+function replaceUploadReservationWithFileSize(req) {
+  const guard = req.uploadGuard;
+  if (!guard || guard.released || !req.file) return;
+  reservedUploadBytes = Math.max(
+    0,
+    reservedUploadBytes - guard.reservedBytes + req.file.size,
+  );
+  guard.reservedBytes = req.file.size;
+}
+
+function validateUploadEnvelope(req, res, next) {
+  if (!req.is("multipart/form-data")) {
+    return res.status(415).json({
+      code: "multipart_required",
+      error: "Ожидается multipart/form-data",
+    });
+  }
+
+  const rawContentLength = String(req.headers["content-length"] || "").trim();
+  if (!/^[1-9]\d*$/.test(rawContentLength)) {
+    return res.status(411).json({
+      code: "content_length_required",
+      error: "Для загрузки необходим корректный Content-Length",
+    });
+  }
+
+  const contentLength = Number(rawContentLength);
+  if (!Number.isSafeInteger(contentLength) || contentLength > MAX_UPLOAD_BODY_BYTES) {
+    return res.status(413).json({
+      code: "upload_body_too_large",
+      error: "Размер загрузки превышает допустимый лимит",
+    });
+  }
+
+  req.uploadContentLength = contentLength;
+  next();
+}
+
+function reserveRoomUpload(req, res, next) {
+  if (activeRoomUploads.has(req.roomId)) {
+    log("HTTP /upload rejected", `room=${req.roomId} reason=upload_in_progress`);
+    return res.status(409).json({
+      code: "upload_in_progress",
+      error: "Для этой комнаты уже выполняется загрузка",
+    });
+  }
+
+  let storedBytes;
+  try {
+    storedBytes = uploadStorageBytes({
+      excludeFilenames: activeUploadFilenames(),
+    });
+  } catch (err) {
+    return next(err);
+  }
+  if (
+    storedBytes + reservedUploadBytes + req.uploadContentLength >
+    MAX_UPLOAD_STORAGE_BYTES
+  ) {
+    log(
+      "HTTP /upload rejected",
+      `room=${req.roomId} reason=storage_full stored=${storedBytes} reserved=${reservedUploadBytes} requested=${req.uploadContentLength}`,
+    );
+    return res.status(507).json({
+      code: "upload_storage_full",
+      error: "Хранилище загрузок заполнено",
+    });
+  }
+
+  const guard = {
+    roomId: req.roomId,
+    reservedBytes: req.uploadContentLength,
+    filename: null,
+    processingComplete: true,
+    requestComplete: req.complete,
+    transportComplete: false,
+    committed: false,
+    released: false,
+  };
+  req.uploadGuard = guard;
+  activeRoomUploads.add(req.roomId);
+  activeUploadGuards.add(guard);
+  reservedUploadBytes += guard.reservedBytes;
+
+  req.once("end", () => markUploadRequestComplete(req));
+  req.once("aborted", () => markUploadRequestComplete(req));
+  res.once("finish", () => markUploadTransportComplete(req));
+  res.once("close", () => markUploadTransportComplete(req));
+  next();
+}
+
+function cleanupOrphanedUploads() {
+  let removed = 0;
+  for (const entry of fs.readdirSync(uploadsDir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    fs.unlinkSync(path.join(uploadsDir, path.basename(entry.name)));
+    removed += 1;
+  }
+  if (removed > 0) log("UPLOAD cleanup", `removed=${removed}`);
 }
 
 function cleanupEphemeralTokens() {
@@ -375,7 +941,7 @@ function cleanupEphemeralTokens() {
       uploadTokens.delete(token);
   }
   for (const [token, tokenState] of mediaTokens.entries()) {
-    if (now - tokenState.createdAt > MEDIA_TOKEN_TTL_MS && !isMediaStateActive(tokenState)) {
+    if (isMediaTokenExpired(tokenState, now)) {
       deleteUploadedFile(tokenState.filename);
       mediaTokens.delete(token);
     }
@@ -424,38 +990,62 @@ function requireRoomLeader(ws, room, state, action) {
   return false;
 }
 
-async function clearRoom(roomId, reason) {
+function discardRoomRuntime(roomId, reason, { quarantine = false } = {}) {
   const room = rooms[roomId];
-  if (!room) return;
+  if (quarantine) quarantinedRooms.add(roomId);
+  else quarantinedRooms.delete(roomId);
+
+  for (const userId of room?.users || []) {
+    if (userCurrentRoom.get(userId) === roomId) userCurrentRoom.delete(userId);
+  }
 
   const sockets = roomSockets[roomId] || new Set();
   for (const socket of sockets) {
     const state = socketState.get(socket);
     if (state?.userId) {
-      userCurrentRoom.delete(state.userId);
-      syncManager.removeUser(state.userId);
-      revokeUploadToken(state.uploadToken);
       const ownedSockets = userSockets.get(state.userId);
       ownedSockets?.delete(socket);
-      if (ownedSockets && ownedSockets.size === 0)
+      if (ownedSockets && ownedSockets.size === 0) {
         userSockets.delete(state.userId);
+      }
     }
-    if (state) state.roomId = null;
+    if (state) {
+      revokeUploadToken(state.uploadToken);
+      state.uploadToken = null;
+      state.roomId = null;
+    }
     safeSend(socket, { type: "roomClosed", reason });
   }
 
-  // Очищаем все media-токены, связанные с этой комнатой
   revokeRoomMediaTokens(roomId);
+  delete roomSockets[roomId];
+  delete rooms[roomId];
+  log(
+    quarantine ? "ROOM quarantined" : "ROOM removed",
+    `room=${roomId} reason=${reason}`,
+  );
+}
+
+function quarantineRoom(roomId, action, error) {
+  log(
+    "ERROR room lifecycle persistence",
+    `room=${roomId} action=${action} error=${error.message || String(error)}`,
+  );
+  discardRoomRuntime(roomId, "persistence_error", { quarantine: true });
+}
+
+async function clearRoom(roomId, reason) {
+  if (!rooms[roomId]) return false;
 
   try {
     await db.deactivateRoom(roomId);
-  } catch (err) {
-    log("ERROR deactivating room", `room=${roomId} error=${err.message}`);
+  } catch (error) {
+    quarantineRoom(roomId, "deactivate", error);
+    return false;
   }
 
-  delete roomSockets[roomId];
-  delete rooms[roomId];
-  log("ROOM removed", `room=${roomId} reason=${reason}`);
+  discardRoomRuntime(roomId, reason);
+  return true;
 }
 
 async function removeUserFromRoom(ws, reason) {
@@ -466,115 +1056,210 @@ async function removeUserFromRoom(ws, reason) {
   const room = rooms[roomId];
   state.roomId = null;
   revokeUploadToken(state.uploadToken);
-
-  if (!room) {
-    userCurrentRoom.delete(userId);
-    userSockets.get(userId)?.delete(ws);
-    syncManager.removeUser(userId);
-    return;
-  }
+  state.uploadToken = null;
 
   roomSockets[roomId]?.delete(ws);
-  room.users = room.users.filter((user) => user !== userId);
-  userCurrentRoom.delete(userId);
-  syncManager.removeUser(userId);
-
   const ownedSockets = userSockets.get(userId);
   ownedSockets?.delete(ws);
   if (ownedSockets && ownedSockets.size === 0) userSockets.delete(userId);
 
-  try {
-    await db.removeParticipant(roomId, userId);
-  } catch (err) {
-    log("ERROR removing participant from DB", err.message);
+  const hasAnotherRoomSocket = [...(ownedSockets || [])].some(
+    (socket) => socketState.get(socket)?.roomId === roomId,
+  );
+  if (hasAnotherRoomSocket) {
+    log(
+      "WS socket disconnected",
+      `room=${roomId} user=${userId} membership=retained`,
+    );
+    return;
   }
+
+  if (!room) {
+    if (userCurrentRoom.get(userId) === roomId) userCurrentRoom.delete(userId);
+    return;
+  }
+
+  const remainingUsers = room.users.filter((candidate) => candidate !== userId);
+  if (remainingUsers.length === 0) {
+    const emptyReason = room.leaderId === userId
+      ? "leader_left_empty"
+      : (reason || "empty");
+    await clearRoom(roomId, emptyReason);
+    return;
+  }
+
+  let newLeader = null;
+  try {
+    if (room.leaderId === userId) {
+      newLeader = await db.removeParticipantAndTransferLeadership(
+        roomId,
+        userId,
+        persistentRoomState(room),
+      );
+      if (!remainingUsers.includes(newLeader.user_id)) {
+        throw new Error("Leadership successor is absent from runtime room");
+      }
+    } else {
+      await db.removeParticipant(roomId, userId);
+    }
+  } catch (error) {
+    quarantineRoom(roomId, "participant_leave", error);
+    return;
+  }
+
+  room.users = remainingUsers;
+  delete room.userUsernames[userId];
+  delete room.userNicknames[userId];
+  if (userCurrentRoom.get(userId) === roomId) userCurrentRoom.delete(userId);
 
   log(
     "WS disconnected",
     `room=${roomId} user=${userId} users=${room.users.length}`,
   );
 
-  if (room.leaderId === userId) {
-    if (room.users.length === 0) {
-      await clearRoom(roomId, "leader_left_empty");
-      return;
-    }
-
-    try {
-      const participants = await db.getRoomParticipantsSortedByJoinTime(roomId);
-      if (participants.length > 0) {
-        const newLeader = participants[0];
-        room.leaderId = newLeader.user_id;
-        bumpRoomState(room);
-        await db.updateRoomState(roomId, {
-          currentTrack: room.currentTrack,
-          isPlaying: room.isPlaying,
-          position: room.position,
-          lastStartedAt: room.lastStartedAt,
-          leaderId: room.leaderId,
-        });
-        log(
-          "ROOM leader transferred",
-          `room=${roomId} oldLeader=${userId} newLeader=${room.leaderId}`,
-        );
-        broadcastToRoom(roomId, {
-          type: "leaderChanged",
-          oldLeaderId: userId,
-          newLeaderId: room.leaderId,
-        });
-        broadcastSyncToRoom(roomId, "leader_changed");
-      } else {
-        await clearRoom(roomId, "leader_left_no_participants");
-        return;
-      }
-    } catch (err) {
-      log(
-        "ERROR transferring leadership",
-        `room=${roomId} error=${err.message}`,
-      );
-      await clearRoom(roomId, "leader_left_error");
-      return;
-    }
-  }
-
-  if (room.users.length === 0) {
-    await clearRoom(roomId, reason || "empty");
-    return;
+  if (newLeader) {
+    room.leaderId = newLeader.user_id;
+    bumpRoomState(room);
+    log(
+      "ROOM leader transferred",
+      `room=${roomId} oldLeader=${userId} newLeader=${room.leaderId}`,
+    );
+    broadcastToRoom(roomId, {
+      type: "leaderChanged",
+      oldLeaderId: userId,
+      newLeaderId: room.leaderId,
+    });
+    broadcastSyncToRoom(roomId, "leader_changed");
   }
 
   await broadcastRoomUsers(roomId);
 }
 
+const roomUploadStorage = {
+  _handleFile(req, file, cb) {
+    const ext = path.extname(file.originalname || ".mp3").toLowerCase();
+    const safeExt = allowedAudioExtensions.has(ext) ? ext : ".mp3";
+    const filename = `${Date.now()}-${crypto.randomBytes(12).toString("hex")}${safeExt}`;
+    const filePath = path.join(uploadsDir, filename);
+    const output = fs.createWriteStream(filePath, { flags: "wx" });
+    let settled = false;
+
+    if (req.uploadGuard) req.uploadGuard.filename = filename;
+
+    const removeAbortListener = () => req.off("aborted", onAborted);
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      removeAbortListener();
+      const finishFailure = () => {
+        fs.unlink(filePath, () => cb(err));
+      };
+      if (output.closed) finishFailure();
+      else output.once("close", finishFailure);
+      if (!output.destroyed) output.destroy();
+    };
+    const onAborted = () => {
+      const error = httpError(400, "Загрузка была прервана");
+      error.code = "upload_aborted";
+      file.stream.unpipe(output);
+      fail(error);
+    };
+
+    req.once("aborted", onAborted);
+    output.once("error", fail);
+    output.once("finish", () => {
+      if (settled) return;
+      settled = true;
+      removeAbortListener();
+      cb(null, {
+        destination: uploadsDir,
+        filename,
+        path: filePath,
+        size: output.bytesWritten,
+      });
+    });
+    file.stream.pipe(output);
+  },
+  _removeFile(_req, file, cb) {
+    const filePath = file.path;
+    delete file.destination;
+    delete file.filename;
+    delete file.path;
+    fs.unlink(filePath, (err) => cb(err?.code === "ENOENT" ? null : err));
+  },
+};
+
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => cb(null, uploadsDir),
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || ".mp3").toLowerCase();
-      const safeExt = allowedAudioExtensions.has(ext) ? ext : ".mp3";
-      cb(
-        null,
-        `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`,
-      );
-    },
-  }),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  storage: roomUploadStorage,
+  limits: {
+    fileSize: MAX_UPLOAD_FILE_BYTES,
+    files: 1,
+    // One small text part is allowed through Busboy so that a field preceding
+    // the file cannot trigger Multer's late-file cleanup race. The request is
+    // still rejected semantically below whenever any text field is present.
+    fields: 1,
+    // Busboy emits partsLimit when the counter reaches the configured value,
+    // so 3 lets us observe one forbidden field plus the file, then rejects any
+    // further part. The endpoint itself still accepts exactly one file only.
+    parts: 3,
+    fieldNameSize: MAX_UPLOAD_BODY_BYTES,
+    fieldSize: MAX_UPLOAD_BODY_BYTES,
+    headerPairs: 20,
+  },
   fileFilter: (_req, file, cb) => {
+    if (Object.keys(_req.body || {}).length > 0) {
+      cb(httpError(400, "Некорректная multipart-загрузка"));
+      return;
+    }
     const ext = path.extname(file.originalname || "").toLowerCase();
     const mime = String(file.mimetype || "").toLowerCase();
     const isAudioMime = mime.startsWith("audio/") || mime === "application/ogg";
     if (!allowedAudioExtensions.has(ext) || !isAudioMime) {
-      cb(new Error("Разрешены только аудиофайлы"));
+      cb(httpError(400, "Разрешены только аудиофайлы"));
       return;
     }
     cb(null, true);
   },
 });
 
+function parseRoomUpload(req, res, next) {
+  if (req.uploadGuard) req.uploadGuard.processingComplete = false;
+  upload.single("file")(req, res, (err) => {
+    const multipartError = !err && Object.keys(req.body || {}).length > 0
+      ? httpError(400, "Некорректная multipart-загрузка")
+      : err;
+    if (!err && req.file) replaceUploadReservationWithFileSize(req);
+    if (req.uploadGuard) req.uploadGuard.processingComplete = true;
+    if (req.uploadGuard?.transportComplete) releaseUploadGuard(req);
+    if (
+      multipartError &&
+      !req.complete &&
+      !req.readableEnded &&
+      !req.aborted
+    ) {
+      let continued = false;
+      const continueAfterDrain = () => {
+        if (continued) return;
+        continued = true;
+        req.off("end", continueAfterDrain);
+        req.off("aborted", continueAfterDrain);
+        next(multipartError);
+      };
+      req.once("end", continueAfterDrain);
+      req.once("aborted", continueAfterDrain);
+      req.resume();
+      return;
+    }
+    next(multipartError);
+  });
+}
+
 app.set(
   "trust proxy",
   Number.isFinite(TRUST_PROXY_HOPS) ? TRUST_PROXY_HOPS : 0,
 );
 app.disable("x-powered-by");
+app.use(requestContextMiddleware);
 app.use(
   cors({
     origin: (origin, cb) => {
@@ -584,7 +1269,7 @@ app.use(
         ALLOWED_ORIGINS.includes(origin)
       )
         return cb(null, true);
-      return cb(new Error("CORS origin rejected"));
+      return cb(httpError(403, "CORS origin rejected"));
     },
   }),
 );
@@ -601,27 +1286,191 @@ app.use((req, res, next) => {
   next();
 });
 app.use((req, res, next) => {
-  if (EDGE_SECRET && req.headers["x-resonanse-edge-secret"] !== EDGE_SECRET)
-    return res.status(404).end();
+  const edgeAdmission = checkEdgeRequest(req.headers, proxyConfig);
+  if (!edgeAdmission.allowed) return res.status(404).end();
   next();
 });
 
 // Media route intentionally does not require mobile client headers: just_audio requests
 // media streams itself. If RESONANSE_EDGE_SECRET is enabled, your edge/proxy must inject it.
-app.get("/media/:token/:filename", (req, res) => {
+app.get("/media/:token/:filename", async (req, res, next) => {
   const token = String(req.params.token || "");
   const filename = path.basename(String(req.params.filename || ""));
   const mediaState = mediaTokens.get(token);
   if (!mediaState || mediaState.filename !== filename)
     return res.status(404).end();
-  if (Date.now() - mediaState.createdAt > MEDIA_TOKEN_TTL_MS && !isMediaStateActive(mediaState)) {
+  if (isMediaTokenExpired(mediaState)) {
     deleteUploadedFile(mediaState.filename);
     mediaTokens.delete(token);
     return res.status(404).end();
   }
-  mediaState.createdAt = Date.now();
-  return res.sendFile(path.join(uploadsDir, filename));
+  const filePath = path.join(uploadsDir, filename);
+  const stat = await fs.promises.stat(filePath).catch(() => null);
+  if (!stat?.isFile()) return res.status(404).end();
+  try {
+    return sendBoundedMedia(req, res, {
+      filePath,
+      sizeBytes: stat.size,
+      tokenKey: `room:${token}`,
+      cacheControl: "private, no-store",
+    });
+  } catch (error) {
+    return next(error);
+  }
 });
+
+// Catalog URLs are signed and intentionally do not require mobile headers:
+// just_audio performs the media request independently from the Dart API client.
+app.get(
+  "/catalog/media/:expires/:signature/:catalogId/:filename",
+  asyncHandler(async (req, res) => {
+    if (!CATALOG_ENABLED) return res.status(404).end();
+    const origin = requestMediaOrigin(req, { publicOrigin: PUBLIC_BASE_URL });
+    const asset = await catalogService.resolveMediaRequest({
+      expires: req.params.expires,
+      signature: req.params.signature,
+      catalogId: req.params.catalogId,
+      filename: req.params.filename,
+      origin,
+    });
+    if (!asset) return res.status(404).end();
+    return sendBoundedMedia(req, res, {
+      filePath: asset.filePath,
+      sizeBytes: asset.sizeBytes,
+      tokenKey: `catalog:${req.params.catalogId}`,
+      cacheControl: "private, max-age=3600",
+    });
+  }),
+);
+
+// Infrastructure probes are deliberately separate from /status. They expose
+// no product versions or usage counters and do not require mobile headers.
+app.get("/health/live", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get("/health/ready", (_req, res) => {
+  res.status(serviceReady ? 200 : 503).json({ ready: serviceReady });
+});
+
+app.get("/admin/metrics", (req, res) => {
+  if (!hasMetricsAccess(req)) return res.status(404).end();
+  res.type("text/plain; version=0.0.4; charset=utf-8");
+  return res.send(prometheusMetrics());
+});
+
+app.get("/governance", (_req, res) => res
+  .status(GOVERNANCE_PUBLISHED ? 200 : 503)
+  .json({
+    published: GOVERNANCE_PUBLISHED,
+    policyVersion: CURRENT_POLICY_VERSION,
+    privacyUrl: "/governance/privacy",
+    termsUrl: "/governance/terms",
+    accountExportUrl: "/account/export",
+    accountDeletionUrl: "/account",
+  }));
+
+app.get("/governance/privacy", (_req, res, next) => {
+  if (!GOVERNANCE_PUBLISHED) return res.status(503).end();
+  const documentPath = path.resolve(
+    __dirname,
+    "..",
+    "docs",
+    "PRIVACY_POLICY.md",
+  );
+  res.type("text/markdown; charset=utf-8");
+  return res.sendFile(documentPath, (error) => {
+    if (error) next(error);
+  });
+});
+
+app.get("/governance/terms", (_req, res, next) => {
+  if (!GOVERNANCE_PUBLISHED) return res.status(503).end();
+  const documentPath = path.resolve(
+    __dirname,
+    "..",
+    "docs",
+    "TERMS_OF_USE.md",
+  );
+  res.type("text/markdown; charset=utf-8");
+  return res.sendFile(documentPath, (error) => {
+    if (error) next(error);
+  });
+});
+
+app.get(
+  "/admin/moderation/reports",
+  asyncHandler(async (req, res) => {
+    if (!hasModerationAccess(req)) return res.status(404).end();
+    const status = String(req.query.status || "").trim() || null;
+    if (status && !MODERATION_STATUSES.has(status)) {
+      return res.status(400).json({ code: "invalid_report_status" });
+    }
+    const requestedLimit = Number.parseInt(String(req.query.limit || "100"), 10);
+    const limit = Number.isSafeInteger(requestedLimit)
+      ? Math.max(1, Math.min(requestedLimit, 500))
+      : 100;
+    const reports = await db.listAbuseReports({ status, limit });
+    return res.json({ reports });
+  }),
+);
+
+app.patch(
+  "/admin/moderation/reports/:reportId",
+  asyncHandler(async (req, res) => {
+    if (!hasModerationAccess(req)) return res.status(404).end();
+    const status = String(req.body?.status || "").trim();
+    const resolutionNote = String(req.body?.resolutionNote || "").trim();
+    if (!MODERATION_STATUSES.has(status) || resolutionNote.length > 500) {
+      return res.status(400).json({ code: "invalid_report_resolution" });
+    }
+    const updated = await db.updateAbuseReport(
+      req.params.reportId,
+      status,
+      resolutionNote || null,
+    );
+    return updated ? res.status(204).end() : res.status(404).end();
+  }),
+);
+
+app.put(
+  "/admin/moderation/users/:userId/suspension",
+  asyncHandler(async (req, res) => {
+    if (!hasModerationAccess(req)) return res.status(404).end();
+    const userId = validUserId(req.params.userId);
+    const durationHours = Number(req.body?.durationHours);
+    const reason = String(req.body?.reason || "policy_violation").trim();
+    if (
+      !userId ||
+      !Number.isFinite(durationHours) ||
+      durationHours < 1 ||
+      durationHours > 24 * 365 ||
+      reason.length < 1 ||
+      reason.length > 100
+    ) {
+      return res.status(400).json({ code: "invalid_suspension" });
+    }
+    const suspendedUntil = new Date(
+      Date.now() + Math.round(durationHours * 60 * 60 * 1000),
+    ).toISOString();
+    const updated = await db.setUserSuspension(userId, suspendedUntil, reason);
+    if (!updated) return res.status(404).end();
+    revokeUserWsTickets(userId);
+    revokeUserWebSockets(userId, "account_suspended");
+    return res.json({ userId, suspendedUntil, reason });
+  }),
+);
+
+app.delete(
+  "/admin/moderation/users/:userId/suspension",
+  asyncHandler(async (req, res) => {
+    if (!hasModerationAccess(req)) return res.status(404).end();
+    const userId = validUserId(req.params.userId);
+    if (!userId) return res.status(400).json({ code: "invalid_user_id" });
+    const updated = await db.clearUserSuspension(userId);
+    return updated ? res.status(204).end() : res.status(404).end();
+  }),
+);
 
 app.use((req, res, next) => {
   const client = String(req.headers["x-resonanse-client"] || "");
@@ -630,7 +1479,17 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get("/status", (_req, res) => {
+app.get("/status", asyncHandler(async (req, res) => {
+  const token = auth.extractBearerToken(req);
+  if (token) {
+    try {
+      const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
+      if (result.valid) markUserActive(result.userId);
+    } catch (_err) {
+      // /status remains public: an expired optional token must not hide health.
+    }
+  }
+  const usage = usageStats();
   res.json({
     ok: true,
     protocolVersion: PROTOCOL_VERSION,
@@ -640,65 +1499,266 @@ app.get("/status", (_req, res) => {
     updateUrl: UPDATE_URL,
     updateMessage: UPDATE_MESSAGE,
     serverTime: Date.now(),
+    catalog: catalogService.status,
+    catalogEnabled: CATALOG_ENABLED,
+    ...usage,
   });
-});
+}));
 
 // --- Auth endpoints ---
 
-// POST /auth/register — регистрирует userId и возвращает токен
-app.post("/auth/register", security.authLimiter, async (req, res) => {
-  const userId = String(req.body?.userId || "").trim();
+// POST /auth/signup — атомарно создаёт аккаунт и профиль.
+app.post("/auth/signup", security.authLimiter, async (req, res) => {
+  const username = String(req.body?.username || "").trim().toLowerCase();
+  const nickname = String(req.body?.nickname || "").trim();
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
   const ownershipKey = String(req.body?.ownershipKey || "");
-  const userIdValidation = validation.validateUserId(userId);
-  if (!userIdValidation.valid) {
-    return res.status(400).json({ error: userIdValidation.error });
+  if (!GOVERNANCE_PUBLISHED) {
+    return res.status(503).json({
+      code: "governance_unavailable",
+      error: "Регистрация закрыта до публикации обязательных документов",
+    });
+  }
+  const acceptedPolicyVersion = String(
+    req.body?.acceptedPolicyVersion || "",
+  ).trim();
+  if (
+    req.body?.policyAccepted !== true ||
+    acceptedPolicyVersion !== CURRENT_POLICY_VERSION
+  ) {
+    return res.status(400).json({
+      code: "policy_acceptance_required",
+      error: "Перед регистрацией примите политику конфиденциальности и условия использования",
+      policyVersion: CURRENT_POLICY_VERSION,
+    });
+  }
+  const signupAdmission = authAbuse.signupAdmission(req.body?.inviteCode);
+  if (!signupAdmission.allowed) {
+    const inviteRequired = signupAdmission.code === "signup_invite_required";
+    return res.status(inviteRequired ? 403 : 503).json({
+      code: signupAdmission.code,
+      error: inviteRequired
+        ? "Требуется действительное приглашение"
+        : "Регистрация временно закрыта",
+    });
+  }
+  const usernameCheck = validation.validateUsername(username);
+  const nicknameCheck = validation.validateNickname(nickname);
+  const passwordCheck = security.validateAccountPassword(password);
+  if (!usernameCheck.valid) return res.status(400).json({ error: usernameCheck.error });
+  if (!nicknameCheck.valid) return res.status(400).json({ error: nicknameCheck.error });
+  if (!passwordCheck.valid) {
+    return res.status(400).json({
+      code: passwordCheck.code,
+      error: passwordCheck.error,
+    });
   }
   if (ownershipKey.length < 32 || ownershipKey.length > 256) {
-    return res.status(400).json({ error: "Некорректный ключ владения" });
+    return res.status(400).json({ error: "Некорректный ключ восстановления" });
   }
 
   try {
-    const existingUser = await db.getUserAuth(userId);
-    let tokenSecret;
-
-    if (existingUser) {
-      if (!existingUser.ownership_hash) {
-        const bearer = auth.extractBearerToken(req);
-        const tokenResult = await auth.verifyToken(bearer, (uid) => db.getUserSecret(uid));
-        if (!tokenResult.valid || tokenResult.userId !== userId) {
-          return res.status(409).json({ error: "Пользователь уже существует" });
-        }
-        await db.setUserOwnershipHash(userId, await security.hashPassword(ownershipKey));
-      } else if (!(await security.verifyPassword(ownershipKey, existingUser.ownership_hash))) {
-        return res.status(401).json({ error: "Неверный ключ владения" });
-      }
-      tokenSecret = existingUser.token_secret;
-      await db.updateUserLastLogin(userId);
-    } else {
-      tokenSecret = auth.generateUserSecret();
-      const ownershipHash = await security.hashPassword(ownershipKey);
-      const registration = await db.registerUser(userId, tokenSecret, ownershipHash);
-      if (!registration.created) {
-        const winner = await db.getUserAuth(userId);
-        if (!winner?.ownership_hash || !(await security.verifyPassword(ownershipKey, winner.ownership_hash))) {
-          return res.status(409).json({ error: "Пользователь уже существует" });
-        }
-        tokenSecret = winner.token_secret;
-      }
+    if (!(await enforcePersistentAuthRateLimit(
+      req,
+      res,
+      "signup",
+      username,
+    ))) return;
+    if (
+      signupAdmission.inviteHash &&
+      !(await db.isSignupInviteAvailable(signupAdmission.inviteHash))
+    ) {
+      return res.status(403).json({
+        code: "signup_invite_required",
+        error: "Требуется действительное приглашение",
+      });
     }
-
+    const userId = `user_${crypto.randomUUID()}`;
+    const tokenSecret = auth.generateUserSecret();
+    // Two bcrypt jobs per request are intentionally serialized so one signup
+    // cannot occupy multiple libuv worker threads at once.
+    const passwordHash = await security.hashAccountPassword(password);
+    const ownershipHash = await security.hashPassword(ownershipKey);
+    await db.createPasswordUser({
+      userId,
+      tokenSecret,
+      ownershipHash,
+      passwordHash,
+      username,
+      nickname,
+      acceptedPolicyVersion,
+      inviteCodeHash: signupAdmission.inviteHash,
+    });
     const token = auth.createToken(userId, tokenSecret);
-    log("AUTH register", `user=${userId} new=${!existingUser}`);
-
-    return res.json({ token, userId });
+    log("AUTH signup", `user=${userId}`);
+    return res.status(201).json({
+      token,
+      userId,
+      username,
+      nickname,
+      hasPassword: true,
+    });
   } catch (err) {
-    log("ERROR auth register", err.message);
+    if (err.code === "SIGNUP_INVITE_INVALID") {
+      return res.status(403).json({
+        code: "signup_invite_required",
+        error: "Требуется действительное приглашение",
+      });
+    }
+    if (String(err.code) === "SQLITE_CONSTRAINT") {
+      return res.status(409).json({
+        code: "username_taken",
+        error: "Имя пользователя уже занято",
+      });
+    }
+    log("ERROR auth signup", err.message);
     return res.status(500).json({ error: "Ошибка регистрации" });
   }
 });
 
+// POST /auth/login — вход по публичному username и секретному паролю.
+app.post("/auth/login", security.authLimiter, async (req, res) => {
+  const username = String(req.body?.username || "").trim().toLowerCase();
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const ownershipKey = String(req.body?.ownershipKey || "");
+
+  try {
+    if (!(await enforcePersistentAuthRateLimit(
+      req,
+      res,
+      "login",
+      username,
+    ))) return;
+    const user = await db.getUserAuthByUsername(username);
+    if (!user) {
+      await security.verifyAccountPassword(password || "invalid", DUMMY_PASSWORD_HASH);
+      return res.status(401).json({
+        code: "invalid_credentials",
+        error: "Неверное имя пользователя или пароль",
+      });
+    }
+    if (!user.password_hash) {
+      await security.verifyAccountPassword(password || "invalid", DUMMY_PASSWORD_HASH);
+      return res.status(401).json({
+        code: "invalid_credentials",
+        error: "Неверное имя пользователя или пароль",
+      });
+    }
+    if (!(await security.verifyAccountPassword(password, user.password_hash))) {
+      return res.status(401).json({
+        code: "invalid_credentials",
+        error: "Неверное имя пользователя или пароль",
+      });
+    }
+
+    await db.clearAuthRateLimits(
+      authAbuse.identityRateLimitKeys("login", username),
+    );
+
+    let ownershipKeyAccepted = false;
+    if (ownershipKey && user.ownership_hash) {
+      ownershipKeyAccepted = await security.verifyPassword(
+        ownershipKey,
+        user.ownership_hash,
+      );
+    }
+    await db.updateUserLastLogin(user.user_id);
+    const token = auth.createToken(user.user_id, user.token_secret);
+    log("AUTH login", `user=${user.user_id}`);
+    return res.json({
+      token,
+      userId: user.user_id,
+      username: user.username,
+      nickname: user.nickname,
+      hasPassword: true,
+      ownershipKeyAccepted,
+    });
+  } catch (err) {
+    log("ERROR auth login", err.message);
+    return res.status(500).json({ error: "Ошибка входа" });
+  }
+});
+
+// POST /auth/recover — восстановление по username + recovery key. Успешный
+// запрос атомарно заменяет пароль, recovery key и token secret.
+app.post("/auth/recover", security.authLimiter, async (req, res) => {
+  const username = String(req.body?.username || "").trim().toLowerCase();
+  const ownershipKey = String(req.body?.ownershipKey || "");
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const usernameCheck = validation.validateUsername(username);
+  const passwordCheck = security.validateAccountPassword(password);
+  if (!usernameCheck.valid || ownershipKey.length < 32 || ownershipKey.length > 256) {
+    return res.status(400).json({ error: "Некорректные данные восстановления" });
+  }
+  if (!passwordCheck.valid) {
+    return res.status(400).json({
+      code: passwordCheck.code,
+      error: passwordCheck.error,
+    });
+  }
+
+  try {
+    if (!(await enforcePersistentAuthRateLimit(
+      req,
+      res,
+      "recovery",
+      username,
+    ))) return;
+    const user = await db.getUserAuthByUsername(username);
+    const ownershipValid = user?.ownership_hash
+      ? await security.verifyPassword(ownershipKey, user.ownership_hash)
+      : await security.verifyPassword(ownershipKey || "invalid", DUMMY_PASSWORD_HASH);
+    if (!user || !ownershipValid) {
+      return res.status(401).json({
+        code: "invalid_recovery",
+        error: "Неверное имя пользователя или код восстановления",
+      });
+    }
+
+
+    await db.clearAuthRateLimits(
+      authAbuse.identityRateLimitKeys("recovery", username),
+    );
+
+    const recoveryKey = generateRecoveryKey();
+    const tokenSecret = auth.generateUserSecret();
+    const [passwordHash, ownershipHash] = await Promise.all([
+      security.hashAccountPassword(password),
+      security.hashPassword(recoveryKey),
+    ]);
+    const recovered = await db.recoverUserCredentials({
+      userId: user.user_id,
+      expectedOwnershipHash: user.ownership_hash,
+      passwordHash,
+      ownershipHash,
+      tokenSecret,
+    });
+    if (!recovered) {
+      return res.status(409).json({
+        code: "recovery_already_used",
+        error: "Код восстановления уже был использован. Введите новый код.",
+      });
+    }
+    revokeUserWsTickets(user.user_id);
+    revokeUserWebSockets(user.user_id, "account_recovered");
+    const token = auth.createToken(user.user_id, tokenSecret);
+    log("AUTH recovered", `user=${user.user_id}`);
+    return res.json({
+      token,
+      userId: user.user_id,
+      username: user.username,
+      nickname: user.nickname,
+      hasPassword: true,
+      recoveryKey,
+    });
+  } catch (err) {
+    log("ERROR auth recover", err.message);
+    return res.status(500).json({ error: "Ошибка восстановления" });
+  }
+});
+
 // POST /auth/refresh — обновить токен, если старый близок к истечению
-app.post("/auth/refresh", security.authLimiter, async (req, res) => {
+app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) => {
   const token = auth.extractBearerToken(req);
   if (!token) {
     return res.status(401).json({ error: "Токен не передан" });
@@ -731,23 +1791,129 @@ app.post("/auth/refresh", security.authLimiter, async (req, res) => {
     log("ERROR auth refresh", err.message);
     return res.status(500).json({ error: "Ошибка обновления токена" });
   }
-});
+}));
 
 // Middleware: проверка авторизации для HTTP-запросов, которые этого требуют
 async function requireAuth(req, res, next) {
-  const token = auth.extractBearerToken(req);
-  if (!token) {
-    return res.status(401).json({ error: "Требуется авторизация" });
-  }
+  try {
+    const token = auth.extractBearerToken(req);
+    if (!token) {
+      return res.status(401).json({ error: "Требуется авторизация" });
+    }
 
-  const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
-  if (!result.valid) {
-    return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
-  }
+    const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
+    if (!result.valid) {
+      return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
+    }
 
-  req.authenticatedUserId = result.userId;
-  next();
+    const moderationState = await db.getUserModerationState(result.userId);
+    if (!moderationState) {
+      return res.status(401).json({ error: "Пользователь не найден" });
+    }
+    if (moderationState.suspended) {
+      return res.status(403).json({
+        code: "account_suspended",
+        error: "Аккаунт временно заблокирован",
+        suspendedUntil: moderationState.suspendedUntil,
+      });
+    }
+
+    req.authenticatedUserId = result.userId;
+    markUserActive(result.userId);
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
+
+app.put("/auth/password", requireAuth, security.authLimiter, async (req, res) => {
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+  const currentPassword = typeof req.body?.currentPassword === "string"
+    ? req.body.currentPassword
+    : "";
+  const passwordCheck = security.validateAccountPassword(password);
+  if (!passwordCheck.valid) {
+    return res.status(400).json({
+      code: passwordCheck.code,
+      error: passwordCheck.error,
+    });
+  }
+
+  try {
+    const userId = req.authenticatedUserId;
+    const user = await db.getUserAuth(userId);
+    if (!user) return res.status(404).json({ error: "Пользователь не найден" });
+    if (user.password_hash &&
+        !(await security.verifyAccountPassword(currentPassword, user.password_hash))) {
+      return res.status(401).json({ error: "Неверный текущий пароль" });
+    }
+
+    const tokenSecret = auth.generateUserSecret();
+    const passwordHash = await security.hashAccountPassword(password);
+    const updated = await db.updatePasswordCredentials({
+      userId,
+      expectedPasswordHash: user.password_hash,
+      expectedTokenSecret: user.token_secret,
+      passwordHash,
+      tokenSecret,
+    });
+    if (!updated) {
+      return res.status(409).json({
+        code: "credentials_changed",
+        error: "Учётные данные уже изменились. Войдите снова.",
+      });
+    }
+    revokeUserWsTickets(userId);
+    revokeUserWebSockets(userId, "password_changed");
+    const token = auth.createToken(userId, tokenSecret);
+    log("AUTH password set", `user=${userId}`);
+    return res.json({ token, userId, hasPassword: true });
+  } catch (err) {
+    log("ERROR auth password", err.message);
+    return res.status(500).json({ error: "Ошибка сохранения пароля" });
+  }
+});
+
+app.put("/auth/recovery-key", requireAuth, security.authLimiter, async (req, res) => {
+  const currentPassword = typeof req.body?.currentPassword === "string"
+    ? req.body.currentPassword
+    : "";
+  if (currentPassword.length < 1 || currentPassword.length > 128) {
+    return res.status(400).json({ error: "Введите текущий пароль" });
+  }
+
+  try {
+    const userId = req.authenticatedUserId;
+    const user = await db.getUserAuth(userId);
+    if (!user) return res.status(404).json({ error: "Пользователь не найден" });
+    if (!user.password_hash ||
+        !(await security.verifyAccountPassword(currentPassword, user.password_hash))) {
+      return res.status(401).json({ error: "Неверный текущий пароль" });
+    }
+
+    const recoveryKey = generateRecoveryKey();
+    const ownershipHash = await security.hashPassword(recoveryKey);
+    const updated = await db.updateRecoveryCredential({
+      userId,
+      expectedOwnershipHash: user.ownership_hash,
+      expectedPasswordHash: user.password_hash,
+      expectedTokenSecret: user.token_secret,
+      ownershipHash,
+    });
+    if (!updated) {
+      return res.status(409).json({
+        code: "credentials_changed",
+        error: "Учётные данные уже изменились. Войдите снова.",
+      });
+    }
+
+    log("AUTH recovery key rotated", `user=${userId}`);
+    return res.json({ userId, recoveryKey });
+  } catch (err) {
+    log("ERROR auth recovery key", err.message);
+    return res.status(500).json({ error: "Ошибка обновления кода восстановления" });
+  }
+});
 
 app.post("/auth/ws-ticket", requireAuth, security.authLimiter, (req, res) => {
   const ticket = crypto.randomBytes(32).toString("base64url");
@@ -755,11 +1921,220 @@ app.post("/auth/ws-ticket", requireAuth, security.authLimiter, (req, res) => {
   return res.json({ ticket, expiresInMs: WS_TICKET_TTL_MS });
 });
 
-app.get("/profile", requireAuth, async (req, res) => {
+app.post("/auth/logout", requireAuth, security.authLimiter, async (req, res) => {
+  try {
+    const userId = req.authenticatedUserId;
+    activeUsers.delete(userId);
+    await db.resetUserSecret(userId);
+    revokeUserWsTickets(userId);
+    revokeUserWebSockets(userId, "logout");
+    log("AUTH logout", `user=${userId}`);
+    return res.status(204).end();
+  } catch (err) {
+    log("ERROR auth logout", err.message);
+    return res.status(500).json({ error: "Ошибка выхода" });
+  }
+});
+
+app.delete("/account", requireAuth, security.authLimiter, async (req, res) => {
+  const userId = req.authenticatedUserId;
+  const ownershipKey = String(req.body?.ownershipKey || "");
+  const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+  try {
+    const user = await db.getUserAuth(userId);
+    const passwordValid = user?.password_hash && password
+      ? await security.verifyAccountPassword(password, user.password_hash)
+      : false;
+    const ownershipValid = user?.ownership_hash &&
+      ownershipKey.length >= 32 && ownershipKey.length <= 256
+      ? await security.verifyPassword(ownershipKey, user.ownership_hash)
+      : false;
+    if (!passwordValid && !ownershipValid) {
+      return res.status(401).json({ error: "Неверный пароль или код восстановления" });
+    }
+
+    for (const [roomId, room] of Object.entries(rooms)) {
+      if (room.ownerId === userId) {
+        await enqueueRoomOperation(
+          roomId,
+          () => clearRoom(roomId, "account_deleted"),
+        );
+      }
+    }
+    const userRoomSockets = [...socketState.entries()]
+      .filter(([, state]) => state.userId === userId)
+      .map(([socket]) => socket);
+    for (const socket of userRoomSockets) {
+      const roomId = socketState.get(socket)?.roomId;
+      if (roomId) {
+        await enqueueRoomOperation(
+          roomId,
+          () => removeUserFromRoom(socket, "account_deleted"),
+        );
+      }
+    }
+
+    revokeUserWsTickets(userId);
+    revokeUserWebSockets(userId, "account_deleted");
+    activeUsers.delete(userId);
+    const deleted = await catalogService.deleteUserData(userId);
+    if (!deleted) return res.status(404).json({ error: "Пользователь не найден" });
+    log("AUTH account deleted", `user=${userId}`);
+    return res.status(204).end();
+  } catch (err) {
+    log("ERROR deleting account", err.message);
+    return res.status(500).json({ error: "Ошибка удаления аккаунта" });
+  }
+});
+
+app.get(
+  "/account/export",
+  requireAuth,
+  security.authLimiter,
+  asyncHandler(async (req, res) => {
+    const data = await db.getUserDataExport(req.authenticatedUserId);
+    if (!data) return res.status(404).json({ error: "Пользователь не найден" });
+    if (data.exportOverflow) {
+      return res.status(413).json({
+        code: "account_export_too_large",
+        error: "Экспорт слишком велик для автоматической выдачи. Обратитесь к оператору.",
+      });
+    }
+    const exportData = { ...data };
+    delete exportData.exportOverflow;
+    const serialized = JSON.stringify({
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      data: exportData,
+    });
+    if (Buffer.byteLength(serialized, "utf8") > 8 * 1024 * 1024) {
+      return res.status(413).json({
+        code: "account_export_too_large",
+        error: "Экспорт слишком велик для автоматической выдачи. Обратитесь к оператору.",
+      });
+    }
+    res.setHeader(
+      "Content-Disposition",
+      'attachment; filename="resonanse-account-export.json"',
+    );
+    res.type("application/json; charset=utf-8");
+    return res.send(serialized);
+  }),
+);
+
+app.get(
+  "/moderation/blocks",
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const blockedUsers = await db.getBlockedUsers(req.authenticatedUserId);
+    return res.json({ blockedUsers });
+  }),
+);
+
+app.put(
+  "/moderation/blocks/:userId",
+  requireAuth,
+  security.moderationLimiter,
+  asyncHandler(async (req, res) => {
+    const blockedUserId = validUserId(req.params.userId);
+    if (!blockedUserId) {
+      return res.status(400).json({ code: "invalid_user_id" });
+    }
+    try {
+      await db.blockUser(req.authenticatedUserId, blockedUserId);
+      updateConnectedBlockCache(req.authenticatedUserId, blockedUserId, true);
+      return res.status(204).end();
+    } catch (error) {
+      if (error.code === "BLOCK_SELF") {
+        return res.status(400).json({ code: "block_self", error: "Нельзя заблокировать себя" });
+      }
+      if (error.code === "BLOCK_TARGET_NOT_FOUND") {
+        return res.status(404).json({ code: "user_not_found" });
+      }
+      throw error;
+    }
+  }),
+);
+
+app.delete(
+  "/moderation/blocks/:userId",
+  requireAuth,
+  security.moderationLimiter,
+  asyncHandler(async (req, res) => {
+    const blockedUserId = validUserId(req.params.userId);
+    if (!blockedUserId) {
+      return res.status(400).json({ code: "invalid_user_id" });
+    }
+    await db.unblockUser(req.authenticatedUserId, blockedUserId);
+    updateConnectedBlockCache(req.authenticatedUserId, blockedUserId, false);
+    return res.status(204).end();
+  }),
+);
+
+app.post(
+  "/moderation/reports",
+  requireAuth,
+  security.moderationLimiter,
+  asyncHandler(async (req, res) => {
+    const category = String(req.body?.category || "").trim();
+    const comment = String(req.body?.comment || "").trim();
+    const reportedUserId = req.body?.reportedUserId == null
+      ? null
+      : validUserId(req.body.reportedUserId);
+    const roomId = req.body?.roomId == null
+      ? null
+      : String(req.body.roomId).trim();
+    const messageId = req.body?.messageId == null
+      ? null
+      : Number(req.body.messageId);
+    if (
+      !MODERATION_CATEGORIES.has(category) ||
+      comment.length > 500 ||
+      (req.body?.reportedUserId != null && !reportedUserId) ||
+      (roomId != null && (roomId.length < 1 || roomId.length > 128)) ||
+      (messageId !== null && (!Number.isSafeInteger(messageId) || messageId < 1))
+    ) {
+      return res.status(400).json({ code: "invalid_report" });
+    }
+    try {
+      const report = await db.createAbuseReport({
+        reporterId: req.authenticatedUserId,
+        reportedUserId,
+        roomId,
+        messageId,
+        category,
+        comment: comment || null,
+      });
+      return res.status(201).json(report);
+    } catch (error) {
+      const badRequestCodes = new Set([
+        "REPORT_SELF",
+        "REPORT_TARGET_MISMATCH",
+        "REPORT_CONTEXT_REQUIRED",
+      ]);
+      if (badRequestCodes.has(error.code)) {
+        return res.status(400).json({ code: error.code.toLowerCase() });
+      }
+      if (
+        error.code === "REPORT_TARGET_NOT_FOUND" ||
+        error.code === "REPORT_CONTEXT_NOT_FOUND"
+      ) {
+        return res.status(404).json({ code: error.code.toLowerCase() });
+      }
+      throw error;
+    }
+  }),
+);
+
+app.get("/profile", requireAuth, asyncHandler(async (req, res) => {
   const profile = await db.getUserProfile(req.authenticatedUserId);
   return profile ? res.json({ userId: profile.user_id, username: profile.username,
-    nickname: profile.nickname, createdAt: profile.created_at }) : res.status(404).end();
-});
+    nickname: profile.nickname, createdAt: profile.created_at,
+    acceptedPolicyVersion: profile.accepted_policy_version,
+    acceptedPolicyAt: profile.accepted_policy_at,
+    hasPassword: Boolean(profile.has_password) }) : res.status(404).end();
+}));
 
 app.put("/profile", requireAuth, security.authLimiter, async (req, res) => {
   const username = String(req.body?.username || "").trim().toLowerCase();
@@ -778,13 +2153,129 @@ app.put("/profile", requireAuth, security.authLimiter, async (req, res) => {
   }
 });
 
-app.get("/rooms", requireAuth, security.roomsListLimiter, async (_req, res) => {
+app.get(
+  "/catalog/search",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogSearchLimiter,
+  asyncHandler(async (req, res) => {
+    const query = String(req.query.q || "");
+    const limit = Number.parseInt(String(req.query.limit || "20"), 10);
+    const tracks = await catalogService.search(query, { limit });
+    return res.json({ tracks, provider: "soundcloud" });
+  }),
+);
+
+app.post(
+  "/catalog/resolve-url",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogSearchLimiter,
+  asyncHandler(async (req, res) => {
+    const track = await catalogService.resolveUrl(req.body?.url);
+    return res.json({ track });
+  }),
+);
+
+app.post(
+  "/catalog/import-url",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogIngestionLimiter,
+  asyncHandler(async (req, res) => {
+    const track = await catalogService.importUrl(
+      req.body?.url,
+      req.authenticatedUserId,
+    );
+    return res.status(track.stored ? 200 : 202).json({ track });
+  }),
+);
+
+app.get(
+  "/catalog/library",
+  requireCatalogEnabled,
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const tracks = await catalogService.getUserLibrary(
+      req.authenticatedUserId,
+      { req },
+    );
+    return res.json({ tracks });
+  }),
+);
+
+app.get(
+  "/catalog/tracks/:catalogId",
+  requireCatalogEnabled,
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const track = await catalogService.getTrack(req.params.catalogId, { req });
+    return track ? res.json({ track }) : res.status(404).json({ error: "Трек не найден" });
+  }),
+);
+
+app.delete(
+  "/catalog/tracks/:catalogId",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogIngestionLimiter,
+  asyncHandler(async (req, res) => {
+    const removed = await catalogService.remove(
+      req.params.catalogId,
+      req.authenticatedUserId,
+    );
+    return removed
+      ? res.status(204).end()
+      : res.status(404).json({ error: "Трек не найден в библиотеке" });
+  }),
+);
+
+app.post(
+  "/catalog/tracks/:catalogId/ingest",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogIngestionLimiter,
+  asyncHandler(async (req, res) => {
+    const track = await catalogService.ingest(
+      req.params.catalogId,
+      req.authenticatedUserId,
+    );
+    return track
+      ? res.status(track.stored ? 200 : 202).json({ track })
+      : res.status(404).json({ error: "Сначала найдите трек через поиск" });
+  }),
+);
+
+app.post(
+  "/catalog/tracks/:catalogId/play",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogIngestionLimiter,
+  asyncHandler(async (req, res) => {
+    const result = await catalogService.play(
+      req.params.catalogId,
+      req.authenticatedUserId,
+      req,
+    );
+    return result
+      ? res.json(result)
+      : res.status(404).json({ error: "Сначала найдите трек через поиск" });
+  }),
+);
+
+app.get("/rooms", requireAuth, security.roomsListLimiter, asyncHandler(async (_req, res) => {
   log("HTTP /rooms", `user=${_req.authenticatedUserId}`);
   res.json({ rooms: await activeRooms() });
-});
+}));
 
 app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => {
-  const activeRoomCount = Object.keys(rooms).length;
+  let activeRoomCount;
+  try {
+    activeRoomCount = (await db.getActiveRooms()).length;
+  } catch (err) {
+    log("ERROR counting active rooms", err.message);
+    return res.status(500).json({ error: "Ошибка создания комнаты" });
+  }
   if (activeRoomCount >= MAX_TOTAL_ROOMS) {
     log(
       "HTTP /rooms rejected",
@@ -812,7 +2303,13 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
   if (!roomNameValidation.valid)
     return res.status(400).json({ error: roomNameValidation.error });
 
-  const existingRoomId = await activeRoomForUser(ownerId);
+  let existingRoomId;
+  try {
+    existingRoomId = await activeRoomForUser(ownerId);
+  } catch (err) {
+    log("ERROR checking owner active room", err.message);
+    return res.status(500).json({ error: "Ошибка создания комнаты" });
+  }
   if (existingRoomId) {
     log(
       "HTTP /rooms rejected",
@@ -848,10 +2345,26 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
       ownerId,
       isPrivate,
       passwordHash,
+      maxActiveRooms: MAX_TOTAL_ROOMS,
     });
     log("HTTP /rooms created", `room=${roomId} private=${isPrivate}`);
     return res.status(201).json({ roomId, name: roomName });
   } catch (err) {
+    if (err.code === "USER_ACTIVE_ROOM_CONFLICT") {
+      log(
+        "HTTP /rooms rejected",
+        `owner=${ownerId} activeRoom=${err.activeRoomId || "unknown"}`,
+      );
+      return res.status(409).json({
+        error: "owner_has_active_room",
+        roomId: err.activeRoomId || undefined,
+      });
+    }
+    if (err.code === "ACTIVE_ROOM_LIMIT") {
+      return res
+        .status(503)
+        .json({ error: "Сервер перегружен. Попробуйте позже." });
+    }
     log("ERROR creating room", err.message);
     return res.status(500).json({ error: "Ошибка создания комнаты" });
   }
@@ -861,6 +2374,8 @@ app.post(
   "/upload",
   security.uploadLimiter,
   validateUploadToken,
+  validateUploadEnvelope,
+  reserveRoomUpload,
   (req, res, next) => {
     if (pruneRoomMedia(req.roomId, MAX_UPLOADS_PER_ROOM) >= MAX_UPLOADS_PER_ROOM) {
       return res.status(409).json({
@@ -869,11 +2384,30 @@ app.post(
     }
     next();
   },
-  upload.single("file"),
+  parseRoomUpload,
   validateUploadedAudio,
   (req, res) => {
     if (!req.file) return res.status(400).json({ error: "Файл не передан" });
+    const room = rooms[req.roomId];
+    if (!room) {
+      log("HTTP /upload rejected", `room=${req.roomId} reason=room_closed_during_upload`);
+      return res.status(409).json({
+        code: "room_closed",
+        error: "Комната была закрыта во время загрузки",
+      });
+    }
+    if (room.leaderId !== req.userId) {
+      log(
+        "HTTP /upload rejected",
+        `room=${req.roomId} user=${req.userId} reason=leadership_changed_during_upload`,
+      );
+      return res.status(403).json({
+        code: "leadership_changed",
+        error: "Лидер комнаты изменился во время загрузки",
+      });
+    }
     const fileUrl = createMediaUrl(req, req.file.filename);
+    if (req.uploadGuard) req.uploadGuard.committed = true;
     log(
       "HTTP /upload",
       `room=${req.roomId} user=${req.userId} file=${req.file.filename} size=${req.file.size}`,
@@ -886,50 +2420,115 @@ app.post(
 
 app.use((err, req, res, _next) => {
   if (req.file?.filename) deleteUploadedFile(req.file.filename);
-  log("HTTP error", err.message || String(err));
-  return res.status(400).json({ error: err.message || "Некорректный запрос" });
+  const isCatalogRequest = req.path === "/catalog" || req.path.startsWith("/catalog/");
+  const catalogFailure = isCatalogRequest ? publicCatalogFailure(err) : null;
+  log(
+    "HTTP error",
+    isCatalogRequest
+      ? `code=${catalogFailure.code} diagnostic=${privateCatalogDiagnostic(err)}`
+      : (err.message || String(err)),
+  );
+  const requestedStatus = Number(err.status || err.statusCode);
+  const status = catalogFailure?.status || (err instanceof multer.MulterError
+    ? (err.code === "LIMIT_FILE_SIZE" ? 413 : 400)
+    : (Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus < 600
+      ? requestedStatus
+      : 500));
+  if (catalogFailure) {
+    return res.status(status).json({
+      code: catalogFailure.code,
+      error: catalogFailure.message,
+    });
+  }
+  const safeServerMessages = new Set([
+    "catalog_storage_full",
+    "CATALOG_USER_STORAGE_LIMIT",
+    "soundcloud_unavailable",
+    "soundcloud_web_client_unavailable",
+    "soundcloud_upstream_error",
+    "upload_probe_unavailable",
+  ]);
+  const multerMessage = err instanceof multer.MulterError
+    ? (err.code === "LIMIT_FILE_SIZE"
+      ? "Файл превышает допустимый размер"
+      : "Некорректная multipart-загрузка")
+    : null;
+  const message = multerMessage || (status >= 500 && !safeServerMessages.has(err.code)
+    ? "Внутренняя ошибка сервера"
+    : (err.message || "Некорректный запрос"));
+  return res.status(status).json({ error: message });
 });
 
 async function handleWsMessage(ws, raw) {
+  const state = socketState.get(ws);
+  if (!state) return;
+  state.lastSeenAtMonotonic = syncManager.monotonicNow();
+
+  const rateLimitCheck = security.wsRateLimiter.checkLimit(
+    state.userId || state.rateLimitKey,
+  );
+  if (!rateLimitCheck.allowed) {
+    safeSend(ws, { type: "error", message: rateLimitCheck.error });
+    return;
+  }
+
   let payload;
   try {
     payload = JSON.parse(raw.toString());
   } catch (_error) {
+    state.protocolViolations += 1;
+    safeSend(ws, { type: "error", message: "Некорректное WebSocket-сообщение" });
+    if (state.protocolViolations >= 3) ws.close(1008, "invalid_messages");
     return;
   }
-
-  const state = socketState.get(ws);
-  if (!state) return;
-  state.lastSeen = Date.now();
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    state.protocolViolations += 1;
+    safeSend(ws, { type: "error", message: "Некорректное WebSocket-сообщение" });
+    if (state.protocolViolations >= 3) ws.close(1008, "invalid_messages");
+    return;
+  }
 
   if (payload.type === "pong") {
-    if (state.lastPingSentAt && state.userId)
-      syncManager.recordRTT(state.userId, Date.now() - state.lastPingSentAt);
+    const probeId = String(payload.probeId || "");
+    if (probeId) {
+      syncManager.completeRTTProbe(state.syncSessionId, probeId);
+    }
     return;
   }
 
-  if (payload.type === "ping" && payload.clientTimestamp) {
-    const result = syncManager.measureRTT(
-      state.userId,
-      payload.clientTimestamp,
-    );
+  if (payload.type === "ping") {
     safeSend(ws, {
       type: "pong",
-      serverTimestamp: result.serverTimestamp,
-      rtt: result.rtt,
+      serverTimestamp: Date.now(),
+      probeId: payload.probeId || null,
+      rtt: null,
     });
     return;
   }
 
-  if (state.userId && payload.type !== "join" && payload.type !== "sync") {
-    const rateLimitCheck = security.wsRateLimiter.checkLimit(state.userId);
-    if (!rateLimitCheck.allowed) {
-      safeSend(ws, { type: "error", message: rateLimitCheck.error });
-      return;
-    }
-  }
+  const operationRoomId = payload.type === "join"
+    ? String(payload.roomId || "")
+    : state.roomId;
+  if (!operationRoomId) return;
+  return enqueueRoomOperation(
+    operationRoomId,
+    () => handleRoomWsMessage(ws, state, payload, operationRoomId),
+  );
+}
+
+async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
+  if (state.closed) return;
+  if (payload.type !== "join" && state.roomId !== operationRoomId) return;
 
   if (payload.type === "join") {
+    // Rate limit: не более 5 join за 60 секунд на пользователя
+    if (state.userId) {
+      const joinLimit = security.wsRateLimiter.checkJoinLimit(state.userId);
+      if (!joinLimit.allowed) {
+        return safeSend(ws, { type: "error", message: joinLimit.error });
+      }
+    }
+
     const roomId = String(payload.roomId || "");
     const userId = String(payload.userId || "");
     let nickname = "";
@@ -987,7 +2586,20 @@ async function handleWsMessage(ws, raw) {
     const userIdValidation = validation.validateUserId(effectiveUserId);
     if (!userIdValidation.valid)
       return safeSend(ws, { type: "error", message: userIdValidation.error });
-    const accountProfile = await db.getUserProfile(effectiveUserId);
+    if (quarantinedRooms.has(roomId)) {
+      log(
+        "WS join rejected",
+        `room=${roomId} user=${effectiveUserId} reason=room_quarantined`,
+      );
+      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
+    }
+    let accountProfile;
+    try {
+      accountProfile = await db.getUserProfile(effectiveUserId);
+    } catch (err) {
+      log("ERROR fetching join profile", err.message);
+      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
+    }
     username = accountProfile?.username || "";
     nickname = accountProfile?.nickname || "";
     if (username) {
@@ -1007,7 +2619,13 @@ async function handleWsMessage(ws, raw) {
         });
     }
 
-    const existingRoomId = await activeRoomForUser(effectiveUserId);
+    let existingRoomId;
+    try {
+      existingRoomId = await activeRoomForUser(effectiveUserId);
+    } catch (err) {
+      log("ERROR checking join active room", err.message);
+      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
+    }
     if (existingRoomId && existingRoomId !== roomId) {
       log(
         "WS join rejected",
@@ -1020,8 +2638,14 @@ async function handleWsMessage(ws, raw) {
       });
     }
 
-    const dbRoom = await db.getRoom(roomId);
-    if (!dbRoom) {
+    let dbRoom;
+    try {
+      dbRoom = await db.getRoom(roomId);
+    } catch (err) {
+      log("ERROR fetching room for join", err.message);
+      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
+    }
+    if (!dbRoom || dbRoom.is_active !== 1) {
       log(
         "WS join rejected",
         `room=${roomId} user=${effectiveUserId} reason=room_not_found`,
@@ -1046,24 +2670,44 @@ async function handleWsMessage(ws, raw) {
       }
     }
 
-    const room = createRoomState(roomId, dbRoom);
-
-    if (
-      !room.users.includes(effectiveUserId) &&
-      room.users.length >= MAX_PARTICIPANTS_PER_ROOM
-    ) {
-      log("WS join rejected", `room=${roomId} user=${effectiveUserId} reason=room_full`);
-      return safeSend(ws, {
-        type: "joinRejected",
-        reason: "room_full",
+    try {
+      await db.addParticipant(roomId, effectiveUserId, username, nickname, {
         maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
       });
+    } catch (err) {
+      if (err.code === "USER_ACTIVE_ROOM_CONFLICT") {
+        log(
+          "WS join rejected",
+          `room=${roomId} user=${effectiveUserId} reason=already_in_room ` +
+            `activeRoom=${err.activeRoomId || "unknown"}`,
+        );
+        return safeSend(ws, {
+          type: "joinRejected",
+          reason: "already_in_room",
+          activeRoomId: err.activeRoomId || undefined,
+        });
+      }
+      if (err.code === "ROOM_FULL") {
+        return safeSend(ws, {
+          type: "joinRejected",
+          reason: "room_full",
+          maxParticipants: MAX_PARTICIPANTS_PER_ROOM,
+        });
+      }
+      if (err.code === "ROOM_NOT_ACTIVE") {
+        return safeSend(ws, { type: "joinRejected", reason: "room_not_found" });
+      }
+      log("ERROR adding participant to DB", err.message);
+      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
     }
 
+    const room = createRoomState(roomId, dbRoom);
     if (!room.users.includes(effectiveUserId)) room.users.push(effectiveUserId);
     if (nickname) room.userNicknames[effectiveUserId] = nickname;
     if (username) room.userUsernames[effectiveUserId] = username;
-    if (!room.leaderId) room.leaderId = effectiveUserId;
+    // Legacy/hand-crafted rows may have no owner. Fresh rooms always use the
+    // authenticated owner as their initial leader in createRoomState().
+    if (!room.leaderId) room.leaderId = room.ownerId || effectiveUserId;
 
     userCurrentRoom.set(effectiveUserId, roomId);
     roomSockets[roomId].add(ws);
@@ -1075,13 +2719,19 @@ async function handleWsMessage(ws, raw) {
     revokeUploadToken(state.uploadToken);
     state.uploadToken = createUploadToken(roomId, effectiveUserId);
 
-    try {
-      await db.addParticipant(roomId, effectiveUserId, username, nickname);
-    } catch (err) {
-      log("ERROR adding participant to DB", err.message);
-    }
-
     log("WS join", `room=${roomId} user=${effectiveUserId} users=${room.users.length}`);
+
+    try {
+      const blockedUsers = await db.getBlockedUsers(effectiveUserId);
+      state.blockedUserIds = new Set(
+        blockedUsers.map((blocked) => blocked.user_id),
+      );
+    } catch (err) {
+      // Chat remains fail-closed for this socket. Playback and room control do
+      // not need to fail because the block-list read is unavailable.
+      state.blockedUserIds = null;
+      log("ERROR fetching block list", err.message);
+    }
 
     safeSend(ws, {
       type: "joinAccepted",
@@ -1089,9 +2739,10 @@ async function handleWsMessage(ws, raw) {
       userId: effectiveUserId,
       serverTime: Date.now(),
     });
+    sendHeartbeatProbe(ws, state);
 
     try {
-      const chatHistory = await db.getChatHistory(roomId, 100);
+      const chatHistory = await db.getChatHistory(roomId, 100, effectiveUserId);
       if (chatHistory.length > 0)
         safeSend(ws, { type: "chatHistory", messages: chatHistory });
     } catch (err) {
@@ -1099,7 +2750,7 @@ async function handleWsMessage(ws, raw) {
     }
 
     safeSend(ws, { type: "roomCredentials", uploadToken: state.uploadToken });
-    syncToSocket(ws, room, effectiveUserId, "join");
+    syncToSocket(ws, room, "join");
     await broadcastRoomUsers(roomId);
     return;
   }
@@ -1116,45 +2767,124 @@ async function handleWsMessage(ws, raw) {
     }
   }
 
+  if (payload.type === "requestUploadToken") {
+    if (!requireRoomLeader(ws, room, state, "requestUploadToken")) return;
+    revokeUploadToken(state.uploadToken);
+    state.uploadToken = createUploadToken(state.roomId, state.userId);
+    safeSend(ws, {
+      type: "roomCredentials",
+      uploadToken: state.uploadToken,
+    });
+    log(
+      "WS upload credentials refreshed",
+      `room=${state.roomId} user=${state.userId}`,
+    );
+    return;
+  }
+
+  if (payload.type === "transferLeadership") {
+    if (!requireRoomLeader(ws, room, state, "transferLeadership")) return;
+    const targetUserId = String(payload.targetUserId || "").trim();
+    const targetValidation = validation.validateUserId(targetUserId);
+    if (!targetValidation.valid) {
+      return safeSend(ws, {
+        type: "error",
+        code: "invalid_leader_target",
+        message: "Некорректный участник для передачи лидерства",
+      });
+    }
+    if (!room.users.includes(targetUserId)) {
+      return safeSend(ws, {
+        type: "error",
+        code: "leader_target_not_in_room",
+        message: "Передать лидерство можно только участнику комнаты",
+      });
+    }
+    if (targetUserId === room.leaderId) return;
+
+    const oldLeaderId = room.leaderId;
+    const persisted = await persistRoomState(
+      ws,
+      room,
+      { leaderId: targetUserId },
+      "transferLeadership",
+    );
+    if (!persisted) return;
+    room.leaderId = targetUserId;
+    bumpRoomState(room);
+    broadcastToRoom(state.roomId, {
+      type: "leaderChanged",
+      oldLeaderId,
+      newLeaderId: room.leaderId,
+      reason: "transferred",
+      transferredBy: state.userId,
+    });
+    broadcastSyncToRoom(state.roomId, "leader_transferred");
+    log(
+      "ROOM leader transferred explicitly",
+      `room=${state.roomId} oldLeader=${oldLeaderId} newLeader=${room.leaderId}`,
+    );
+    return;
+  }
+
   if (payload.type === "play") {
     if (!requireRoomLeader(ws, room, state, "play")) return;
     const incomingTrack = String(payload.trackUrl || "").trim();
+    const titleValidation = validation.validateTrackMetadata(
+      payload.trackTitle,
+      "Название трека",
+    );
+    const artistValidation = validation.validateTrackMetadata(
+      payload.trackArtist,
+      "Исполнитель",
+    );
+    if (!titleValidation.valid)
+      return safeSend(ws, { type: "error", message: titleValidation.error });
+    if (!artistValidation.valid)
+      return safeSend(ws, { type: "error", message: artistValidation.error });
+    let nextCurrentTrack = room.currentTrack;
+    let nextTrackTitle = room.currentTrackTitle;
+    let nextTrackArtist = room.currentTrackArtist;
     let trackChanged = false;
     if (incomingTrack) {
       const trackValidation = validation.validateTrackUrl(incomingTrack);
       if (!trackValidation.valid)
         return safeSend(ws, { type: "error", message: trackValidation.error });
-      if (!isManagedMediaUrl(incomingTrack))
+      if (!isManagedMediaUrl(incomingTrack) &&
+          !(await catalogService.isManagedMediaUrl(incomingTrack)))
         return safeSend(ws, { type: "error", message: "Разрешены только загруженные на сервер треки" });
       if (incomingTrack !== room.currentTrack) {
-        room.position = 0;
         trackChanged = true;
+        nextTrackTitle = titleValidation.cleaned;
+        nextTrackArtist = artistValidation.cleaned;
       }
-      room.currentTrack = incomingTrack;
+      nextCurrentTrack = incomingTrack;
     }
-    if (!room.currentTrack)
+    if (Object.prototype.hasOwnProperty.call(payload, "trackTitle"))
+      nextTrackTitle = titleValidation.cleaned;
+    if (Object.prototype.hasOwnProperty.call(payload, "trackArtist"))
+      nextTrackArtist = artistValidation.cleaned;
+    if (!nextCurrentTrack)
       return safeSend(ws, { type: "error", message: "Сначала выберите трек" });
 
-    const wasPlaying = room.isPlaying;
-    room.position = normalizePosition(room.position);
-    room.isPlaying = true;
-    room.lastStartedAt = Date.now();
+    const changes = {
+      currentTrack: nextCurrentTrack,
+      currentTrackTitle: nextTrackTitle,
+      currentTrackArtist: nextTrackArtist,
+      position: trackChanged
+      ? 0
+        : normalizePosition(currentRoomPosition(room)),
+      isPlaying: true,
+      lastStartedAt: Date.now(),
+    };
+    const persisted = await persistRoomState(ws, room, changes, "play");
+    if (!persisted) return;
+
+    Object.assign(room, changes);
     bumpRoomState(room, {
       trackChanged,
-      playbackChanged: !wasPlaying || trackChanged,
+      playbackChanged: true,
     });
-
-    try {
-      await db.updateRoomState(state.roomId, {
-        currentTrack: room.currentTrack,
-        isPlaying: true,
-        position: room.position,
-        lastStartedAt: room.lastStartedAt,
-        leaderId: room.leaderId,
-      });
-    } catch (err) {
-      log("ERROR updating room state", err.message);
-    }
 
     log(
       "WS play",
@@ -1163,6 +2893,8 @@ async function handleWsMessage(ws, raw) {
     broadcastToRoom(state.roomId, {
       type: "play",
       trackUrl: room.currentTrack,
+      trackTitle: room.currentTrackTitle,
+      trackArtist: room.currentTrackArtist,
       position: room.position,
       serverTime: Date.now(),
       leaderId: room.leaderId,
@@ -1176,23 +2908,17 @@ async function handleWsMessage(ws, raw) {
 
   if (payload.type === "pause") {
     if (!requireRoomLeader(ws, room, state, "pause")) return;
-    room.position = normalizePosition(currentRoomPosition(room));
+    const changes = {
+      position: normalizePosition(currentRoomPosition(room)),
+      isPlaying: false,
+      lastStartedAt: null,
+    };
     const wasPlaying = room.isPlaying;
-    room.isPlaying = false;
-    room.lastStartedAt = null;
-    if (wasPlaying) bumpRoomState(room, { playbackChanged: true });
+    const persisted = await persistRoomState(ws, room, changes, "pause");
+    if (!persisted) return;
 
-    try {
-      await db.updateRoomState(state.roomId, {
-        currentTrack: room.currentTrack,
-        isPlaying: false,
-        position: room.position,
-        lastStartedAt: null,
-        leaderId: room.leaderId,
-      });
-    } catch (err) {
-      log("ERROR updating room state", err.message);
-    }
+    Object.assign(room, changes);
+    if (wasPlaying) bumpRoomState(room, { playbackChanged: true });
 
     log("WS pause", `room=${state.roomId} user=${state.userId}`);
     broadcastToRoom(state.roomId, {
@@ -1210,21 +2936,15 @@ async function handleWsMessage(ws, raw) {
 
   if (payload.type === "seek") {
     if (!requireRoomLeader(ws, room, state, "seek")) return;
-    room.position = normalizePosition(payload.position);
-    room.lastStartedAt = room.isPlaying ? Date.now() : null;
-    bumpRoomState(room, { playbackChanged: true });
+    const changes = {
+      position: normalizePosition(payload.position),
+      lastStartedAt: room.isPlaying ? Date.now() : null,
+    };
+    const persisted = await persistRoomState(ws, room, changes, "seek");
+    if (!persisted) return;
 
-    try {
-      await db.updateRoomState(state.roomId, {
-        currentTrack: room.currentTrack,
-        isPlaying: room.isPlaying,
-        position: room.position,
-        lastStartedAt: room.lastStartedAt,
-        leaderId: room.leaderId,
-      });
-    } catch (err) {
-      log("ERROR updating room state", err.message);
-    }
+    Object.assign(room, changes);
+    bumpRoomState(room, { playbackChanged: true });
 
     log(
       "WS seek",
@@ -1252,7 +2972,7 @@ async function handleWsMessage(ws, raw) {
 
     const chatEvent = {
       type: "chat",
-      text,
+      text: chatValidation.cleaned,
       userId: state.userId,
       username: room.userUsernames[state.userId] || null,
       nickname: room.userNicknames[state.userId] || null,
@@ -1260,7 +2980,7 @@ async function handleWsMessage(ws, raw) {
     };
 
     try {
-      await db.saveChatMessage(
+      chatEvent.messageId = await db.saveChatMessage(
         state.roomId,
         chatEvent.userId,
         chatEvent.username,
@@ -1269,14 +2989,15 @@ async function handleWsMessage(ws, raw) {
         chatEvent.timestamp,
       );
     } catch (err) {
-      log("ERROR saving chat message", err.message);
+      rejectRoomPersistence(ws, state.roomId, "chat", err);
+      return;
     }
 
     log(
       "WS chat",
       `room=${state.roomId} user=${chatEvent.userId} length=${chatEvent.text.length}`,
     );
-    broadcastToRoom(state.roomId, chatEvent);
+    broadcastChatToRoom(state.roomId, chatEvent);
     return;
   }
 
@@ -1286,28 +3007,37 @@ async function handleWsMessage(ws, raw) {
     const trackValidation = validation.validateTrackUrl(trackUrl);
     if (!trackValidation.valid)
       return safeSend(ws, { type: "error", message: trackValidation.error });
-    if (!isManagedMediaUrl(trackUrl))
+    if (!isManagedMediaUrl(trackUrl) &&
+        !(await catalogService.isManagedMediaUrl(trackUrl)))
       return safeSend(ws, { type: "error", message: "Разрешены только загруженные на сервер треки" });
+    const titleValidation = validation.validateTrackMetadata(
+      payload.trackTitle,
+      "Название трека",
+    );
+    const artistValidation = validation.validateTrackMetadata(
+      payload.trackArtist,
+      "Исполнитель",
+    );
+    if (!titleValidation.valid)
+      return safeSend(ws, { type: "error", message: titleValidation.error });
+    if (!artistValidation.valid)
+      return safeSend(ws, { type: "error", message: artistValidation.error });
 
-    room.currentTrack = trackUrl;
-    room.position = 0;
-    room.lastStartedAt = room.isPlaying ? Date.now() : null;
+    const changes = {
+      currentTrack: trackUrl,
+      currentTrackTitle: titleValidation.cleaned,
+      currentTrackArtist: artistValidation.cleaned,
+      position: 0,
+      lastStartedAt: room.isPlaying ? Date.now() : null,
+    };
+    const persisted = await persistRoomState(ws, room, changes, "track");
+    if (!persisted) return;
+
+    Object.assign(room, changes);
     bumpRoomState(room, {
       trackChanged: true,
       playbackChanged: room.isPlaying,
     });
-
-    try {
-      await db.updateRoomState(state.roomId, {
-        currentTrack: trackUrl,
-        isPlaying: room.isPlaying,
-        position: room.position,
-        lastStartedAt: room.lastStartedAt,
-        leaderId: room.leaderId,
-      });
-    } catch (err) {
-      log("ERROR updating room state", err.message);
-    }
 
     log(
       "WS track",
@@ -1316,6 +3046,8 @@ async function handleWsMessage(ws, raw) {
     broadcastToRoom(state.roomId, {
       type: "track",
       trackUrl,
+      trackTitle: room.currentTrackTitle,
+      trackArtist: room.currentTrackArtist,
       userId: state.userId,
       position: room.position,
       serverTime: Date.now(),
@@ -1330,7 +3062,7 @@ async function handleWsMessage(ws, raw) {
 
   if (payload.type === "sync") {
     log("WS sync request", `room=${state.roomId} user=${state.userId}`);
-    syncToSocket(ws, room, state.userId, "requested");
+    syncToSocket(ws, room, "requested");
     return;
   }
 
@@ -1358,27 +3090,61 @@ async function handleWsMessage(ws, raw) {
   }
 }
 
-async function startServer({ installSignalHandlers = true } = {}) {
+async function startServer({
+  installSignalHandlers = true,
+  audioProbeFile = probeAudioFile,
+} = {}) {
+  let databaseInitAttempted = false;
+  let databaseStarted = false;
+  serviceReady = false;
   try {
+    app.locals.audioProbeFile = audioProbeFile;
+    authAbuse.validateAuthAbuseConfig(authAbuse.config);
     if (process.env.NODE_ENV === "production") {
+      validateProductionProxyConfig(proxyConfig);
       if (ALLOWED_ORIGINS.length === 0) {
         throw new Error("RESONANSE_ALLOWED_ORIGINS is required in production");
       }
-      if (!EDGE_SECRET) {
-        throw new Error("RESONANSE_EDGE_SECRET is required in production");
+      if (!PUBLIC_BASE_URL) {
+        throw new Error("RESONANSE_PUBLIC_BASE_URL is required in production");
+      }
+      const configuredMetricsToken = metricsToken();
+      if (configuredMetricsToken && configuredMetricsToken.length < 32) {
+        throw new Error(
+          "RESONANSE_METRICS_TOKEN must contain at least 32 characters",
+        );
+      }
+      if (moderationToken().length < 32) {
+        throw new Error(
+          "RESONANSE_MODERATION_TOKEN must contain at least 32 characters",
+        );
+      }
+      if (!CURRENT_POLICY_VERSION) {
+        throw new Error("RESONANSE_POLICY_VERSION is required in production");
       }
     }
+    databaseInitAttempted = true;
     await db.initDatabase();
+    databaseStarted = true;
     log("Database initialized");
+    await db.seedSignupInvites(authAbuse.signupInviteSeeds());
+    await db.cleanupAuthRateLimits();
+    await db.cleanupAbuseReports();
+    cleanupOrphanedUploads();
+    if (CATALOG_ENABLED) await catalogService.initialize();
     await db.deactivateActiveRoomsOnStartup();
     await db.cleanupOldRooms(7);
+    serviceReady = true;
 
     const httpServer = http.createServer(app);
     await new Promise((resolve, reject) => {
       httpServer.once("error", reject);
       httpServer.listen(HTTP_PORT, HOST, () => {
         httpServer.off("error", reject);
-        console.log(`HTTP server listening on http://${HOST}:${httpServer.address().port}`);
+        log(
+          "HTTP server listening",
+          `address=http://${HOST}:${httpServer.address().port}`,
+        );
         resolve();
       });
     });
@@ -1387,12 +3153,67 @@ async function startServer({ installSignalHandlers = true } = {}) {
     // 1) Основной WS на том же порту, что и HTTP (через Upgrade).
     // Это позволяет клиенту использовать один base URL и не думать о WS_PORT.
     const wsServers = [];
+    const socketCleanupPromises = new Set();
+    let pendingWsAdmissions = 0;
+    const verifyWsClient = ({ req }, done) => {
+      try {
+        if (totalWsClients(wsServers) + pendingWsAdmissions >= MAX_WS_CLIENTS) {
+          done(false, 503, "WebSocket capacity reached");
+          return;
+        }
+        if (!checkEdgeRequest(req.headers, proxyConfig).allowed) {
+          done(false, 403, "Forbidden");
+          return;
+        }
+        if (
+          req.headers["x-resonanse-client"] !== "Resonanse" ||
+          req.headers["x-resonanse-protocol"] !== "1"
+        ) {
+          done(false, 400, "Unsupported client protocol");
+          return;
+        }
+
+        const url = new URL(
+          req.url || "/",
+          `http://${req.headers.host || "localhost"}`,
+        );
+        const ticket = url.searchParams.get("ticket") || "";
+        const ticketState = wsTickets.get(ticket);
+        if (
+          !ticketState ||
+          Date.now() - ticketState.createdAt > WS_TICKET_TTL_MS
+        ) {
+          if (ticket) wsTickets.delete(ticket);
+          done(false, 401, "Valid WebSocket ticket required");
+          return;
+        }
+
+        wsTickets.delete(ticket);
+        req.resonanseWsUserId = ticketState.userId;
+        pendingWsAdmissions += 1;
+        let admissionReleased = false;
+        req.resonanseReleaseAdmission = () => {
+          if (admissionReleased) return;
+          admissionReleased = true;
+          pendingWsAdmissions = Math.max(0, pendingWsAdmissions - 1);
+        };
+        req.socket.once("close", req.resonanseReleaseAdmission);
+        done(true);
+      } catch (error) {
+        log("WS admission error", error.message || String(error));
+        done(false, 400, "Invalid WebSocket request");
+      }
+    };
     const wss = new WebSocket.Server({
       server: httpServer,
       maxPayload: MAX_WS_PAYLOAD_BYTES,
+      verifyClient: verifyWsClient,
     });
     wsServers.push(wss);
-    console.log(`WebSocket server listening on ws://${HOST}:${httpServer.address().port}`);
+    log(
+      "WebSocket server listening",
+      `address=ws://${HOST}:${httpServer.address().port}`,
+    );
 
     // 2) Legacy WS на отдельном порту (если WS_PORT отличается).
     // Если он не нужен — поставь WS_PORT равным HTTP_PORT или просто игнорируй.
@@ -1401,38 +3222,18 @@ async function startServer({ installSignalHandlers = true } = {}) {
         port: WS_PORT,
         host: HOST,
         maxPayload: MAX_WS_PAYLOAD_BYTES,
+        verifyClient: verifyWsClient,
       });
       wsServers.push(legacyWss);
-      console.log(
-        `Legacy WebSocket server listening on ws://${HOST}:${WS_PORT}`,
+      log(
+        "Legacy WebSocket server listening",
+        `address=ws://${HOST}:${WS_PORT}`,
       );
     }
 
     const onWsConnection = (ws, req) => {
-      if (totalWsClients(wsServers) > MAX_WS_CLIENTS) {
-        ws.close(1013, "server_overloaded");
-        return;
-      }
-      if (
-        EDGE_SECRET &&
-        req.headers["x-resonanse-edge-secret"] !== EDGE_SECRET
-      ) {
-        ws.close(1008, "policy_violation");
-        return;
-      }
-      if (
-        req.headers["x-resonanse-client"] !== "Resonanse" ||
-        req.headers["x-resonanse-protocol"] !== "1"
-      ) {
-        ws.close(1008, "policy_violation");
-        return;
-      }
-
-      // Извлекаем токен из query-параметра или заголовка
-      const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-      const ticket = url.searchParams.get("ticket") || "";
-      const ticketState = wsTickets.get(ticket);
-      if (ticket) wsTickets.delete(ticket);
+      withLogContext({ connectionId: crypto.randomUUID() }, () => {
+        req.resonanseReleaseAdmission?.();
 
       log(
         "WS connected",
@@ -1441,42 +3242,68 @@ async function startServer({ installSignalHandlers = true } = {}) {
 
       const state = {
         roomId: null,
-        userId: null,
-        authenticated: false,
+        userId: req.resonanseWsUserId,
+        authenticated: true,
         uploadToken: null,
-        lastPingSentAt: null,
-        lastSeen: Date.now(),
+        syncSessionId: crypto.randomUUID(),
+        lastSeenAtMonotonic: syncManager.monotonicNow(),
+        closed: false,
+        messageChain: Promise.resolve(),
+        rateLimitKey: `socket:${crypto.randomUUID()}`,
+        protocolViolations: 0,
+        // Null is fail-closed for chat until the account block list is loaded.
+        blockedUserIds: null,
       };
       socketState.set(ws, state);
 
-      // Асинхронно проверяем токен.
-      // Сохраняем промис, чтобы join-сообщение могло дождаться результата верификации.
-      if (ticketState && Date.now() - ticketState.createdAt <= WS_TICKET_TTL_MS) {
-        state.userId = ticketState.userId;
-        state.authenticated = true;
-        state._authPromise = Promise.resolve();
-        log("WS authenticated", `user=${ticketState.userId}`);
-      } else {
-        // Без токена — резолвим сразу, чтобы join не ждал.
-        state._authPromise = Promise.resolve();
-      }
+      markUserActive(state.userId);
+      state._authPromise = Promise.resolve();
+      log("WS authenticated", `user=${state.userId}`);
 
-      ws.on("message", async (raw, isBinary) => {
+      ws.on("message", (raw, isBinary) => {
         if (isBinary) {
           safeSend(ws, { type: "error", message: "Бинарные сообщения не поддерживаются" });
+          state.protocolViolations += 1;
+          if (state.protocolViolations >= 3) ws.close(1008, "invalid_messages");
           return;
         }
-        try {
-          await handleWsMessage(ws, raw);
-        } catch (err) {
-          log("WS handler error", err.message || String(err));
-          safeSend(ws, { type: "error", message: "Ошибка обработки события" });
-        }
+        if (state.userId) markUserActive(state.userId);
+        state.messageChain = state.messageChain
+          .then(() => {
+            if (state.closed) return undefined;
+            return handleWsMessage(ws, raw);
+          })
+          .catch((err) => {
+            log("WS handler error", err.message || String(err));
+            safeSend(ws, { type: "error", message: "Ошибка обработки события" });
+          });
       });
 
-      ws.on("close", async () => {
-        await removeUserFromRoom(ws, "disconnect");
-        socketState.delete(ws);
+      ws.on("close", () => {
+        const cleanup = (async () => {
+          state.closed = true;
+          await state.messageChain;
+          const roomId = state.roomId;
+          if (roomId) {
+            await enqueueRoomOperation(
+              roomId,
+              () => removeUserFromRoom(ws, "disconnect"),
+            );
+          }
+          syncManager.removeSession(state.syncSessionId);
+          socketState.delete(ws);
+        })().catch((err) => {
+          log("WS cleanup error", err.message || String(err));
+          syncManager.removeSession(state.syncSessionId);
+          socketState.delete(ws);
+        });
+        socketCleanupPromises.add(cleanup);
+        cleanup.finally(() => socketCleanupPromises.delete(cleanup));
+      });
+
+        ws.on("error", (err) => {
+          log("WS socket error", err.message || String(err));
+        });
       });
     };
 
@@ -1488,12 +3315,12 @@ async function startServer({ installSignalHandlers = true } = {}) {
 
     timers.push(
       setInterval(() => {
-        const now = Date.now();
+        const now = syncManager.monotonicNow();
         for (const server of wsServers) {
           for (const ws of server.clients) {
             const state = socketState.get(ws);
             if (!state) continue;
-            if (now - state.lastSeen > 60000) {
+            if (now - state.lastSeenAtMonotonic > 60000) {
               log(
                 "WS timeout terminate",
                 `room=${state.roomId || "-"} user=${state.userId || "-"}`,
@@ -1501,8 +3328,7 @@ async function startServer({ installSignalHandlers = true } = {}) {
               ws.terminate();
               continue;
             }
-            state.lastPingSentAt = now;
-            safeSend(ws, { type: "ping", serverTime: now });
+            sendHeartbeatProbe(ws, state);
           }
         }
       }, 30000),
@@ -1540,16 +3366,34 @@ async function startServer({ installSignalHandlers = true } = {}) {
       setInterval(async () => {
         try {
           await db.cleanupOldRooms(7);
+          await db.cleanupAuthRateLimits();
         } catch (err) {
-          log("ERROR cleaning up old rooms", err.message);
+          log("ERROR running database cleanup", err.message);
         }
       }, 86400000),
     );
+
+    let checkpointRunning = false;
+    timers.push(setInterval(async () => {
+      if (checkpointRunning) return;
+      checkpointRunning = true;
+      try {
+        const result = await db.checkpointWal("PASSIVE");
+        if (result.busy !== 0) {
+          log("SQLite checkpoint deferred", `busy=${result.busy}`);
+        }
+      } catch (err) {
+        log("ERROR running SQLite checkpoint", err.message);
+      } finally {
+        checkpointRunning = false;
+      }
+    }, db.getSqliteProfile().checkpointIntervalMs));
 
     // Graceful shutdown
     let shutdownPromise = null;
     const gracefulShutdown = (signal = "PROGRAMMATIC") => {
       if (shutdownPromise) return shutdownPromise;
+      serviceReady = false;
       shutdownPromise = (async () => {
       log(`Received ${signal}, shutting down gracefully...`);
 
@@ -1572,6 +3416,16 @@ async function startServer({ installSignalHandlers = true } = {}) {
         server.close(() => resolve());
       })));
 
+      // WebSocket.Server waits for transport closure, but EventEmitter does
+      // not await our async room/database cleanup handlers. Drain them before
+      // closing SQLite so shutdown cannot write into a closed connection.
+      while (socketCleanupPromises.size > 0) {
+        await Promise.allSettled([...socketCleanupPromises]);
+      }
+      while (roomOperationChains.size > 0) {
+        await Promise.allSettled([...roomOperationChains.values()]);
+      }
+
       // Закрываем HTTP сервер
       await new Promise((resolve) => httpServer.close(() => {
         log("HTTP server closed");
@@ -1580,10 +3434,23 @@ async function startServer({ installSignalHandlers = true } = {}) {
 
       // Закрываем БД
       try {
+        await catalogService.shutdown();
+      } catch (err) {
+        log("ERROR closing catalog", err.message);
+      }
+      try {
         await db.closeDatabase();
         log("Database closed");
       } catch (err) {
         log("ERROR closing database", err.message);
+      }
+
+      if (ownsTemporaryUploadsDir) {
+        try {
+          fs.rmSync(uploadsDir, { recursive: true, force: true });
+        } catch (err) {
+          log("ERROR cleaning temporary uploads", err.message);
+        }
       }
 
       log("Shutdown complete");
@@ -1602,7 +3469,26 @@ async function startServer({ installSignalHandlers = true } = {}) {
       close: gracefulShutdown,
     };
   } catch (err) {
-    console.error("Failed to start server:", err);
+    serviceReady = false;
+    log("ERROR server startup", err.message || String(err));
+    if (databaseInitAttempted) {
+      try {
+        if (databaseStarted) await catalogService.shutdown();
+      } catch (shutdownError) {
+        log(
+          "ERROR stopping catalog after startup failure",
+          shutdownError.message || String(shutdownError),
+        );
+      }
+      try {
+        await db.closeDatabase();
+      } catch (closeError) {
+        log(
+          "ERROR closing database after startup failure",
+          closeError.message || String(closeError),
+        );
+      }
+    }
     if (installSignalHandlers) process.exit(1);
     throw err;
   }

@@ -1,20 +1,83 @@
+import 'dart:async';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
+import '../../core/audio/audio_player_service.dart';
+import '../../core/utils/backend_status_service.dart';
+import '../../core/utils/catalog_service.dart';
+import '../../features/library/models/catalog_track.dart';
+import '../../features/library/library_controller.dart';
+import '../../features/rooms/room_controller.dart';
+import 'shimmer_loading.dart';
+
+String formatPlaybackCount(int count) {
+  final int safeCount = count < 0 ? 0 : count;
+  if (safeCount < 1000) return '$safeCount';
+  if (safeCount < 1000000) {
+    return '${_formatCompactNumber(safeCount / 1000)} тыс.';
+  }
+  if (safeCount < 1000000000) {
+    return '${_formatCompactNumber(safeCount / 1000000)} млн';
+  }
+  return '${_formatCompactNumber(safeCount / 1000000000)} млрд';
+}
+
+String formatTrackDuration(Duration duration) {
+  final int totalSeconds = duration.isNegative ? 0 : duration.inSeconds;
+  final int minutes = totalSeconds ~/ Duration.secondsPerMinute;
+  final int seconds = totalSeconds % Duration.secondsPerMinute;
+  return '$minutes:${seconds.toString().padLeft(2, '0')}';
+}
+
+String _formatCompactNumber(double value) {
+  final String formatted = value >= 100 || value == value.roundToDouble()
+      ? value.toStringAsFixed(0)
+      : value.toStringAsFixed(1);
+  return formatted.replaceAll('.', ',');
+}
 
 class SearchOverlay extends StatefulWidget {
-  const SearchOverlay({super.key, required this.animation});
+  const SearchOverlay({
+    required this.animation,
+    required this.searchController,
+    this.autofocus = true,
+    this.initialQuery = '',
+    this.initialTracks = const <CatalogTrack>[],
+    this.onResultsChanged,
+    super.key,
+  });
 
   final Animation<double> animation;
+  final TextEditingController searchController;
+  final bool autofocus;
+  final String initialQuery;
+  final List<CatalogTrack> initialTracks;
+  final void Function(String query, List<CatalogTrack> tracks)?
+  onResultsChanged;
 
   @override
   State<SearchOverlay> createState() => _SearchOverlayState();
 }
 
 class _SearchOverlayState extends State<SearchOverlay> {
-  int _selectedCategoryIndex = 0;
+  static const double _bottomFadeHeight = 72;
+
+  int _selectedCategoryIndex = 1;
+  Timer? _debounce;
+  int _requestId = 0;
+  bool _isLoading = false;
+  bool _isStartingTrack = false;
+  int _playRequestId = 0;
+  String? _error;
+  List<CatalogTrack> _tracks = const <CatalogTrack>[];
+  final FocusNode _searchFocusNode = FocusNode(
+    debugLabel: 'search-overlay-input',
+  );
+  final ScrollController _categoryScrollController = ScrollController();
 
   final List<String> _categories = <String>[
     'Люди',
@@ -28,11 +91,287 @@ class _SearchOverlayState extends State<SearchOverlay> {
   @override
   void initState() {
     super.initState();
+    final String query = widget.searchController.text.trim();
+    final bool restoredResults =
+        query.isNotEmpty &&
+        query == widget.initialQuery &&
+        widget.initialTracks.isNotEmpty;
+    if (restoredResults) {
+      _tracks = widget.initialTracks;
+    }
+    widget.searchController.addListener(_onQueryChanged);
+    if (!restoredResults) _onQueryChanged();
+    if (widget.autofocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _searchFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
   void dispose() {
+    _debounce?.cancel();
+    _playRequestId += 1;
+    widget.searchController.removeListener(_onQueryChanged);
+    _searchFocusNode.dispose();
+    _categoryScrollController.dispose();
     super.dispose();
+  }
+
+  List<double> _categoryWidths(BuildContext context) {
+    final TextScaler textScaler = MediaQuery.textScalerOf(context);
+    final TextDirection direction = Directionality.of(context);
+    return _categories
+        .map((String category) {
+          final TextPainter painter = TextPainter(
+            text: TextSpan(
+              text: category,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            textScaler: textScaler,
+            textDirection: direction,
+            maxLines: 1,
+          )..layout();
+          final double width = painter.width + 40;
+          return width < 72 ? 72.0 : width;
+        })
+        .toList(growable: false);
+  }
+
+  double _categoryLeft(List<double> widths, int index) {
+    double left = 0;
+    for (int current = 0; current < index; current += 1) {
+      left += widths[current] + 4;
+    }
+    return left;
+  }
+
+  Widget _buildCategoryBar(BuildContext context) {
+    final List<double> widths = _categoryWidths(context);
+    final double contentWidth = widths.fold<double>(
+      4 * (widths.length - 1),
+      (double total, double width) => total + width,
+    );
+    final double selectedLeft = _categoryLeft(widths, _selectedCategoryIndex);
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      height: 48,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(
+          alpha: UIConstants.navBarSelectedOpacity,
+        ),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+          width: UIConstants.borderWidth,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(2),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: SingleChildScrollView(
+            controller: _categoryScrollController,
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            child: SizedBox(
+              width: contentWidth,
+              height: 44,
+              child: Stack(
+                children: <Widget>[
+                  AnimatedPositioned(
+                    key: const ValueKey<String>('search-category-indicator'),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeInOutCubic,
+                    left: selectedLeft,
+                    top: 0,
+                    bottom: 0,
+                    width: widths[_selectedCategoryIndex],
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+                        child: ColoredBox(
+                          color: Colors.white.withValues(alpha: 0.09),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Row(
+                    children: <Widget>[
+                      for (
+                        int index = 0;
+                        index < _categories.length;
+                        index += 1
+                      ) ...<Widget>[
+                        Semantics(
+                          button: true,
+                          selected: _selectedCategoryIndex == index,
+                          label: 'Категория ${_categories[index]}',
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              if (_selectedCategoryIndex == index) return;
+                              setState(() => _selectedCategoryIndex = index);
+                            },
+                            child: SizedBox(
+                              width: widths[index],
+                              child: Center(
+                                child: AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 180),
+                                  curve: Curves.easeInOut,
+                                  style: TextStyle(
+                                    color: _selectedCategoryIndex == index
+                                        ? Colors.white
+                                        : Colors.white60,
+                                    fontSize: 13,
+                                    fontWeight: _selectedCategoryIndex == index
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                  ),
+                                  child: Text(_categories[index]),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (index != _categories.length - 1)
+                          const SizedBox(width: 4),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showKeyboard() {
+    _searchFocusNode.requestFocus();
+    if (MediaQuery.viewInsetsOf(context).bottom <= 0) {
+      unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
+    }
+  }
+
+  void _onQueryChanged() {
+    _debounce?.cancel();
+    final int requestId = ++_requestId;
+    final String query = widget.searchController.text.trim();
+    if (query.length < 2) {
+      widget.onResultsChanged?.call(query, const <CatalogTrack>[]);
+      if (mounted) {
+        setState(() {
+          _tracks = const <CatalogTrack>[];
+          _error = null;
+          _isLoading = false;
+        });
+      }
+      return;
+    }
+    _debounce = Timer(
+      const Duration(milliseconds: 380),
+      () => _search(query, requestId),
+    );
+  }
+
+  Future<void> _search(String query, int requestId) async {
+    if (!mounted || requestId != _requestId) return;
+    setState(() {
+      _isLoading = true;
+      _error = null;
+    });
+    try {
+      final List<CatalogTrack> tracks = await CatalogService.search(query);
+      if (!mounted || requestId != _requestId) return;
+      widget.onResultsChanged?.call(query, tracks);
+      setState(() => _tracks = tracks);
+    } catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _tracks = const <CatalogTrack>[];
+        _error = error.toString().replaceFirst('Exception: ', '');
+      });
+    } finally {
+      if (mounted && requestId == _requestId) {
+        setState(() => _isLoading = false);
+      }
+    }
+  }
+
+  Future<void> _playCatalogTrack(CatalogTrack selected) async {
+    if (_isStartingTrack) return;
+    final int playRequestId = ++_playRequestId;
+    final RoomController roomController = context.read<RoomController>();
+    final LibraryController libraryController = context
+        .read<LibraryController>();
+    if (roomController.hasActiveRoom) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Сначала выйдите из комнаты для локального прослушивания',
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _isStartingTrack = true);
+    try {
+      final bool serverConnected = context
+          .read<BackendStatusService>()
+          .isConnected;
+      final CatalogPlayback playback = await CatalogService.play(
+        selected.id,
+        track: selected,
+        serverConnected: serverConnected,
+      );
+      if (!mounted ||
+          playRequestId != _playRequestId ||
+          roomController.hasActiveRoom) {
+        return;
+      }
+      await libraryController.rememberCatalogTrack(playback.track);
+      final String? rememberedArtworkPath = libraryController
+          .trackById(playback.track.id)
+          ?.artworkPath;
+      final Future<String?> artworkFuture = CatalogService.cacheArtwork(
+        playback.track,
+      );
+      await AudioPlayerService.instance.playCatalogTrack(
+        trackId: playback.track.id,
+        url: playback.url,
+        title: playback.track.title,
+        artist: playback.track.artist,
+        artworkUrl: rememberedArtworkPath,
+      );
+      libraryController.clearCurrentPlaylist();
+      if (mounted) await _closeOverlay();
+      final String? artworkPath = await artworkFuture;
+      if (artworkPath != null) {
+        AudioPlayerService.instance.localPlayer.updateArtworkPath(
+          artworkPath,
+          trackId: playback.track.id,
+        );
+      }
+      await libraryController.rememberCatalogTrack(
+        playback.track,
+        artworkPath: artworkPath ?? rememberedArtworkPath,
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(error.toString().replaceFirst('Exception: ', '')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isStartingTrack = false);
+    }
   }
 
   Future<void> _closeOverlay() async {
@@ -55,7 +394,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
       canPop: true,
       child: Scaffold(
         backgroundColor: Colors.transparent,
-        resizeToAvoidBottomInset: true,
+        // Keep category placeholders anchored while Android shows or hides the
+        // IME. Track results provide their own bottom inset for scrolling.
+        resizeToAvoidBottomInset: false,
         body: Stack(
           children: <Widget>[
             // Размытие всего экрана КРОМЕ поля поиска
@@ -86,6 +427,16 @@ class _SearchOverlayState extends State<SearchOverlay> {
                 ),
               ),
             ),
+            // A route-wide tap target sits behind every interactive control.
+            // It closes search from the app-bar corners and all other empty
+            // space while fields, filters and track cards keep their own taps.
+            Positioned.fill(
+              child: GestureDetector(
+                key: const ValueKey<String>('search-global-dismiss-area'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _closeOverlay,
+              ),
+            ),
             // Контент overlay поверх размытия
             Column(
               children: <Widget>[
@@ -100,60 +451,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       child: child,
                     );
                   },
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    height: 36,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.05),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.1),
-                        width: 1,
-                      ),
-                    ),
-                    child: ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: _categories.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final bool isSelected = _selectedCategoryIndex == index;
-
-                        return GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _selectedCategoryIndex = index;
-                            });
-                          },
-                          child: Container(
-                            margin: const EdgeInsets.all(2),
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? Colors.white.withValues(alpha: 0.2)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Center(
-                              child: Text(
-                                _categories[index],
-                                style: TextStyle(
-                                  color: isSelected
-                                      ? Colors.white
-                                      : Colors.white60,
-                                  fontSize: 13,
-                                  fontWeight: isSelected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
+                  child: _buildCategoryBar(context),
                 ),
                 // Результаты поиска
                 Expanded(
@@ -166,12 +464,94 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       );
                     },
                     child: GestureDetector(
+                      key: const ValueKey<String>(
+                        'search-results-dismiss-area',
+                      ),
+                      behavior: HitTestBehavior.translucent,
                       onTap: _closeOverlay,
                       child: _buildSearchResults(),
                     ),
                   ),
                 ),
               ],
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height:
+                  _bottomFadeHeight + MediaQuery.viewPaddingOf(context).bottom,
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: widget.animation,
+                  builder: (BuildContext context, Widget? child) {
+                    return Opacity(
+                      opacity: widget.animation.value,
+                      child: child,
+                    );
+                  },
+                  child: const DecoratedBox(
+                    key: ValueKey<String>('search-bottom-navigation-fade'),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: <Color>[
+                          Color(0x00000000),
+                          Color(0x18000000),
+                          Color(0x70000000),
+                          Color(0xE0000000),
+                        ],
+                        stops: <double>[0, 0.34, 0.72, 1],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // The editable field belongs to this route. Keeping EditableText
+            // on the active route is essential on Android: forwarding taps to
+            // a TextField on the covered HomeScreen does not reliably reopen
+            // the IME after the system Back button hides it.
+            Positioned(
+              key: const ValueKey<String>('search-overlay-keyboard-target'),
+              left: searchFieldLeft,
+              right: searchFieldRight,
+              top: searchFieldTop,
+              height: searchFieldHeight,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _showKeyboard,
+              ),
+            ),
+            Positioned(
+              left: searchFieldLeft + 40,
+              right: searchFieldRight,
+              top: searchFieldTop,
+              height: searchFieldHeight,
+              child: TextField(
+                key: const ValueKey<String>('search-overlay-input'),
+                controller: widget.searchController,
+                focusNode: _searchFocusNode,
+                autofocus: widget.autofocus,
+                showCursor: MediaQuery.viewInsetsOf(context).bottom > 0,
+                onTap: _showKeyboard,
+                onTapAlwaysCalled: true,
+                enableInteractiveSelection: true,
+                textInputAction: TextInputAction.search,
+                textAlignVertical: TextAlignVertical.center,
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+                decoration: const InputDecoration(
+                  hintText: 'Поиск',
+                  hintStyle: TextStyle(color: Color(0x80FFFFFF), fontSize: 14),
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(vertical: 13),
+                  filled: false,
+                ),
+              ),
             ),
           ],
         ),
@@ -180,106 +560,190 @@ class _SearchOverlayState extends State<SearchOverlay> {
   }
 
   Widget _buildSearchResults() {
-    // TODO: Получить реальные данные "Недавние" из API/БД
+    if (_selectedCategoryIndex != 1) {
+      final String message = switch (_selectedCategoryIndex) {
+        0 => 'Поиск людей появится позже',
+        2 => 'Поиск комнат появится позже',
+        3 => 'Поиск плейлистов появится позже',
+        4 => 'Поиск исполнителей появится позже',
+        5 => 'Поиск альбомов появится позже',
+        _ => '',
+      };
+      return _buildMessage(message);
+    }
+
+    if (widget.searchController.text.trim().length < 2) {
+      return _buildMessage('Введите хотя бы два символа');
+    }
+    if (_error != null) return _buildMessage(_error!);
+    if (!_isLoading && _tracks.isEmpty) {
+      return _buildMessage('Ничего не найдено');
+    }
 
     return ListView(
-      padding: const EdgeInsets.all(16),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      physics: const BouncingScrollPhysics(),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        16 +
+            MediaQuery.viewInsetsOf(context).bottom +
+            MediaQuery.viewPaddingOf(context).bottom,
+      ),
       children: <Widget>[
-        // Результаты поиска в зависимости от выбранной категории
-        if (_selectedCategoryIndex == 0) ...<Widget>[
-          // Люди
-          _buildSectionHeader('Люди'),
-          _buildResultItem('User 1', 'В сети', Icons.person),
-          _buildResultItem('User 2', 'Не в сети', Icons.person),
-        ] else if (_selectedCategoryIndex == 1) ...<Widget>[
-          // Треки
-          _buildSectionHeader('Треки'),
-          _buildResultItem('Track 1', 'Artist 1', Icons.music_note),
-          _buildResultItem('Track 2', 'Artist 2', Icons.music_note),
-        ] else if (_selectedCategoryIndex == 2) ...<Widget>[
-          // Комнаты
-          _buildSectionHeader('Комнаты'),
-          _buildResultItem('Room 1', '5 участников', Icons.people),
-          _buildResultItem('Room 2', '3 участника', Icons.people),
-        ] else if (_selectedCategoryIndex == 3) ...<Widget>[
-          // Плейлисты
-          _buildSectionHeader('Плейлисты'),
-          _buildResultItem('Playlist 1', '20 треков', Icons.queue_music),
-          _buildResultItem('Playlist 2', '15 треков', Icons.queue_music),
-        ] else if (_selectedCategoryIndex == 4) ...<Widget>[
-          // Исполнители
-          _buildSectionHeader('Исполнители'),
-          _buildResultItem('Artist 1', '50 треков', Icons.mic),
-          _buildResultItem('Artist 2', '30 треков', Icons.mic),
-        ] else if (_selectedCategoryIndex == 5) ...<Widget>[
-          // Альбомы
-          _buildSectionHeader('Альбомы'),
-          _buildResultItem('Album 1', 'Artist 1 • 2024', Icons.album),
-          _buildResultItem('Album 2', 'Artist 2 • 2023', Icons.album),
-        ],
+        if (_isLoading)
+          for (int index = 0; index < 5; index += 1)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: ShimmerLoading(
+                child: ShimmerBox(height: 57, borderRadius: 11),
+              ),
+            )
+        else
+          for (final CatalogTrack track in _tracks) _buildTrackResult(track),
       ],
     );
   }
 
-  Widget _buildSectionHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(
-        title,
-        style: TextStyle(
-          color: Colors.white.withValues(alpha: 0.7),
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.5,
-        ),
-      ),
+  Widget _buildMessage(String message) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final MediaQueryData media = MediaQuery.of(context);
+        final double viewportHeight = constraints.maxHeight;
+        final double resultsTop = media.size.height - viewportHeight;
+        // Anchor service messages to the physical center of the route. Unlike
+        // padding/viewInsets, this coordinate does not change when Android
+        // shows or hides the IME or swaps the navigation-bar inset.
+        final double screenCenter = media.size.height / 2;
+        final double targetInsideResults = (screenCenter - resultsTop).clamp(
+          0.0,
+          viewportHeight,
+        );
+
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Positioned(
+              left: 24,
+              right: 24,
+              top: targetInsideResults,
+              child: FractionalTranslation(
+                translation: const Offset(0, -0.5),
+                child: Text(
+                  message,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.62)),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _buildResultItem(String title, String subtitle, IconData icon) {
+  Widget _buildTrackResult(CatalogTrack track) {
+    final int? playbackCount = track.playbackCount;
     return GestureDetector(
-      onTap: () {
-        // TODO: Handle tap
-      },
+      onTap: _isStartingTrack ? null : () => _playCatalogTrack(track),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
+        margin: const EdgeInsets.only(bottom: 6),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(12),
+          color: Colors.white.withValues(
+            alpha: UIConstants.navBarSelectedOpacity,
+          ),
+          borderRadius: BorderRadius.circular(11),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.1),
-            width: 1,
+            color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+            width: UIConstants.borderWidth,
           ),
         ),
         child: ListTile(
-          leading: Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.1),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(
-              icon,
-              color: Colors.white.withValues(alpha: 0.6),
-              size: 24,
+          dense: true,
+          visualDensity: const VisualDensity(horizontal: -1, vertical: -1),
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 3,
+          ),
+          minVerticalPadding: 3,
+          horizontalTitleGap: 10,
+          leading: ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: SizedBox.square(
+              dimension: 43,
+              child: track.artworkUrl == null
+                  ? const ColoredBox(
+                      color: Color(0x18FFFFFF),
+                      child: Icon(
+                        Icons.music_note_rounded,
+                        color: Colors.white54,
+                      ),
+                    )
+                  : Image.network(
+                      track.artworkUrl!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (context, error, stackTrace) =>
+                          const ColoredBox(
+                            color: Color(0x18FFFFFF),
+                            child: Icon(
+                              Icons.music_note_rounded,
+                              color: Colors.white54,
+                            ),
+                          ),
+                    ),
             ),
           ),
           title: Text(
-            title,
+            track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
             ),
           ),
-          subtitle: Text(
-            subtitle,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.6),
-              fontSize: 13,
-            ),
+          subtitle: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  track.artist,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+              ),
+              if (playbackCount != null) ...<Widget>[
+                const SizedBox(width: 6),
+                const Icon(
+                  Icons.play_arrow_rounded,
+                  size: 13,
+                  color: Colors.white54,
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  formatPlaybackCount(playbackCount),
+                  style: const TextStyle(
+                    color: Colors.white60,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
           ),
+          trailing: track.duration == null
+              ? null
+              : Text(
+                  formatTrackDuration(track.duration!),
+                  style: const TextStyle(
+                    color: Colors.white60,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+                  ),
+                ),
         ),
       ),
     );

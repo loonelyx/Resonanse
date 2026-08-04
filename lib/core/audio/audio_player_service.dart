@@ -8,7 +8,10 @@ import 'package:just_audio_background/just_audio_background.dart';
 
 import '../../features/library/library_controller.dart';
 import '../../features/library/models/track.dart';
+import '../utils/catalog_service.dart';
+import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
+import 'playback_future.dart';
 
 enum PlaybackMode { idle, local, room }
 
@@ -19,8 +22,8 @@ class AudioPlayerService {
 
   static final AudioPlayerService instance = AudioPlayerService._();
 
-  late final AudioPlayer _player;
-  late final LocalPlayerController _localPlayerController;
+  late AudioPlayer _player;
+  late LocalPlayerController _localPlayerController;
   LibraryController? _libraryController;
   DateTime? _lastPreviousPress;
   PlaybackMode _mode = PlaybackMode.idle;
@@ -28,70 +31,236 @@ class AudioPlayerService {
       <StreamSubscription<dynamic>>[];
   AudioSession? _audioSession;
   bool _initialized = false;
+  Future<void>? _initializationFuture;
+  bool _roomPlaybackSuppressed = false;
+  bool _isHandlingLocalCompletion = false;
+  bool _desiredLocalPlayback = false;
+  int _playbackIntentRevision = 0;
+  final LatestOperationQueue _localOperations = LatestOperationQueue();
+  Timer? _engineStateReconcileTimer;
+  final ValueNotifier<bool> roomPlaybackSuppression = ValueNotifier<bool>(
+    false,
+  );
 
   AudioPlayer get player => _player;
   LocalPlayerController get localPlayer => _localPlayerController;
   PlaybackMode get mode => _mode;
+  bool get roomPlaybackSuppressed => _roomPlaybackSuppressed;
 
-  void enterRoomMode() {
-    _mode = PlaybackMode.room;
+  void _setRoomPlaybackSuppressed(bool value) {
+    if (_roomPlaybackSuppressed == value) return;
+    _roomPlaybackSuppressed = value;
+    roomPlaybackSuppression.value = value;
   }
 
-  void leaveRoomMode() {
-    if (_mode == PlaybackMode.room) {
-      _mode = _localPlayerController.hasTrack ? PlaybackMode.local : PlaybackMode.idle;
-    }
+  Future<void> enterRoomMode() async {
+    final int generation = _localOperations.supersede();
+    _playbackIntentRevision += 1;
+    _desiredLocalPlayback = false;
+    _localPlayerController.updatePlaybackIntent(false);
+    _localPlayerController.updateLoadingState(false);
+    _localPlayerController.updatePlayingState(false);
+    _mode = PlaybackMode.room;
+    _setRoomPlaybackSuppressed(false);
+    await _localOperations.enqueue(generation, _player.stop);
+  }
+
+  Future<void> leaveRoomMode() async {
+    if (_mode != PlaybackMode.room) return;
+
+    final int generation = _localOperations.supersede();
+    _playbackIntentRevision += 1;
+    _desiredLocalPlayback = false;
+    _setRoomPlaybackSuppressed(false);
+    _mode = PlaybackMode.idle;
+    _localPlayerController.updatePlaybackIntent(false);
+    _localPlayerController.updatePlayingState(false);
+
+    await _localOperations.enqueue(generation, () async {
+      await _player.stop();
+      final String? localFilePath = _localPlayerController.currentFilePath;
+      if (_localPlayerController.hasTrack &&
+          localFilePath != null &&
+          await File(localFilePath).exists()) {
+        _mode = PlaybackMode.local;
+        _localPlayerController.updateLoadingState(true);
+        try {
+          await _player.setAudioSource(
+            _localAudioSource(localFilePath),
+            initialPosition: _localPlayerController.position,
+          );
+        } finally {
+          if (_localOperations.isCurrent(generation)) {
+            _localPlayerController.updateLoadingState(false);
+          }
+        }
+      } else {
+        if (_localPlayerController.hasTrack) {
+          _localPlayerController.clear();
+        }
+        _mode = PlaybackMode.idle;
+        await _audioSession?.setActive(false);
+      }
+    });
+  }
+
+  /// Serializes a room source change with enter/leave and local source restore.
+  /// A load that finishes after the mode/generation changed is reported stale,
+  /// and the newer queued operation remains the final player mutation.
+  Future<bool> loadRoomAudioSource(AudioSource source) async {
+    if (_mode != PlaybackMode.room) return false;
+
+    final int generation = _localOperations.supersede();
+    var loaded = false;
+    await _localOperations.enqueue(generation, () async {
+      if (_mode != PlaybackMode.room) return;
+      await _player.setAudioSource(source);
+      loaded =
+          _mode == PlaybackMode.room && _localOperations.isCurrent(generation);
+    });
+    return loaded;
+  }
+
+  void allowRoomPlayback() {
+    _setRoomPlaybackSuppressed(false);
+  }
+
+  Future<void> suppressRoomPlayback() async {
+    if (_mode != PlaybackMode.room) return;
+    _setRoomPlaybackSuppressed(true);
+    await _player.pause();
   }
 
   void setLibraryController(LibraryController controller) {
     _libraryController = controller;
   }
 
-  Future<void> initialize() async {
-    if (_initialized) return;
-    _initialized = true;
+  Future<void> initialize() {
+    if (_initialized) return Future<void>.value();
+    final Future<void>? pending = _initializationFuture;
+    if (pending != null) return pending;
+    late final Future<void> tracked;
+    tracked = _initialize().whenComplete(() {
+      if (identical(_initializationFuture, tracked)) {
+        _initializationFuture = null;
+      }
+    });
+    _initializationFuture = tracked;
+    return tracked;
+  }
+
+  Future<void> _initialize() async {
     _player = AudioPlayer();
     _localPlayerController = LocalPlayerController();
+    try {
+      final AudioSession session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+      _audioSession = session;
+      _subscriptions.add(
+        session.interruptionEventStream.listen((
+          AudioInterruptionEvent event,
+        ) async {
+          if (event.begin) {
+            if (_mode == PlaybackMode.room) _setRoomPlaybackSuppressed(true);
+            if (_mode == PlaybackMode.local) _setLocalIntent(false);
+            await _player.pause();
+          } else if (event.type == AudioInterruptionType.pause &&
+              _mode != PlaybackMode.idle) {
+            // The app does not auto-resume after a phone call or another app's focus.
+            // The user can explicitly press play again.
+            _localPlayerController.updatePlayingState(false);
+          }
+        }),
+      );
+      _subscriptions.add(
+        session.becomingNoisyEventStream.listen((_) async {
+          if (_mode == PlaybackMode.room) _setRoomPlaybackSuppressed(true);
+          if (_mode == PlaybackMode.local) _setLocalIntent(false);
+          await _player.pause();
+        }),
+      );
 
-    final AudioSession session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.music());
-    _audioSession = session;
-    _subscriptions.add(session.interruptionEventStream.listen((AudioInterruptionEvent event) async {
-      if (event.begin) {
-        await _player.pause();
-      } else if (event.type == AudioInterruptionType.pause && _mode != PlaybackMode.idle) {
-        // The app does not auto-resume after a phone call or another app's focus.
-        // The user can explicitly press play again.
-        _localPlayerController.updatePlayingState(false);
+      // Подписываемся на изменения состояния плеера
+      _subscriptions.add(
+        _player.positionStream.listen((Duration position) {
+          if (_mode == PlaybackMode.local &&
+              !_localPlayerController.isLoading) {
+            _localPlayerController.updatePosition(position);
+          }
+        }),
+      );
+
+      _subscriptions.add(
+        _player.durationStream.listen((Duration? duration) {
+          if (_mode == PlaybackMode.local &&
+              !_localPlayerController.isLoading) {
+            _localPlayerController.updateDuration(duration);
+          }
+        }),
+      );
+
+      _subscriptions.add(
+        _player.playingStream.listen((bool playing) {
+          if (_mode == PlaybackMode.local &&
+              !_localPlayerController.isLoading) {
+            _localPlayerController.updatePlayingState(playing);
+            _reconcileLocalIntentWithEngine(playing);
+          }
+        }),
+      );
+
+      // Подписываемся на завершение трека для автоматического переключения
+      _subscriptions.add(
+        _player.playerStateStream.listen((PlayerState state) {
+          // Автопереход разрешён только для локального режима.
+          // В комнатах окончание трека должен обрабатывать лидер/сервер, иначе локальная библиотека
+          // может внезапно переключиться поверх синхронного прослушивания.
+          if (state.processingState == ProcessingState.completed &&
+              _mode == PlaybackMode.local &&
+              !_isHandlingLocalCompletion) {
+            _isHandlingLocalCompletion = true;
+            _localPlayerController.updatePlayingState(false);
+            debugPrint(
+              '[AudioPlayerService] Local track completed, switching to next',
+            );
+            unawaited(_handleLocalTrackCompletion(_localOperations.generation));
+          }
+        }),
+      );
+      _initialized = true;
+    } catch (_) {
+      for (final StreamSubscription<dynamic> subscription in _subscriptions) {
+        try {
+          await subscription.cancel();
+        } catch (_) {
+          // Preserve the original initialization error.
+        }
       }
-    }));
-    _subscriptions.add(session.becomingNoisyEventStream.listen((_) async {
-      await _player.pause();
-    }));
-
-    // Подписываемся на изменения состояния плеера
-    _subscriptions.add(_player.positionStream.listen((Duration position) {
-      _localPlayerController.updatePosition(position);
-    }));
-
-    _subscriptions.add(_player.durationStream.listen((Duration? duration) {
-      _localPlayerController.updateDuration(duration);
-    }));
-
-    _subscriptions.add(_player.playingStream.listen((bool playing) {
-      _localPlayerController.updatePlayingState(playing);
-    }));
-
-    // Подписываемся на завершение трека для автоматического переключения
-    _subscriptions.add(_player.playerStateStream.listen((PlayerState state) {
-      // Автопереход разрешён только для локального режима.
-      // В комнатах окончание трека должен обрабатывать лидер/сервер, иначе локальная библиотека
-      // может внезапно переключиться поверх синхронного прослушивания.
-      if (state.processingState == ProcessingState.completed && _mode == PlaybackMode.local) {
-        debugPrint('[AudioPlayerService] Local track completed, switching to next');
-        skipToNext();
+      _subscriptions.clear();
+      try {
+        await _player.dispose();
+      } catch (_) {
+        // Preserve the original initialization error.
       }
-    }));
+      _audioSession = null;
+      _initialized = false;
+      rethrow;
+    }
+  }
+
+  Future<void> _handleLocalTrackCompletion(int completedGeneration) async {
+    try {
+      final bool advanced = await skipToNext(
+        onlyIfGeneration: completedGeneration,
+      );
+      if (!advanced &&
+          _localOperations.isCurrent(completedGeneration) &&
+          _mode == PlaybackMode.local) {
+        _setLocalIntent(false);
+      }
+    } finally {
+      _isHandlingLocalCompletion = false;
+    }
   }
 
   /// Воспроизвести локальный трек
@@ -103,55 +272,265 @@ class AudioPlayerService {
     String? album,
     String? artworkPath,
   }) async {
-    try {
-      _mode = PlaybackMode.local;
-      // Сначала устанавливаем информацию о треке
-      _localPlayerController.setTrack(
-        trackId: trackId,
-        title: title,
-        artist: artist,
-        album: album,
-        artworkPath: artworkPath,
-      );
+    final int generation = _localOperations.supersede();
+    _playbackIntentRevision += 1;
+    _mode = PlaybackMode.local;
+    _desiredLocalPlayback = true;
+    _localPlayerController.setTrack(
+      trackId: trackId,
+      title: title,
+      artist: artist,
+      album: album,
+      artworkPath: artworkPath,
+      filePath: filePath,
+      playWhenReady: true,
+      isLoading: true,
+    );
 
-      final AudioSource source = AudioSource.uri(
-        Uri.file(filePath),
-        tag: MediaItem(
-          id: trackId,
-          title: title,
-          artist: artist,
-          album: album,
-        ),
-      );
-
-      await _player.setAudioSource(source);
-      await _audioSession?.setActive(true);
-      await _player.play();
-    } catch (e) {
-      debugPrint('[AudioPlayerService] Error playing track: $e');
-      rethrow;
-    }
+    return _localOperations.enqueue(generation, () async {
+      if (_mode != PlaybackMode.local) return;
+      try {
+        await _player.setAudioSource(_localAudioSource(filePath));
+        if (!_localOperations.isCurrent(generation) ||
+            _mode != PlaybackMode.local) {
+          return;
+        }
+        _localPlayerController.updateLoadingState(false);
+        // just_audio may keep `playing == true` while replacing a source. Its
+        // corresponding stream event can arrive while loading events are
+        // intentionally ignored, so reconcile the snapshot once loading ends.
+        _localPlayerController.updatePlayingState(_player.playing);
+        await _applyLocalIntent(generation);
+      } catch (error) {
+        if (_localOperations.isCurrent(generation)) {
+          _setLocalIntent(false);
+          _localPlayerController.updateLoadingState(false);
+          _localPlayerController.updatePlayingState(false);
+        }
+        debugPrint('[AudioPlayerService] Error playing track: $error');
+        rethrow;
+      }
+    });
   }
 
   /// Воспроизвести трек из URL (для комнат)
   Future<void> playUrl(String url) async {
     try {
-      _mode = PlaybackMode.room;
+      await enterRoomMode();
       await _player.setUrl(url);
       await _audioSession?.setActive(true);
-      await _player.play();
+      _startPlayback();
     } catch (e) {
       debugPrint('[AudioPlayerService] Error playing remote audio');
       rethrow;
     }
   }
 
+  /// Воспроизводит удалённый каталоговый трек в локальном режиме. В отличие
+  /// от [playUrl], этот источник не переводит приложение в режим комнаты.
+  Future<void> playCatalogTrack({
+    required String trackId,
+    required String url,
+    required String title,
+    required String artist,
+    String? artworkUrl,
+  }) async {
+    final int generation = _localOperations.supersede();
+    _playbackIntentRevision += 1;
+    _mode = PlaybackMode.local;
+    _desiredLocalPlayback = true;
+    _localPlayerController.setTrack(
+      trackId: trackId,
+      title: title,
+      artist: artist,
+      artworkPath: artworkUrl,
+      filePath: url,
+      playWhenReady: true,
+      isLoading: true,
+    );
+    return _localOperations.enqueue(generation, () async {
+      try {
+        await _player.setAudioSource(
+          AudioSource.uri(
+            Uri.parse(url),
+            tag: MediaItem(id: trackId, title: title, artist: artist),
+          ),
+        );
+        if (!_localOperations.isCurrent(generation) ||
+            _mode != PlaybackMode.local) {
+          return;
+        }
+        _localPlayerController.updateLoadingState(false);
+        _localPlayerController.updatePlayingState(_player.playing);
+        await _applyLocalIntent(generation);
+      } catch (_) {
+        if (_localOperations.isCurrent(generation)) {
+          _setLocalIntent(false);
+          _localPlayerController.updateLoadingState(false);
+          _localPlayerController.updatePlayingState(false);
+        }
+        rethrow;
+      }
+    });
+  }
+
+  /// Resolves a fresh URL before every replay. Neither SoundCloud streams nor
+  /// signed catalog media URLs are durable enough to keep in the library.
+  Future<void> playRememberedTrack(Track track) async {
+    final String catalogId = track.catalogId ?? track.id;
+    final CatalogPlayback playback = await CatalogService.play(catalogId);
+    await playCatalogTrack(
+      trackId: playback.track.id,
+      url: playback.url,
+      title: playback.track.title,
+      artist: playback.track.artist,
+      artworkUrl: track.artworkPath,
+    );
+    await _libraryController?.rememberCatalogTrack(
+      playback.track,
+      artworkPath: track.artworkPath,
+    );
+    unawaited(_refreshRememberedArtwork(playback));
+  }
+
+  Future<void> _refreshRememberedArtwork(CatalogPlayback playback) async {
+    try {
+      final String? artworkPath = await CatalogService.cacheArtwork(
+        playback.track,
+      );
+      if (artworkPath == null) return;
+      _localPlayerController.updateArtworkPath(
+        artworkPath,
+        trackId: playback.track.id,
+      );
+      await _libraryController?.rememberCatalogTrack(
+        playback.track,
+        artworkPath: artworkPath,
+      );
+    } catch (_) {
+      // Playback and an already cached cover remain valid when the artwork CDN
+      // is temporarily unavailable.
+    }
+  }
+
   Future<void> pause() async {
+    if (_mode == PlaybackMode.local) {
+      await setLocalPlaybackIntent(false);
+      return;
+    }
     await _player.pause();
   }
 
-  Future<void> play() async {
-    await _player.play();
+  Future<void> play({bool restartIfCompleted = true}) async {
+    if (_mode == PlaybackMode.local) {
+      await setLocalPlaybackIntent(true);
+      return;
+    }
+    if (restartIfCompleted &&
+        _player.processingState == ProcessingState.completed) {
+      await _player.seek(Duration.zero);
+    }
+    await _audioSession?.setActive(true);
+    final Future<bool> playbackStarted = _player.playing
+        ? Future<bool>.value(true)
+        : _player.playingStream
+              .firstWhere((bool playing) => playing)
+              .timeout(const Duration(seconds: 3), onTimeout: () => false);
+    _startPlayback();
+    if (!await playbackStarted) {
+      throw StateError('Audio engine did not start room playback');
+    }
+  }
+
+  Future<void> toggleLocalPlayback() {
+    return setLocalPlaybackIntent(!_desiredLocalPlayback);
+  }
+
+  Future<void> setLocalPlaybackIntent(bool shouldPlay) {
+    if (_mode != PlaybackMode.local || !_localPlayerController.hasTrack) {
+      return Future<void>.value();
+    }
+
+    _setLocalIntent(shouldPlay);
+    final int generation = _localOperations.generation;
+    final int intentRevision = ++_playbackIntentRevision;
+    return _localOperations.enqueue(generation, () async {
+      if (intentRevision != _playbackIntentRevision) return;
+      await _applyLocalIntent(generation);
+    });
+  }
+
+  void _setLocalIntent(bool shouldPlay) {
+    _engineStateReconcileTimer?.cancel();
+    _desiredLocalPlayback = shouldPlay;
+    _localPlayerController.updatePlaybackIntent(shouldPlay);
+  }
+
+  void _reconcileLocalIntentWithEngine(bool playing) {
+    _engineStateReconcileTimer?.cancel();
+    if (playing || !_desiredLocalPlayback) return;
+
+    final int generation = _localOperations.generation;
+    final int intentRevision = _playbackIntentRevision;
+    _engineStateReconcileTimer = Timer(const Duration(seconds: 1), () {
+      if (_mode != PlaybackMode.local ||
+          !_localOperations.isCurrent(generation) ||
+          intentRevision != _playbackIntentRevision ||
+          _localPlayerController.isLoading ||
+          _player.playing ||
+          _player.processingState == ProcessingState.loading ||
+          _player.processingState == ProcessingState.buffering ||
+          _player.processingState == ProcessingState.completed) {
+        return;
+      }
+
+      // A delayed false event commonly belongs to a source replacement. Only
+      // a stable engine pause is allowed to update the UI intent (for example,
+      // when playback was paused from the Android media notification).
+      _setLocalIntent(false);
+    });
+  }
+
+  Future<void> _applyLocalIntent(int generation) async {
+    if (!_localOperations.isCurrent(generation) ||
+        _mode != PlaybackMode.local ||
+        _localPlayerController.isLoading) {
+      return;
+    }
+
+    if (!_desiredLocalPlayback) {
+      await _player.pause();
+      return;
+    }
+
+    if (_player.processingState == ProcessingState.completed) {
+      await _player.seek(Duration.zero);
+    }
+    await _audioSession?.setActive(true);
+    if (!_localOperations.isCurrent(generation) ||
+        !_desiredLocalPlayback ||
+        _mode != PlaybackMode.local) {
+      return;
+    }
+    _startPlayback(
+      onError: () {
+        if (_localOperations.isCurrent(generation) &&
+            _mode == PlaybackMode.local) {
+          _setLocalIntent(false);
+          _localPlayerController.updatePlayingState(false);
+        }
+      },
+    );
+  }
+
+  void _startPlayback({VoidCallback? onError}) {
+    detachPlaybackFuture(
+      _player.play(),
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint('[AudioPlayerService] Playback error: $error');
+        onError?.call();
+      },
+    );
   }
 
   Future<void> seek(Duration position) async {
@@ -159,23 +538,64 @@ class AudioPlayerService {
   }
 
   Future<void> stop({bool clearLocalState = true}) async {
-    await _player.stop();
-    await _audioSession?.setActive(false);
-    if (clearLocalState) {
-      _localPlayerController.clear();
-      _mode = PlaybackMode.idle;
-    }
-  }
-
-  Future<void> skipToNext() async {
-    if (_libraryController == null) {
-      debugPrint('[AudioPlayerService] LibraryController not set');
+    if (_mode == PlaybackMode.room) {
+      await _player.stop();
       return;
     }
 
-    for (int attempts = 0; attempts < _libraryController!.currentPlaylist.length; attempts++) {
+    final int generation = _localOperations.supersede();
+    _playbackIntentRevision += 1;
+    _desiredLocalPlayback = false;
+    _localPlayerController.updatePlaybackIntent(false);
+    _localPlayerController.updatePlayingState(false);
+    await _localOperations.enqueue(generation, () async {
+      await _player.stop();
+      await _audioSession?.setActive(false);
+      if (clearLocalState) {
+        _localPlayerController.clear();
+        _setRoomPlaybackSuppressed(false);
+        _mode = PlaybackMode.idle;
+      }
+    });
+  }
+
+  AudioSource _localAudioSource(String filePath) {
+    return AudioSource.uri(
+      Uri.file(filePath),
+      tag: MediaItem(
+        id: _localPlayerController.currentTrackId ?? 'resonanse-local-track',
+        title: _localPlayerController.currentTitle ?? 'Неизвестный трек',
+        artist: _localPlayerController.currentArtist,
+        album: _localPlayerController.currentAlbum,
+      ),
+    );
+  }
+
+  Future<bool> skipToNext({int? onlyIfGeneration}) async {
+    if (onlyIfGeneration != null &&
+        !_localOperations.isCurrent(onlyIfGeneration)) {
+      return false;
+    }
+    if (_libraryController == null) {
+      debugPrint('[AudioPlayerService] LibraryController not set');
+      return false;
+    }
+
+    for (
+      int attempts = 0;
+      attempts < _libraryController!.currentPlaylist.length;
+      attempts++
+    ) {
+      if (onlyIfGeneration != null &&
+          !_localOperations.isCurrent(onlyIfGeneration)) {
+        return false;
+      }
       final Track? nextTrack = _libraryController!.getNextTrack();
-      if (nextTrack == null) return;
+      if (nextTrack == null) return false;
+      if (nextTrack.catalogId != null) {
+        await playRememberedTrack(nextTrack);
+        return true;
+      }
       if (!await File(nextTrack.filePath).exists()) {
         debugPrint('[AudioPlayerService] Missing next track file');
         continue;
@@ -188,8 +608,9 @@ class AudioPlayerService {
         album: nextTrack.album,
         artworkPath: nextTrack.artworkPath,
       );
-      return;
+      return true;
     }
+    return false;
   }
 
   Future<void> skipToPrevious() async {
@@ -199,7 +620,8 @@ class AudioPlayerService {
     // Если прошло больше 3 секунд И последнее нажатие было давно (>1 сек назад),
     // перематываем на начало текущего трека
     if (currentPosition.inSeconds > 3 &&
-        (_lastPreviousPress == null || now.difference(_lastPreviousPress!).inMilliseconds > 1000)) {
+        (_lastPreviousPress == null ||
+            now.difference(_lastPreviousPress!).inMilliseconds > 1000)) {
       _lastPreviousPress = now;
       await _player.seek(Duration.zero);
       return;
@@ -213,9 +635,17 @@ class AudioPlayerService {
       return;
     }
 
-    for (int attempts = 0; attempts < _libraryController!.currentPlaylist.length; attempts++) {
+    for (
+      int attempts = 0;
+      attempts < _libraryController!.currentPlaylist.length;
+      attempts++
+    ) {
       final Track? previousTrack = _libraryController!.getPreviousTrack();
       if (previousTrack == null) return;
+      if (previousTrack.catalogId != null) {
+        await playRememberedTrack(previousTrack);
+        return;
+      }
       if (!await File(previousTrack.filePath).exists()) {
         debugPrint('[AudioPlayerService] Missing previous track file');
         continue;
@@ -233,11 +663,22 @@ class AudioPlayerService {
   }
 
   Future<void> dispose() async {
+    final Future<void>? pending = _initializationFuture;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {
+        return;
+      }
+    }
+    if (!_initialized) return;
+    _engineStateReconcileTimer?.cancel();
     for (final StreamSubscription<dynamic> subscription in _subscriptions) {
       await subscription.cancel();
     }
     _subscriptions.clear();
     await _player.dispose();
+    _audioSession = null;
     _initialized = false;
   }
 }

@@ -14,7 +14,10 @@ void main() {
       expect(UsernameValidator.isValid('ab'), false);
       expect(UsernameValidator.isValid('a'), false);
       expect(UsernameValidator.isValid(''), false);
-      expect(UsernameValidator.isValid('abc'), false); // 3 символа - тоже короткое
+      expect(
+        UsernameValidator.isValid('abc'),
+        false,
+      ); // 3 символа - тоже короткое
     });
 
     test('should reject usernames that are too long', () {
@@ -33,7 +36,10 @@ void main() {
 
     test('should accept usernames starting with letters and numbers', () {
       expect(UsernameValidator.isValid('user123'), true);
-      expect(UsernameValidator.isValid('123user'), true); // Цифры в начале разрешены
+      expect(
+        UsernameValidator.isValid('123user'),
+        true,
+      ); // Цифры в начале разрешены
       expect(UsernameValidator.isValid('1test'), true);
     });
 

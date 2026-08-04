@@ -1,0 +1,40 @@
+[Unit]
+Description=Resonanse API and room synchronization server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=resonanse
+Group=resonanse
+WorkingDirectory=/opt/resonanse/server
+EnvironmentFile=/etc/resonanse/resonanse.env
+ExecStart=/usr/bin/node /opt/resonanse/server/index.js
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=60s
+TimeoutStopSec=120s
+KillSignal=SIGTERM
+UMask=0077
+LimitNOFILE=65536
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/resonanse
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=resonanse
+
+[Install]
+WantedBy=multi-user.target

@@ -1,14 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:provider/provider.dart';
 
 import '../../app/app.dart';
 import '../../app/constants.dart';
+import '../../core/audio/audio_player_service.dart';
+import '../../core/utils/account_export_service.dart';
 import '../../core/utils/auth_service.dart';
+import '../../core/utils/diagnostic_share_service.dart';
 import '../../core/utils/error_log_service.dart';
+import '../../core/utils/sensitive_clipboard_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
 import '../../shared/widgets/blurred_container.dart';
+import '../library/library_controller.dart';
+import '../rooms/room_controller.dart';
 import 'widgets/marquee_text.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -37,7 +44,7 @@ class ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadUserData() async {
-    _userId = await getUserId();
+    _userId = AuthService.instance.userId;
     _username = await getUsername();
     _nickname = await getNickname();
     if (mounted) {
@@ -82,6 +89,7 @@ class _ProfilePageState extends State<ProfilePage> {
   DateTime? _registrationDate;
   bool _isLoading = true;
   bool _showSettings = false;
+  bool _isExporting = false;
   final TextEditingController _usernameController = TextEditingController();
   final TextEditingController _nicknameController = TextEditingController();
   String? _usernameError;
@@ -229,8 +237,12 @@ class _ProfilePageState extends State<ProfilePage> {
       },
     );
     if (confirm == true && mounted) {
-      await AuthService.instance.clear();
-      await clearUserData(preserveIdentity: true);
+      final RoomController roomController = context.read<RoomController>();
+      final LibraryController library = context.read<LibraryController>();
+      await roomController.leaveRoom();
+      await AuthService.instance.logout();
+      await AudioPlayerService.instance.stop();
+      await library.switchAccount(null);
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute<void>(
@@ -242,17 +254,337 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  Future<void> _copyRecoveryKey() async {
+    String? key;
+    try {
+      key = await AuthService.instance.recoveryKey();
+    } on PlatformException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Защищённое хранилище устройства недоступно'),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    if (key == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Код восстановления пока недоступен')),
+      );
+      return;
+    }
+    await _copyKeyToSensitiveClipboard(key);
+  }
+
+  Future<void> _copyKeyToSensitiveClipboard(String recoveryKey) async {
+    final bool copied = await SensitiveClipboardService.copyRecoveryKey(
+      recoveryKey,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          copied
+              ? 'Код скопирован и будет удалён из буфера через 60 секунд'
+              : 'Не удалось безопасно скопировать код',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _rotateRecoveryKey() async {
+    final TextEditingController passwordController = TextEditingController();
+    final String? password = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('Создать новый код?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const Text(
+              'Текущий код восстановления сразу перестанет действовать.',
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: passwordController,
+              autofocus: true,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.visiblePassword,
+              decoration: const InputDecoration(labelText: 'Текущий пароль'),
+              onSubmitted: (String value) =>
+                  Navigator.of(dialogContext).pop(value),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(passwordController.text),
+            child: const Text('Создать'),
+          ),
+        ],
+      ),
+    );
+    passwordController.dispose();
+    if (password == null || !mounted) return;
+    if (password.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Введите текущий пароль')));
+      return;
+    }
+
+    final String? recoveryKey = await AuthService.instance.rotateRecoveryKey(
+      password,
+      username: _currentUsername,
+    );
+    if (!mounted) return;
+    if (recoveryKey == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AuthService.instance.lastErrorMessage ??
+                'Не удалось обновить код восстановления',
+          ),
+        ),
+      );
+      return;
+    }
+    AuthService.instance.takePendingRecoveryKey();
+    await _showNewRecoveryKey(recoveryKey);
+  }
+
+  Future<void> _showNewRecoveryKey(String recoveryKey) {
+    final String? storageWarning = AuthService.instance.lastErrorMessage;
+    return showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('Новый код восстановления'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const Text(
+              'Старый код больше не действует. Сохраните новый код сейчас.',
+            ),
+            if (storageWarning != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(storageWarning),
+            ],
+            const SizedBox(height: 16),
+            SelectableText(
+              recoveryKey,
+              key: const Key('profile_rotated_recovery_key'),
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'При копировании Android пометит код как конфиденциальный и '
+              'Resonanse очистит его из буфера через 60 секунд. Лучше сохраните '
+              'код в менеджере паролей.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton.icon(
+            onPressed: () => _copyKeyToSensitiveClipboard(recoveryKey),
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('Скопировать'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Я сохранил'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _deleteAccount() async {
+    final TextEditingController passwordController = TextEditingController();
+    final String? password = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('Удалить аккаунт навсегда?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            const Text(
+              'Профиль и история на сервере будут удалены. Это действие нельзя отменить.',
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: passwordController,
+              autofocus: true,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              keyboardType: TextInputType.visiblePassword,
+              decoration: const InputDecoration(
+                labelText: 'Пароль',
+                hintText: 'Подтвердите удаление',
+              ),
+              onSubmitted: (String value) =>
+                  Navigator.of(dialogContext).pop(value),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(passwordController.text),
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            child: const Text('Удалить навсегда'),
+          ),
+        ],
+      ),
+    );
+    passwordController.dispose();
+    if (password == null || !mounted) return;
+    if (password.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Введите пароль от аккаунта')),
+      );
+      return;
+    }
+    final String? deletedAccountId = AuthService.instance.userId;
+    final LibraryController library = context.read<LibraryController>();
+    final bool deleted = await AuthService.instance.deleteAccount(password);
+    if (!mounted) return;
+    if (!deleted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AuthService.instance.lastErrorMessage ??
+                'Не удалось удалить аккаунт',
+          ),
+        ),
+      );
+      return;
+    }
+    await context.read<RoomController>().leaveRoom();
+    await AudioPlayerService.instance.stop();
+    if (deletedAccountId != null) {
+      await library.deleteAccountData(deletedAccountId);
+    } else {
+      await library.switchAccount(null);
+    }
+    await clearUserData();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => const UsernameGate(),
+      ),
+      (Route<dynamic> route) => false,
+    );
+  }
+
+  Future<void> _exportAccountData() async {
+    if (_isExporting) return;
+    setState(() => _isExporting = true);
+    final AccountExportResult result =
+        await AccountExportService.exportAndShare();
+    if (!mounted) return;
+    setState(() => _isExporting = false);
+    final String message = switch (result) {
+      AccountExportResult.shared => 'Открыто системное меню сохранения',
+      AccountExportResult.tooLarge =>
+        'Экспорт слишком велик. Обратитесь к оператору проекта.',
+      AccountExportResult.rejected =>
+        'Сервер не смог подготовить экспорт данных',
+      AccountExportResult.unavailable =>
+        'Не удалось открыть системное меню сохранения',
+    };
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
   String _formatDate(DateTime date) {
     return '${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year}';
   }
 
-  Future<void> _copyErrorReport() async {
+  Future<void> _shareErrorReport() async {
     final String report = await ErrorLogService.exportText();
-    await Clipboard.setData(ClipboardData(text: report));
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Отчёт ошибок скопирован')));
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('Диагностический отчёт'),
+        content: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Text(
+                'Отчёт очищен от известных токенов, ссылок и локальных путей. '
+                'Перед отправкой всё равно проверьте текст: журнал может '
+                'содержать технические сведения о действиях в приложении.',
+              ),
+              const SizedBox(height: 12),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 260),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Theme.of(dialogContext).colorScheme.surfaceContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: SelectableText(
+                      report,
+                      key: const ValueKey<String>('diagnostic-report-preview'),
+                      style: Theme.of(
+                        dialogContext,
+                      ).textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Icons.share_rounded),
+            label: const Text('Поделиться'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final bool shared = await DiagnosticShareService.shareText(report);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          shared
+              ? 'Открыто системное меню отправки'
+              : 'Не удалось открыть системное меню отправки',
+        ),
+      ),
+    );
   }
 
   Future<void> _clearErrorReport() async {
@@ -310,67 +642,87 @@ class _ProfilePageState extends State<ProfilePage> {
                   children: <Widget>[
                     Row(
                       children: <Widget>[
-                        Container(
-                          width: 80, // 🎯 SIZE: Размер аватара
-                          height: 80, // 🎯 SIZE: Размер аватара
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _copyRecoveryKey,
+                            icon: const Icon(Icons.key_rounded, size: 18),
+                            label: const Text('Код восстановления'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _rotateRecoveryKey,
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('Создать новый код'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    LayoutBuilder(
+                      builder: (BuildContext context, BoxConstraints constraints) {
+                        final bool largeText =
+                            MediaQuery.textScalerOf(context).scale(16) >= 32;
+                        final Widget identity = Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              if (_currentNickname.isNotEmpty) ...<Widget>[
+                                MarqueeText(
+                                  text: _currentNickname,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(
+                                  height: 4,
+                                ), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
+                                Text(
+                                  formatUsername(_currentUsername),
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
+                                ),
+                              ] else ...<Widget>[
+                                MarqueeText(
+                                  text: formatUsername(_currentUsername),
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                        final Widget avatar = Container(
+                          width: largeText ? 56 : 80,
+                          height: largeText ? 56 : 80,
                           decoration: BoxDecoration(
                             color: Colors.white.withValues(alpha: 0.1),
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
                             Icons.person,
-                            size: 40,
+                            size: largeText ? 30 : 40,
                             color: Theme.of(
                               context,
                             ).colorScheme.onSurfaceVariant,
                           ),
-                        ),
-                        const SizedBox(
-                          width: 16,
-                        ), // 🎯 SPACING: Отступ между аватаром и текстом
-                        Expanded(
-                          child: Transform.translate(
-                            offset: const Offset(0, 0),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: <Widget>[
-                                if (_currentNickname.isNotEmpty) ...<Widget>[
-                                  MarqueeText(
-                                    text: _currentNickname,
-                                    style: const TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(
-                                    height: 4,
-                                  ), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
-                                  Text(
-                                    formatUsername(_currentUsername),
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.primary,
-                                    ),
-                                  ),
-                                ] else ...<Widget>[
-                                  MarqueeText(
-                                    text: formatUsername(_currentUsername),
-                                    style: TextStyle(
-                                      fontSize: 18,
-                                      color: Theme.of(
-                                        context,
-                                      ).colorScheme.primary,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                        IconButton(
+                        );
+                        final Widget logout = IconButton(
                           tooltip: 'Выйти',
                           onPressed: _logout,
                           icon: SvgPicture.asset(
@@ -382,8 +734,17 @@ class _ProfilePageState extends State<ProfilePage> {
                               BlendMode.srcIn,
                             ),
                           ),
-                        ),
-                      ],
+                        );
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: <Widget>[
+                            avatar,
+                            const SizedBox(width: 12),
+                            identity,
+                            logout,
+                          ],
+                        );
+                      },
                     ),
                   ],
                 ),
@@ -410,15 +771,17 @@ class _ProfilePageState extends State<ProfilePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: <Widget>[
-                        Text(
-                          'Информация',
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
+                        Expanded(
+                          child: Text(
+                            'Информация',
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         SvgPicture.asset(
                           'assets/icon/Info.svg',
                           width: 20,
@@ -433,8 +796,10 @@ class _ProfilePageState extends State<ProfilePage> {
                     const SizedBox(
                       height: 14,
                     ), // 🎯 SPACING: Отступ между заголовком и статистикой
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      runSpacing: 6,
+                      spacing: 12,
                       children: <Widget>[
                         Text(
                           'Дата регистрации',
@@ -452,22 +817,36 @@ class _ProfilePageState extends State<ProfilePage> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _copyErrorReport,
-                            icon: const Icon(Icons.copy_rounded, size: 18),
-                            label: const Text('Скопировать отчёт'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        IconButton(
-                          tooltip: 'Очистить журнал ошибок',
-                          onPressed: _clearErrorReport,
-                          icon: const Icon(Icons.delete_outline_rounded),
-                        ),
-                      ],
+                    LayoutBuilder(
+                      builder:
+                          (BuildContext context, BoxConstraints constraints) {
+                            final bool stackActions =
+                                MediaQuery.textScalerOf(context).scale(14) >=
+                                28;
+                            final Widget copy = OutlinedButton.icon(
+                              onPressed: _shareErrorReport,
+                              icon: const Icon(Icons.preview_rounded, size: 18),
+                              label: const Text('Просмотреть отчёт'),
+                            );
+                            final Widget clear = IconButton(
+                              tooltip: 'Очистить журнал ошибок',
+                              onPressed: _clearErrorReport,
+                              icon: const Icon(Icons.delete_outline_rounded),
+                            );
+                            if (stackActions) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[copy, clear],
+                              );
+                            }
+                            return Row(
+                              children: <Widget>[
+                                Expanded(child: copy),
+                                const SizedBox(width: 10),
+                                clear,
+                              ],
+                            );
+                          },
                     ),
                   ],
                 ),
@@ -530,6 +909,29 @@ class _ProfilePageState extends State<ProfilePage> {
                         minimumSize: const Size(double.infinity, 52),
                       ),
                       child: const Text('Сохранить'),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      key: const Key('profile_export_account_data'),
+                      onPressed: _isExporting ? null : _exportAccountData,
+                      icon: _isExporting
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.download_rounded),
+                      label: Text(
+                        _isExporting ? 'Подготовка…' : 'Экспортировать данные',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _deleteAccount,
+                      icon: const Icon(Icons.delete_forever_rounded),
+                      label: const Text('Удалить аккаунт'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red.shade300,
+                      ),
                     ),
                   ],
                 ),
