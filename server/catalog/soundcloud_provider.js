@@ -142,6 +142,13 @@ function defaultPublicWebEnabled(env = process.env) {
   return nodeEnv !== "production" && nodeEnv !== "test";
 }
 
+// True when the operator never set the flag, so whatever public-web state is
+// active comes from the environment-sensitive default and deserves a startup
+// notice outside local development.
+function publicWebFlagUnset(env = process.env) {
+  return String(env.SOUNDCLOUD_PUBLIC_WEB_ENABLED || "").trim() === "";
+}
+
 class SoundCloudProvider {
   constructor({
     clientId = process.env.SOUNDCLOUD_CLIENT_ID,
@@ -453,7 +460,7 @@ class SoundCloudProvider {
         track?.metadata_artist || track?.publisher_metadata?.artist || track?.user?.username,
         "Неизвестный исполнитель",
       ),
-      artworkUrl: String(track?.artwork_url || track?.user?.avatar_url || "").trim() || null,
+      artworkUrl: this._normalizeArtworkUrl(track?.artwork_url || track?.user?.avatar_url),
       durationMs: Number.isFinite(Number(track?.full_duration ?? track?.duration))
         ? Math.max(0, Math.round(Number(track.full_duration ?? track.duration)))
         : null,
@@ -465,6 +472,14 @@ class SoundCloudProvider {
       access: cleanText(track?.access || track?.policy, "playable"),
       downloadable: Boolean(track?.downloadable),
     };
+  }
+
+  // Artwork URLs are served to every client and fetched from listener
+  // devices, so they follow the same CDN allowlist as stream URLs; anything
+  // else would let a track's metadata point listeners at arbitrary hosts.
+  _normalizeArtworkUrl(rawUrl) {
+    const value = String(rawUrl || "").trim();
+    return isAllowedResolvedMediaUrl(value) ? value : null;
   }
 
   _normalizePermalink(rawUrl) {
@@ -726,5 +741,6 @@ module.exports = {
   selectTranscoding,
   isPreviewOnly,
   defaultPublicWebEnabled,
+  publicWebFlagUnset,
   cleanText,
 };

@@ -133,16 +133,19 @@ class CatalogDownloader {
       throw error;
     }
     const artworkPath = await this._cacheArtwork(artworkUrl, expectedOutputPath, signal);
+    // Protocol whitelists are per-input: the network stream must never be
+    // allowed to follow a redirect onto file://, and only the locally cached
+    // cover art reads through the file protocol.
     const ffmpegArgs = [
       "-nostdin",
       "-hide_banner",
       "-loglevel",
       "error",
       "-protocol_whitelist",
-      "file,http,https,tcp,tls,crypto",
+      "http,https,tcp,tls,crypto",
       "-i",
       sourceUrl,
-      ...(artworkPath ? ["-i", artworkPath] : []),
+      ...(artworkPath ? ["-protocol_whitelist", "file", "-i", artworkPath] : []),
       "-map",
       "0:a:0",
       ...(artworkPath ? ["-map", "1:v:0"] : []),

@@ -15,6 +15,7 @@ const {
   extractNextData,
   selectTranscoding,
   defaultPublicWebEnabled,
+  publicWebFlagUnset,
 } = require("../catalog/soundcloud_provider");
 const { YtDlpAdapter } = require("../catalog/ytdlp_adapter");
 
@@ -121,6 +122,42 @@ describe("SoundCloud catalog provider", () => {
       NODE_ENV: "production",
       SOUNDCLOUD_PUBLIC_WEB_ENABLED: "true",
     })).toBe(true);
+  });
+
+  test("detects an unset public-web flag so the development default can be surfaced", () => {
+    expect(publicWebFlagUnset({})).toBe(true);
+    expect(publicWebFlagUnset({
+      NODE_ENV: "production",
+      SOUNDCLOUD_PUBLIC_WEB_ENABLED: "true",
+    })).toBe(false);
+    expect(publicWebFlagUnset({
+      SOUNDCLOUD_PUBLIC_WEB_ENABLED: "false",
+    })).toBe(false);
+  });
+
+  test("keeps only allowlisted SoundCloud CDN artwork URLs", () => {
+    const provider = new SoundCloudProvider({});
+    const baseTrack = {
+      kind: "track",
+      id: 77,
+      title: "Track",
+      permalink_url: "https://soundcloud.com/a/track",
+      duration: 90_000,
+    };
+    expect(provider._normalizeTrack({
+      ...baseTrack,
+      artwork_url: "https://tracker.example.com/pixel.jpg?user=1",
+    })).toMatchObject({ artworkUrl: null });
+    expect(provider._normalizeTrack({
+      ...baseTrack,
+      user: { avatar_url: "https://t4.example.com/avatar-large.png" },
+    })).toMatchObject({ artworkUrl: null });
+    expect(provider._normalizeTrack({
+      ...baseTrack,
+      artwork_url: "https://i1.sndcdn.com/artworks-cover-large.jpg",
+    })).toMatchObject({
+      artworkUrl: "https://i1.sndcdn.com/artworks-cover-large.jpg",
+    });
   });
 
   test("searches playable tracks and normalizes metadata", async () => {
@@ -623,6 +660,59 @@ describe("catalog downloader boundary", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  test("restricts the ffmpeg network input protocol whitelist and files the cover input separately", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-whitelist-test-"));
+    const output = path.join(root, "track.mp3");
+    const invocations = [];
+    const runner = async (executable, args) => {
+      invocations.push({ executable, args });
+      if (executable === "ffmpeg") {
+        fs.writeFileSync(output, Buffer.from("ID3-test-audio"));
+        return { stdout: "", stderr: "" };
+      }
+      return {
+        stdout: JSON.stringify({
+          streams: [{ codec_name: "mp3", bit_rate: "320000", duration: "12.5" }],
+        }),
+        stderr: "",
+      };
+    };
+    const downloader = new CatalogDownloader({
+      ffmpegPath: "ffmpeg",
+      ffprobePath: "ffprobe",
+      processRunner: runner,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (String(name).toLowerCase() === "content-length" ? "3" : null) },
+        arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff]).buffer,
+      }),
+    });
+    const sourceUrl = "https://cf-media.sndcdn.com/track.m3u8";
+    await expect(downloader.download({
+      sourceUrl,
+      artworkUrl: "https://i.sndcdn.com/covers-large.jpg",
+      title: "Track",
+      artist: "Artist",
+      expectedOutputPath: output,
+    })).resolves.toMatchObject({ codec: "mp3", bitrate: 320000, durationMs: 12500 });
+
+    const args = invocations[0].args;
+    const whitelists = [];
+    for (let index = 0; index < args.length; index += 1) {
+      if (args[index] === "-protocol_whitelist") {
+        whitelists.push({ value: args[index + 1], input: args[index + 3] });
+      }
+    }
+    // Combined "file,..." whitelist for the network input would let an HTTPS
+    // redirect resolve onto local file:// content.
+    expect(whitelists).toEqual([
+      { value: "http,https,tcp,tls,crypto", input: sourceUrl },
+      { value: "file", input: `${output}.cover.jpg` },
+    ]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   test("rejects a valid but truncated MP3 instead of publishing it", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-truncated-test-"));
     const output = path.join(root, "track.mp3");
@@ -654,6 +744,31 @@ describe("catalog downloader boundary", () => {
 });
 
 describe("persistent catalog storage", () => {
+  test("surfaces the development public-web default at startup", async () => {
+    const logs = [];
+    const service = new CatalogService({
+      db: { recoverCatalogIngestions: jest.fn(async () => {}) },
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        publicWebEnabled: true,
+        initialize: jest.fn(async () => {}),
+      },
+      storage: { storageBytes: () => 0, initialize: () => {}, cleanupStaging: () => 0 },
+      downloader: { checkTools: jest.fn(async () => ({ available: true, missing: [] })) },
+      log: (...parts) => logs.push(parts.join(" ")),
+    });
+    const originalEnv = process.env.SOUNDCLOUD_PUBLIC_WEB_ENABLED;
+    delete process.env.SOUNDCLOUD_PUBLIC_WEB_ENABLED;
+    try {
+      await service.initialize({ startWorker: false });
+    } finally {
+      if (originalEnv === undefined) delete process.env.SOUNDCLOUD_PUBLIC_WEB_ENABLED;
+      else process.env.SOUNDCLOUD_PUBLIC_WEB_ENABLED = originalEnv;
+    }
+    expect(logs.join("\n")).toContain("CATALOG public-web development default active");
+  });
+
   test("imports a permalink into the existing ingestion queue", async () => {
     const discovered = {
       catalogId: "soundcloud_101",

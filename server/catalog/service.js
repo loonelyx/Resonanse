@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const { SoundCloudProvider, isSoundCloudPermalink } = require("./soundcloud_provider");
+const { SoundCloudProvider, isSoundCloudPermalink, publicWebFlagUnset } = require("./soundcloud_provider");
 const { CatalogDownloader } = require("./downloader");
 const { CatalogStorage } = require("./storage");
 const { catalogFailureRecord, privateCatalogDiagnostic } = require("./errors");
@@ -171,6 +171,12 @@ class CatalogService {
     }
     if (!this.providerConfigured) {
       this.log("CATALOG provider unavailable", "SoundCloud source is disabled");
+    }
+    if (this.provider.publicWebEnabled && publicWebFlagUnset()) {
+      this.log(
+        "CATALOG public-web development default active",
+        "SOUNDCLOUD_PUBLIC_WEB_ENABLED unset; set it explicitly outside local development",
+      );
     }
     const ytDlp = this.provider.ytDlpStatus;
     if (ytDlp?.enabled && !ytDlp.available) {
