@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -25,6 +24,8 @@ import '../shared/widgets/app_status_orb.dart';
 import '../shared/widgets/custom_navigation_bar.dart';
 import '../shared/widgets/full_player_screen.dart';
 import '../shared/widgets/mini_player.dart';
+import '../shared/widgets/optional_blur.dart';
+import '../shared/widgets/performance_settings_sheet.dart';
 import '../shared/widgets/shader_background.dart';
 import '../shared/widgets/search_overlay.dart';
 import 'constants.dart';
@@ -672,15 +673,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ),
                   child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: DevicePerformanceService.isLowEndDevice
-                            ? 2
-                            : UIConstants.blurSigma,
-                        sigmaY: DevicePerformanceService.isLowEndDevice
-                            ? 2
-                            : UIConstants.blurSigma,
-                      ),
+                    child: OptionalBlur(
+                      sigma: UIConstants.blurSigma,
                       child: Container(
                         color: Colors.black.withValues(
                           alpha: UIConstants.blurOpacity,
@@ -865,11 +859,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                           _profileKey.currentState
                                               ?.toggleSettings();
                                         } else {
-                                          ScaffoldMessenger.of(context).showSnackBar(
-                                            const SnackBar(
-                                              content: Text(
-                                                'Настройки появятся позже',
-                                              ),
+                                          unawaited(
+                                            showPerformanceSettingsSheet(
+                                              context,
                                             ),
                                           );
                                         }

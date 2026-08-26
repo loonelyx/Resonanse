@@ -9,6 +9,7 @@ import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
 import '../../core/utils/backend_status_service.dart';
 import '../../core/utils/catalog_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/library_controller.dart';
 import '../../features/rooms/room_controller.dart';
@@ -71,6 +72,8 @@ class SearchOverlay extends StatefulWidget {
 }
 
 class _SearchOverlayState extends State<SearchOverlay> {
+  bool get _blurAllowed =>
+      !performanceEffectsDisabled(context);
   static const double _bottomFadeHeight = 72;
 
   int _selectedCategoryIndex = 1;
@@ -200,12 +203,19 @@ class _SearchOverlayState extends State<SearchOverlay> {
                       width: widths[_selectedCategoryIndex],
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(8),
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
-                          child: ColoredBox(
-                            color: Colors.white.withValues(alpha: 0.09),
-                          ),
-                        ),
+                        child: _blurAllowed
+                            ? BackdropFilter(
+                                filter: ImageFilter.blur(
+                                  sigmaX: 7,
+                                  sigmaY: 7,
+                                ),
+                                child: ColoredBox(
+                                  color: Colors.white.withValues(alpha: 0.09),
+                                ),
+                              )
+                            : ColoredBox(
+                                color: Colors.white.withValues(alpha: 0.12),
+                              ),
                       ),
                     ),
                     Row(
@@ -425,15 +435,19 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     searchFieldRight: searchFieldRight,
                   ),
                   child: ClipRect(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: UIConstants.blurSigma * 2,
-                        sigmaY: UIConstants.blurSigma * 2,
-                      ),
-                      child: Container(
-                        color: Colors.black.withValues(alpha: 0.3),
-                      ),
-                    ),
+                    child: _blurAllowed
+                        ? BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: UIConstants.blurSigma * 2,
+                              sigmaY: UIConstants.blurSigma * 2,
+                            ),
+                            child: Container(
+                              color: Colors.black.withValues(alpha: 0.3),
+                            ),
+                          )
+                        : Container(
+                            color: Colors.black.withValues(alpha: 0.55),
+                          ),
                   ),
                 ),
               ),

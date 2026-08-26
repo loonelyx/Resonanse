@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../app/constants.dart';
-import '../../core/utils/device_performance_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 
 /// Shared modal surface for short confirmations and informational dialogs.
 /// The opaque inner layer keeps navigation chrome from bleeding through while
@@ -15,34 +15,36 @@ class GlassDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double sigma = DevicePerformanceService.isLowEndDevice ? 3 : 9;
+    final bool blurAllowed = !performanceEffectsDisabled(context);
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(UIConstants.borderRadiusLarge),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 430),
-            padding: const EdgeInsets.all(22),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.72),
-              borderRadius: BorderRadius.circular(
-                UIConstants.borderRadiusLarge,
-              ),
-              border: Border.all(
-                color: Colors.white.withValues(
-                  alpha: UIConstants.borderOpacity,
-                ),
-                width: UIConstants.borderWidth,
-              ),
-            ),
-            child: child,
-          ),
+        child: blurAllowed
+            ? BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 9, sigmaY: 9),
+                child: _panel(context),
+              )
+            : _panel(context),
+      ),
+    );
+  }
+
+  Widget _panel(BuildContext context) {
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 430),
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(UIConstants.borderRadiusLarge),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+          width: UIConstants.borderWidth,
         ),
       ),
+      child: child,
     );
   }
 }

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -1233,10 +1232,7 @@ class LibraryTrackOverlay extends StatelessWidget {
       body: Stack(
         children: <Widget>[
           Positioned.fill(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-              child: ColoredBox(color: Colors.black.withValues(alpha: 0.78)),
-            ),
+            child: ColoredBox(color: Colors.black.withValues(alpha: 0.78)),
           ),
           SafeArea(
             child: Column(

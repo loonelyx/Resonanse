@@ -13,7 +13,7 @@ import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/audio_file_picker.dart';
 import '../../core/utils/audio_metadata_service.dart';
 import '../../core/utils/audio_upload_format.dart';
-import '../../core/utils/device_performance_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/url_utils.dart';
 import '../../core/utils/user_utils.dart';
@@ -98,7 +98,7 @@ class FullPlayerScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool lowEnd = DevicePerformanceService.isLowEndDevice;
+    final bool lowEnd = performanceEffectsDisabled(context);
     final bool animationsDisabled = MediaQuery.disableAnimationsOf(context);
     return Material(
       type: MaterialType.transparency,
@@ -985,8 +985,10 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) => BlurredContainer(
-        sigma: DevicePerformanceService.isLowEndDevice ? 2 : 8,
-        opacity: DevicePerformanceService.isLowEndDevice ? 0.88 : 0.48,
+        sigma: 8,
+        opacity: performanceEffectsDisabled(sheetContext)
+            ? 0.88
+            : 0.48,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
         border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
@@ -1203,7 +1205,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     return _GlassSurface(
       radius: 30,
       opacity: 0.13,
-      blur: DevicePerformanceService.isLowEndDevice ? 2 : 7,
+      blur: 7,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 62),
@@ -1269,7 +1271,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     return _GlassSurface(
       radius: 36,
       opacity: 0.18,
-      blur: DevicePerformanceService.isLowEndDevice ? 2 : 9,
+      blur: 9,
       padding: EdgeInsets.fromLTRB(
         compact ? 14 : 20,
         compact ? 18 : 24,
@@ -1582,7 +1584,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     return _GlassSurface(
       radius: 28,
       opacity: 0.13,
-      blur: DevicePerformanceService.isLowEndDevice ? 0 : 5,
+      blur: 5,
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1881,7 +1883,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     return _GlassSurface(
       radius: 28,
       opacity: 0.13,
-      blur: DevicePerformanceService.isLowEndDevice ? 0 : 5,
+      blur: 5,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1919,7 +1921,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     return _GlassSurface(
       radius: 28,
       opacity: 0.13,
-      blur: DevicePerformanceService.isLowEndDevice ? 0 : 5,
+      blur: 5,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

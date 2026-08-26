@@ -2,7 +2,10 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-/// Контейнер с эффектом блюра (Dual Kawase алгоритм через BackdropFilter)
+import '../../core/utils/performance_mode_service.dart';
+
+/// Контейнер с эффектом блюра (Dual Kawase алгоритм через BackdropFilter).
+/// В облегчённом режиме блюр заменяется на полупрозрачную тёмную заливку.
 class BlurredContainer extends StatelessWidget {
   const BlurredContainer({
     required this.child,
@@ -33,18 +36,20 @@ class BlurredContainer extends StatelessWidget {
       child: child,
     );
 
+    final bool blurAllowed =
+        sigma > 0 && !performanceEffectsDisabled(context);
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
-      child: sigma <= 0
-          ? content
-          : BackdropFilter(
+      child: blurAllowed
+          ? BackdropFilter(
               filter: ImageFilter.blur(
                 sigmaX: sigma,
                 sigmaY: sigma,
                 tileMode: TileMode.clamp,
               ),
               child: content,
-            ),
+            )
+          : content,
     );
   }
 }

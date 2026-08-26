@@ -13,8 +13,13 @@ import 'core/utils/audio_file_picker.dart';
 import 'core/utils/backend_status_service.dart';
 import 'core/utils/device_performance_service.dart';
 import 'core/utils/error_log_service.dart';
+import 'core/utils/performance_mode_service.dart';
 import 'features/library/library_controller.dart';
 import 'features/rooms/room_controller.dart';
+
+/// Created eagerly so the bootstrap device-profile step can preload the
+/// persisted preference before the first frame renders.
+final PerformanceModeService performanceModeService = PerformanceModeService();
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,7 +29,10 @@ void main() {
     ResonanseBootstrap(
       dependencies: AppBootstrapDependencies(
         configureSystemUi: _configureSystemUi,
-        initializeDeviceProfile: DevicePerformanceService.initialize,
+        initializeDeviceProfile: () async {
+          await DevicePerformanceService.initialize();
+          await performanceModeService.load();
+        },
         maintainPickerCache: () async {
           await AudioPickerCacheManager.instance.reconcile(removeAll: true);
         },
@@ -78,6 +86,9 @@ Widget _buildReadyApplication(BuildContext context) {
           AudioPlayerService.instance.setLibraryController(controller);
           return controller;
         },
+      ),
+      ChangeNotifierProvider<PerformanceModeService>.value(
+        value: performanceModeService,
       ),
       ChangeNotifierProvider<LocalPlayerController>.value(
         value: AudioPlayerService.instance.localPlayer,

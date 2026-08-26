@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../../app/constants.dart';
+import '../../core/utils/performance_mode_service.dart';
 
 class CustomNavigationBar extends StatefulWidget {
   const CustomNavigationBar({
@@ -46,14 +47,10 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
   Widget build(BuildContext context) {
     // Получаем высоту системной навигации для Edge-to-Edge
     final double bottomPadding = MediaQuery.viewPaddingOf(context).bottom;
+    final bool blurAllowed =
+        !performanceEffectsDisabled(context);
 
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(
-          sigmaX: UIConstants.blurSigma,
-          sigmaY: UIConstants.blurSigma,
-        ),
-        child: GestureDetector(
+    final Widget content = GestureDetector(
           onHorizontalDragUpdate: (DragUpdateDetails details) {
             setState(() {
               _dragPosition = details.localPosition.dx;
@@ -205,8 +202,18 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
               ),
             ),
           ),
-        ),
-      ),
+        );
+
+    return ClipRect(
+      child: blurAllowed
+          ? BackdropFilter(
+              filter: ImageFilter.blur(
+                sigmaX: UIConstants.blurSigma,
+                sigmaY: UIConstants.blurSigma,
+              ),
+              child: content,
+            )
+          : content,
     );
   }
 }

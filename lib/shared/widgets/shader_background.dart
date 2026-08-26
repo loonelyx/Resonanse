@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../core/utils/performance_mode_service.dart';
+
 /// The neutral background shown before playback provides artwork colors.
 /// Keeping it here makes startup, authentication and utility routes use the
 /// exact same visual base as the main application.
@@ -29,6 +31,11 @@ class DefaultShaderBackground extends StatelessWidget {
     );
   }
 }
+
+/// Solid fill that replaces both the animated shader and its palette colors
+/// in light mode. Neutral by design: predictable contrast on weak devices,
+/// no per-track recoloring work.
+const Color kShaderFallbackColor = Color(0xFF141414);
 
 /// Отрисовывает фрагментный шейдер фона.
 /// Цвета передаются уже интерполированными — родитель управляет всей плавностью,
@@ -60,6 +67,8 @@ class ShaderBackground extends StatefulWidget {
 class _ShaderBackgroundState extends State<ShaderBackground>
     with SingleTickerProviderStateMixin {
   ui.FragmentShader? _shader;
+  bool _shaderLoadStarted = false;
+  bool _effectsDisabled = false;
   late final Ticker _ticker;
   Duration _elapsed = Duration.zero;
   Duration _animationOffset = Duration.zero;
@@ -68,7 +77,6 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   @override
   void initState() {
     super.initState();
-    _loadShader();
     _ticker = createTicker((Duration elapsed) {
       if (MediaQuery.disableAnimationsOf(context)) return;
       final Duration minimumFrameInterval = widget.lowPerformanceMode
@@ -83,6 +91,10 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _effectsDisabled = performanceEffectsDisabled(context);
+    if (!_effectsDisabled && !_shaderLoadStarted) {
+      _loadShader();
+    }
     _syncTicker();
   }
 
@@ -93,8 +105,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   }
 
   void _syncTicker() {
-    final bool shouldAnimate =
-        widget.colorMix > 0.001 && !MediaQuery.disableAnimationsOf(context);
+    final bool shouldAnimate = !_effectsDisabled &&
+        widget.colorMix > 0.001 &&
+        !MediaQuery.disableAnimationsOf(context);
     if (shouldAnimate && !_ticker.isActive) {
       _lastRenderedFrame = Duration.zero;
       _ticker.start();
@@ -106,13 +119,23 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   }
 
   Future<void> _loadShader() async {
-    final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
-      'shaders/background.frag',
-    );
-    if (!mounted) return;
-    setState(() {
-      _shader = program.fragmentShader();
-    });
+    _shaderLoadStarted = true;
+    try {
+      final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
+        'shaders/background.frag',
+      );
+      if (!mounted) return;
+      setState(() {
+        _shader = program.fragmentShader();
+      });
+    } catch (error) {
+      // A missing or unsupported shader program must not take the app down:
+      // the background simply stays a solid fill.
+      assert(() {
+        debugPrint('[ShaderBackground] program unavailable: $error');
+        return true;
+      }());
+    }
   }
 
   @override
@@ -123,6 +146,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   @override
   Widget build(BuildContext context) {
+    if (_effectsDisabled) {
+      return const ColoredBox(color: kShaderFallbackColor);
+    }
     if (_shader == null) {
       return const SizedBox.expand();
     }

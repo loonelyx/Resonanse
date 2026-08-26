@@ -92,3 +92,6 @@ server/.token_secret
 # Old project folders (temporary)
 android_old/
 ios_old/
+
+# Local operator tools (ffmpeg/ffprobe), not redistributed
+.tools-local/
