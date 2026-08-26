@@ -50,7 +50,7 @@
 **Interfaces:**
 - Produces: зелёный `flutter analyze` и компилируемый тестовый suite; поведение `_guardOptions` не меняется — вместо мутации создаётся новый `OpenDatabaseOptions`.
 
-- [ ] **Step 1: Заменить мутацию на конструирование нового options**
+- [x] **Step 1: Заменить мутацию на конструирование нового options**
 
 ```dart
   OpenDatabaseOptions? _guardOptions(OpenDatabaseOptions? options) {
@@ -73,21 +73,21 @@
   }
 ```
 
-- [ ] **Step 2: Убрать лишний импорт**
+- [x] **Step 2: Убрать лишний импорт**
 
 Удалить строку `import 'package:sqflite/sqflite.dart';` (элементы уже приходят из `sqflite_common_ffi`) — закрывает info-находку analyzer.
 
-- [ ] **Step 3: Прогнать анализатор и тест**
+- [x] **Step 3: Прогнать анализатор и тест**
 
 Run: `flutter analyze && flutter test test/library_store_test.dart`
 Expected: `No issues found!`, тест проходит.
 
-- [ ] **Step 4: Полный прогон**
+- [x] **Step 4: Полный прогон**
 
 Run: `flutter test`
 Expected: все тесты проходят (247+ новых). Если полный прогон снова зависает без вывода >5 мин — расследовать отдельно до коммита.
 
-- [ ] **Step 5: Commit всей незавершённой работы Фазы 0**
+- [x] **Step 5: Commit всей незавершённой работы Фазы 0**
 
 Незакоммиченный дифф (19 файлов) функционально цел и покрыт тестами (183 server / новые Dart tests). Коммитить одной пачкой:
 
@@ -108,7 +108,7 @@ git commit -m "feat: catalog sourceUrl recovery, dev public-web default, search 
 - Consumes: существующие `this.discoveryCache` (Map), `provider.resolveUrl(permalink)` → `{catalogId, ...track}` | null.
 - Produces: приватные `this.recoveryFailures = new Map()` (key `${catalogId}|${permalink}` → expiresAt), `this.recoveryBudget = new Map()` (userId → {count, windowStart}); `_recoverDiscovery(catalogId, sourceUrl, userId)` — новая сигнатура; вызов из `_ensurePersistentTrack(catalogId, {sourceUrl})` прокидывает userId из ingest/play. Константы: `RECOVERY_FAILURE_TTL_MS = 60_000`, `RECOVERY_BUDGET_WINDOW_MS = 60_000`, `RECOVERY_BUDGET_MAX = 5` на пользователя на окно.
 
-- [ ] **Step 1: Пишем падающие тесты (TDD)**
+- [x] **Step 1: Пишем падающие тесты (TDD)**
 
 В `server/tests/catalog.test.js` рядом с существующими recovery-тестами добавить три кейса:
 1. Два подряд `/play` с одним и тем же `(catalogId, sourceUrl)` при недоступном апстриме → `resolveUrl` вызван ровно 1 раз (негативный кэш работает).
@@ -133,12 +133,12 @@ it('recovery budget rejects after max attempts per user per window', async () =>
 });
 ```
 
-- [ ] **Step 2: Запустить, убедиться что падают**
+- [x] **Step 2: Запустить, убедиться что падают**
 
 Run: `cd server && npx jest tests/catalog.test.js -t "recovery"`
 Expected: FAIL — негативного кэша/бюджета нет.
 
-- [ ] **Step 3: Минимальная реализация**
+- [x] **Step 3: Минимальная реализация**
 
 В конструкторе `CatalogService`: `this.recoveryFailures = new Map(); this.recoveryBudget = new Map();`
 
@@ -178,12 +178,12 @@ async _recoverDiscovery(catalogId, sourceUrl, userId) {
 
 Вызывающие места (`ingest`, `play`) передают `req.authenticatedUserId` вниз. Map-ы чистить лениво при записи (удалять просроченные ключи раз в N записей), чтобы не копить память.
 
-- [ ] **Step 4: Тесты зелёные + регресс**
+- [x] **Step 4: Тесты зелёные + регресс**
 
 Run: `cd server && npm test -- --runInBand`
 Expected: 183+3 passed, 23 suites.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add server/catalog/service.js server/tests/catalog.test.js
@@ -199,18 +199,20 @@ git commit -m "fix(server): negative cache and per-user budget for catalog disco
 - Modify: `server/catalog/downloader.js:136-176`
 - Test: `server/tests/catalog.test.js`
 
-- [ ] **Step 1 (N2): unset NODE_ENV ≠ dev.** В `defaultPublicWebEnabled` возвращать `false` когда `nodeEnv === ""`. Обновить существующий тест дефолта: `defaultPublicWebEnabled({}) === false`, `defaultPublicWebEnabled({NODE_ENV:"development"}) === true`.
+- [x] **Step 1 (N2): unset NODE_ENV ≠ dev.**
 
-- [ ] **Step 2 (N3): раздельные whitelist.** Для сетевого `-i` передавать `-protocol_whitelist http,https,tcp,tls,crypto` перед input; отдельный invocation-путь обложки сохраняет `file`. Тест: assert массива аргументов (уже есть паттерн проверки argv в downloader-тестах).
+> **Исполнено иначе (2026-08-26):** README владельца документирует «public-web включён в development, работает сразу после `npm start`», а `npm start` не задаёт `NODE_ENV` — отключать дефолт при unset значило бы сломать задокументированный dev-workflow. Вместо смены дефолта добавлены `publicWebFlagUnset()` и startup-warning `CATALOG public-web development default active`, делающий молчаливое включение скрейпинга видимым в логах.
 
-- [ ] **Step 3 (N4): artwork allowlist.** В `_normalizeTrack` валидировать итоговый artwork URL через тот же host-allowlist, что `ytdlp_adapter.js:274` (`i.sndcdn.com` и родственные); невалидный → `null`. Тест: track с чужим хостом → `artworkUrl === null`.
+- [x] **Step 2 (N3): раздельные whitelist.** Для сетевого `-i` передавать `-protocol_whitelist http,https,tcp,tls,crypto` перед input; отдельный invocation-путь обложки сохраняет `file`. Тест: assert массива аргументов (уже есть паттерн проверки argv в downloader-тестах).
 
-- [ ] **Step 4: Полный прогон + audit**
+- [x] **Step 3 (N4): artwork allowlist.** В `_normalizeTrack` валидировать итоговый artwork URL через тот же host-allowlist, что `ytdlp_adapter.js:274` (`i.sndcdn.com` и родственные); невалидный → `null`. Тест: track с чужим хостом → `artworkUrl === null`.
+
+- [x] **Step 4: Полный прогон + audit**
 
 Run: `cd server && npm run lint && npm test -- --runInBand && npm audit --audit-level=high`
 Expected: 0 lint, все тесты, 0 vulns.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add server/catalog/ server/tests/
@@ -226,11 +228,11 @@ git commit -m "fix(server): tighten ffmpeg whitelist, artwork allowlist, safe pu
 - Modify: `lib/app/home_screen.dart:346,428,477-481,861`
 - Test: обновить затронутые expectations в `test/search_overlay_test.dart`
 
-- [ ] **Step 1 (C1): вернуть высоты 48px бар / 44px чипы**; поправить golden-free widget-тесты, если фиксируют высоту.
-- [ ] **Step 2 (C2): обернуть оба debugPrint в `assert(() { ... })`** как уже сделано для `[Palette]`.
-- [ ] **Step 3 (C3): `if (!mounted) return;` перед setState в `.then`.**
-- [ ] **Step 4 (C4): кнопка настроек** — либо открыть заглушку General settings screen, либо скрыть кнопку до готовности (решение владельца; минимальный вариант — `SizedBox.shrink` + комментарий).
-- [ ] **Step 5: Verify + commit**
+- [x] **Step 1 (C1): вернуть высоты 48px бар / 44px чипы**; поправить golden-free widget-тесты, если фиксируют высоту.
+- [x] **Step 2 (C2): обернуть оба debugPrint в `assert(() { ... })`** как уже сделано для `[Palette]`.
+- [x] **Step 3 (C3): `if (!mounted) return;` перед setState в `.then`.**
+- [x] **Step 4 (C4): кнопка настроек** — либо открыть заглушку General settings screen, либо скрыть кнопку до готовности (решение владельца; минимальный вариант — `SizedBox.shrink` + комментарий).
+- [x] **Step 5: Verify + commit**
 
 Run: `flutter analyze && flutter test test/search_overlay_test.dart test/home_screen_test.dart` (если файла нет — полный прогон)
 Expected: 0 issues, все зелёные.
@@ -263,6 +265,25 @@ Task 1 ──► Task 2 ──► Task 3
    └──────────────► Task 4   (независимо)
 Task 5 (параллельно, владелец)
 ```
+
+## Журнал исполнения (2026-08-26)
+
+| Task | Коммит | Результат |
+|---|---|---|
+| 1 | `0455329` | тест починен; analyzer 0 issues; Flutter 249/249 |
+| 2 | `f007c1e` | негативный кэш 60с + бюджет 5/min/user (`CATALOG_RECOVERY_LIMIT`→429); Jest 186/186 на момент коммита |
+| 3 | `02b0d02` | artwork allowlist, ffmpeg per-input whitelist, startup-warning dev-default; N2 исполнен как visibility-warning (см. пометку выше) |
+| 4 | `c8f1bc7` | 48px бар / 44px чипы, assert-гейты debugPrint, mounted-guard, SnackBar вместо TODO |
+
+Финальная верификация: `flutter analyze` 0 issues; `flutter test` 249/249;
+server ESLint clean; Jest **190/190** (23 suites); `npm audit --audit-level=high`
+0 vulnerabilities; `release:gate` падает строго по governance-PENDING (дизайн).
+
+Dev APK: `build/app/outputs/flutter-apk/app-profile.apk`, 89 362 518 bytes,
+profile, dart-defines LAN `192.168.0.13:4444`.
+
+Task 5 остаётся за владельцем (governance/legal данные, боевой endpoint,
+device smoke/soak) — автоматизации не подлежит.
 
 ## Self-review
 
