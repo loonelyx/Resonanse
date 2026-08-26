@@ -16,7 +16,10 @@ import 'shimmer_loading.dart';
 
 const double searchFieldCollapsedHeight = 40;
 const double searchFieldExpandedHeight = 46;
-const double searchCategoryBarHeight = 36;
+
+// 48px bar leaves a 44px row after the 2px padding on each side, keeping the
+// category chips within reach of the Material 48dp touch-target guideline.
+const double searchCategoryBarHeight = 48;
 
 String formatPlaybackCount(int count) {
   final int safeCount = count < 0 ? 0 : count;

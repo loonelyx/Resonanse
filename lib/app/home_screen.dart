@@ -343,7 +343,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _onTabSelected(int index) {
-    debugPrint('Tab selected: $index');
+    assert(() {
+      debugPrint('Tab selected: $index');
+      return true;
+    }());
     _pageController.animateToPage(
       index,
       duration: const Duration(milliseconds: 250),
@@ -425,8 +428,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   void _onPageChanged(int index) {
     setState(() {
       _selectedTabIndex = index;
-      debugPrint('Page changed to: $index');
     });
+    assert(() {
+      debugPrint('Page changed to: $index');
+      return true;
+    }());
   }
 
   void _openSearchOverlay() {
@@ -475,6 +481,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ),
         )
         .then((_) {
+          if (!mounted) return;
           setState(() {
             _isSearchOverlayOpen = false;
           });
@@ -858,7 +865,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                           _profileKey.currentState
                                               ?.toggleSettings();
                                         } else {
-                                          // TODO: Open general settings
+                                          ScaffoldMessenger.of(context).showSnackBar(
+                                            const SnackBar(
+                                              content: Text(
+                                                'Настройки появятся позже',
+                                              ),
+                                            ),
+                                          );
                                         }
                                       },
                                       child: Center(
