@@ -38,7 +38,7 @@ class SqliteLibraryStore implements LibraryStore {
     : _databaseFactory = factory ?? databaseFactory,
       _databasePath = databasePath;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 2;
 
   final DatabaseFactory _databaseFactory;
   final String? _databasePath;
@@ -83,6 +83,7 @@ class SqliteLibraryStore implements LibraryStore {
               artwork_path TEXT,
               artwork_url TEXT,
               catalog_id TEXT,
+              source_url TEXT,
               is_liked INTEGER NOT NULL,
               last_played_ms INTEGER,
               is_local INTEGER NOT NULL,
@@ -132,6 +133,13 @@ class SqliteLibraryStore implements LibraryStore {
             CREATE INDEX library_tracks_catalog_idx
             ON library_tracks(account_id, catalog_id)
           ''');
+        },
+        onUpgrade: (Database db, int oldVersion, int newVersion) async {
+          if (oldVersion < 2) {
+            await db.execute(
+              'ALTER TABLE library_tracks ADD COLUMN source_url TEXT',
+            );
+          }
         },
       ),
     );
@@ -364,6 +372,7 @@ class SqliteLibraryStore implements LibraryStore {
     'artwork_path': track.artworkPath,
     'artwork_url': track.artworkUrl,
     'catalog_id': track.catalogId,
+    'source_url': track.sourceUrl,
     'is_liked': track.isLiked ? 1 : 0,
     'last_played_ms': track.lastPlayed?.millisecondsSinceEpoch,
     'is_local': track.isLocal ? 1 : 0,
@@ -385,6 +394,7 @@ class SqliteLibraryStore implements LibraryStore {
     artworkPath: row['artwork_path'] as String?,
     artworkUrl: row['artwork_url'] as String?,
     catalogId: row['catalog_id'] as String?,
+    sourceUrl: row['source_url'] as String?,
     isLiked: row['is_liked'] == 1,
     lastPlayed: row['last_played_ms'] == null
         ? null

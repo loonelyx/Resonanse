@@ -392,6 +392,7 @@ class LibraryController extends ChangeNotifier {
       artworkUrl: track.artworkUrl,
       isLocal: false,
       catalogId: track.id,
+      sourceUrl: track.sourceUrl ?? existing?.sourceUrl,
       isStoredOnServer: track.isStored,
       isDownloaded: existing?.isDownloaded ?? false,
       isLiked: existing?.isLiked ?? false,

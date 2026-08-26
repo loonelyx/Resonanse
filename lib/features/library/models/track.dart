@@ -13,6 +13,7 @@ class Track {
     this.isDownloaded = false,
     this.artworkUrl,
     this.catalogId,
+    this.sourceUrl,
     this.isStoredOnServer = false,
     this.sourceFileSizeBytes,
     this.sourceModifiedAtMs,
@@ -27,6 +28,10 @@ class Track {
   final String? artworkPath;
   final String? artworkUrl;
   final String? catalogId;
+
+  /// Canonical catalog page used to recover playback after server discovery
+  /// entries expire. This is not a temporary media URL.
+  final String? sourceUrl;
   bool isLiked;
   DateTime? lastPlayed;
   final bool isLocal;
@@ -56,6 +61,7 @@ class Track {
       'artworkPath': artworkPath,
       'artworkUrl': artworkUrl,
       'catalogId': catalogId,
+      'sourceUrl': sourceUrl,
       'isLiked': isLiked,
       'lastPlayed': lastPlayed?.toIso8601String(),
       'isLocal': isLocal,
@@ -79,6 +85,7 @@ class Track {
       artworkPath: json['artworkPath'] as String?,
       artworkUrl: json['artworkUrl'] as String?,
       catalogId: json['catalogId'] as String?,
+      sourceUrl: json['sourceUrl'] as String?,
       isLiked: json['isLiked'] as bool? ?? false,
       lastPlayed: json['lastPlayed'] != null
           ? DateTime.parse(json['lastPlayed'] as String)

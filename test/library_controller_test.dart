@@ -635,7 +635,12 @@ void main() {
             title: 'Catalog track',
             artist: 'Artist',
             storageState: 'remote',
+            sourceUrl: 'https://soundcloud.com/artist/catalog-track',
           ),
+        );
+        expect(
+          controller.trackById('soundcloud_99')?.sourceUrl,
+          'https://soundcloud.com/artist/catalog-track',
         );
         controller.setCurrentPlaylist(controller.tracks, 'soundcloud_99');
         controller.clearCurrentPlaylist();

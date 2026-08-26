@@ -17,10 +17,7 @@ import 'shimmer_loading.dart';
 
 const double searchFieldCollapsedHeight = 40;
 const double searchFieldExpandedHeight = 46;
-
-// 48px bar leaves a 44px row after the 2px padding on each side, keeping the
-// category chips within reach of the Material 48dp touch-target guideline.
-const double searchCategoryBarHeight = 48;
+const double searchCategoryBarHeight = 36;
 
 String formatPlaybackCount(int count) {
   final int safeCount = count < 0 ? 0 : count;
@@ -72,8 +69,7 @@ class SearchOverlay extends StatefulWidget {
 }
 
 class _SearchOverlayState extends State<SearchOverlay> {
-  bool get _blurAllowed =>
-      !performanceEffectsDisabled(context);
+  bool get _blurAllowed => !performanceEffectsDisabled(context);
   static const double _bottomFadeHeight = 72;
 
   int _selectedCategoryIndex = 1;
@@ -195,8 +191,8 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   children: <Widget>[
                     AnimatedPositioned(
                       key: const ValueKey<String>('search-category-indicator'),
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeInOutCubic,
+                      duration: const Duration(milliseconds: 125),
+                      curve: Curves.easeInOut,
                       left: selectedLeft,
                       top: 0,
                       bottom: 0,
@@ -205,10 +201,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                         borderRadius: BorderRadius.circular(8),
                         child: _blurAllowed
                             ? BackdropFilter(
-                                filter: ImageFilter.blur(
-                                  sigmaX: 7,
-                                  sigmaY: 7,
-                                ),
+                                filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
                                 child: ColoredBox(
                                   color: Colors.white.withValues(alpha: 0.09),
                                 ),
@@ -239,7 +232,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
                                 width: widths[index],
                                 child: Center(
                                   child: AnimatedDefaultTextStyle(
-                                    duration: const Duration(milliseconds: 180),
+                                    duration: const Duration(milliseconds: 125),
                                     curve: Curves.easeInOut,
                                     style: TextStyle(
                                       color: _selectedCategoryIndex == index

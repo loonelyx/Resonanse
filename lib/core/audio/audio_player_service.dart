@@ -7,13 +7,17 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import '../../features/library/library_controller.dart';
+import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../utils/catalog_service.dart';
 import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
 import 'playback_future.dart';
+import 'remembered_catalog_playback.dart';
 
 enum PlaybackMode { idle, local, room }
+
+typedef _PlaybackStart = ({Future<void> confirmed});
 
 /// Единый сервис для управления аудио воспроизведением
 /// Управляет как локальным воспроизведением, так и синхронизированным (комнаты)
@@ -209,6 +213,19 @@ class AudioPlayerService {
         }),
       );
 
+      _subscriptions.add(
+        _player.errorStream.listen((PlayerException error) {
+          debugPrint('[AudioPlayerService] Player error: $error');
+          if (_mode != PlaybackMode.local || _localPlayerController.isLoading) {
+            return;
+          }
+          _setLocalIntent(false);
+          _localPlayerController.updateLoadingState(false);
+          _localPlayerController.updatePlayingState(false);
+          unawaited(_player.pause());
+        }),
+      );
+
       // Подписываемся на завершение трека для автоматического переключения
       _subscriptions.add(
         _player.playerStateStream.listen((PlayerState state) {
@@ -287,7 +304,8 @@ class AudioPlayerService {
       isLoading: true,
     );
 
-    return _localOperations.enqueue(generation, () async {
+    Future<void>? playbackStarted;
+    await _localOperations.enqueue(generation, () async {
       if (_mode != PlaybackMode.local) return;
       try {
         await _player.setAudioSource(_localAudioSource(filePath));
@@ -300,7 +318,10 @@ class AudioPlayerService {
         // corresponding stream event can arrive while loading events are
         // intentionally ignored, so reconcile the snapshot once loading ends.
         _localPlayerController.updatePlayingState(_player.playing);
-        await _applyLocalIntent(generation);
+        playbackStarted = (await _applyLocalIntent(
+          generation,
+          confirmStart: true,
+        ))?.confirmed;
       } catch (error) {
         if (_localOperations.isCurrent(generation)) {
           _setLocalIntent(false);
@@ -311,6 +332,8 @@ class AudioPlayerService {
         rethrow;
       }
     });
+    final Future<void>? confirmation = playbackStarted;
+    if (confirmation != null) await confirmation;
   }
 
   /// Воспроизвести трек из URL (для комнат)
@@ -348,7 +371,8 @@ class AudioPlayerService {
       playWhenReady: true,
       isLoading: true,
     );
-    return _localOperations.enqueue(generation, () async {
+    Future<void>? playbackStarted;
+    await _localOperations.enqueue(generation, () async {
       try {
         await _player.setAudioSource(
           AudioSource.uri(
@@ -362,7 +386,10 @@ class AudioPlayerService {
         }
         _localPlayerController.updateLoadingState(false);
         _localPlayerController.updatePlayingState(_player.playing);
-        await _applyLocalIntent(generation);
+        playbackStarted = (await _applyLocalIntent(
+          generation,
+          confirmStart: true,
+        ))?.confirmed;
       } catch (_) {
         if (_localOperations.isCurrent(generation)) {
           _setLocalIntent(false);
@@ -372,13 +399,20 @@ class AudioPlayerService {
         rethrow;
       }
     });
+    final Future<void>? confirmation = playbackStarted;
+    if (confirmation != null) await confirmation;
   }
 
   /// Resolves a fresh URL before every replay. Neither SoundCloud streams nor
   /// signed catalog media URLs are durable enough to keep in the library.
   Future<void> playRememberedTrack(Track track) async {
-    final String catalogId = track.catalogId ?? track.id;
-    final CatalogPlayback playback = await CatalogService.play(catalogId);
+    final CatalogPlayback playback = await resolveRememberedCatalogPlayback(
+      track: track,
+      play: (String catalogId, {CatalogTrack? track}) =>
+          CatalogService.play(catalogId, track: track),
+      search: (String query, {int limit = 20}) =>
+          CatalogService.search(query, limit: limit),
+    );
     await playCatalogTrack(
       trackId: playback.track.id,
       url: playback.url,
@@ -491,16 +525,19 @@ class AudioPlayerService {
     });
   }
 
-  Future<void> _applyLocalIntent(int generation) async {
+  Future<_PlaybackStart?> _applyLocalIntent(
+    int generation, {
+    bool confirmStart = false,
+  }) async {
     if (!_localOperations.isCurrent(generation) ||
         _mode != PlaybackMode.local ||
         _localPlayerController.isLoading) {
-      return;
+      return null;
     }
 
     if (!_desiredLocalPlayback) {
       await _player.pause();
-      return;
+      return null;
     }
 
     if (_player.processingState == ProcessingState.completed) {
@@ -510,17 +547,38 @@ class AudioPlayerService {
     if (!_localOperations.isCurrent(generation) ||
         !_desiredLocalPlayback ||
         _mode != PlaybackMode.local) {
-      return;
+      return null;
     }
-    _startPlayback(
-      onError: () {
-        if (_localOperations.isCurrent(generation) &&
-            _mode == PlaybackMode.local) {
-          _setLocalIntent(false);
-          _localPlayerController.updatePlayingState(false);
-        }
-      },
-    );
+    void handlePlaybackError() {
+      if (_localOperations.isCurrent(generation) &&
+          _mode == PlaybackMode.local) {
+        _setLocalIntent(false);
+        _localPlayerController.updateLoadingState(false);
+        _localPlayerController.updatePlayingState(false);
+        unawaited(_player.pause());
+      }
+    }
+
+    if (confirmStart) {
+      final Future<void> confirmation = startPlaybackWithConfirmation(
+        _player.play,
+        positionStream: _player.positionStream,
+        errorStream: _player.errorStream,
+        initialPosition: _player.position,
+        isStillExpected: () =>
+            _localOperations.isCurrent(generation) &&
+            _mode == PlaybackMode.local &&
+            _desiredLocalPlayback,
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('[AudioPlayerService] Playback start error: $error');
+          handlePlaybackError();
+        },
+      );
+      return (confirmed: confirmation);
+    }
+
+    _startPlayback(onError: handlePlaybackError);
+    return null;
   }
 
   void _startPlayback({VoidCallback? onError}) {

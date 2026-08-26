@@ -48,15 +48,16 @@ void main() {
     final Finder input = find.byKey(
       const ValueKey<String>('search-overlay-input'),
     );
-    expect(tester.getSize(categoryBar).height, searchCategoryBarHeight);
+    expect(searchCategoryBarHeight, 36);
+    expect(tester.getSize(categoryBar).height, 36);
     expect(tester.getSize(input).height, searchFieldExpandedHeight);
     final double initialLeft = tester.getTopLeft(indicator).dx;
 
     await tester.tap(find.text('Комнаты'));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump(const Duration(milliseconds: 60));
     final double middleLeft = tester.getTopLeft(indicator).dx;
-    await tester.pump(const Duration(milliseconds: 110));
+    await tester.pump(const Duration(milliseconds: 65));
     final double finalLeft = tester.getTopLeft(indicator).dx;
 
     expect(middleLeft, greaterThan(initialLeft));

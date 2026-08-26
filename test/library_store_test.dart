@@ -121,6 +121,7 @@ void main() {
         filePath: '',
         artworkUrl: 'https://example.test/art.jpg',
         catalogId: 'soundcloud_2',
+        sourceUrl: 'https://soundcloud.com/artist/second',
         isLocal: false,
         isStoredOnServer: true,
       );
@@ -154,6 +155,10 @@ void main() {
       expect(accountA.tracks.first.duration, const Duration(seconds: 42));
       expect(accountA.tracks.first.sourceFileSizeBytes, 123);
       expect(accountA.tracks.last.isStoredOnServer, isTrue);
+      expect(
+        accountA.tracks.last.sourceUrl,
+        'https://soundcloud.com/artist/second',
+      );
       expect(accountA.playlists.single.trackIds, <String>['second', 'first']);
       expect(
         (await store.loadAccount('account-b')).tracks.single.id,
@@ -242,6 +247,62 @@ void main() {
         final LibraryAccountData account = await store.loadAccount('account-a');
         expect(account.exists, isTrue);
         expect(account.tracks.single.id, 'regression');
+      } finally {
+        await store.close();
+        await root.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'migrates legacy catalog rows to retain canonical source URLs',
+    () async {
+      final Directory root = await Directory.systemTemp.createTemp(
+        'resonanse_library_store_migration_',
+      );
+      final String databasePath = '${root.path}/library.sqlite3';
+      final Database legacy = await databaseFactoryFfi.openDatabase(
+        databasePath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (Database db, int version) async {
+            await db.execute('''
+            CREATE TABLE library_accounts (
+              account_id TEXT PRIMARY KEY,
+              created_at_ms INTEGER NOT NULL
+            )
+          ''');
+            await db.execute('''
+            CREATE TABLE library_tracks (
+              account_id TEXT NOT NULL,
+              track_id TEXT NOT NULL,
+              PRIMARY KEY (account_id, track_id)
+            )
+          ''');
+          },
+        ),
+      );
+      await legacy.close();
+
+      final SqliteLibraryStore store = SqliteLibraryStore(
+        factory: databaseFactoryFfi,
+        databasePath: databasePath,
+      );
+      try {
+        await store.ensureAccount('account-a');
+        await store.close();
+
+        final Database migrated = await databaseFactoryFfi.openDatabase(
+          databasePath,
+        );
+        final List<Map<String, Object?>> columns = await migrated.rawQuery(
+          'PRAGMA table_info(library_tracks)',
+        );
+        expect(
+          columns.map((Map<String, Object?> row) => row['name']),
+          contains('source_url'),
+        );
+        await migrated.close();
       } finally {
         await store.close();
         await root.delete(recursive: true);
