@@ -24,6 +24,16 @@ const CACHING_CAPACITY_ERROR_CODES = new Set([
   "CATALOG_QUEUE_LIMIT",
 ]);
 
+// Re-resolving an expired discovery entry costs several outbound requests
+// (page bootstrap plus api-v2 resolve, optionally a yt-dlp process), so both
+// the outcomes and the attempts are budgeted: a failed recovery is remembered
+// briefly so one missing track cannot be retried in a tight loop, and each
+// account may only trigger a handful of recoveries per minute regardless of
+// which tracks it asks about.
+const RECOVERY_FAILURE_TTL_MS = 60 * 1000;
+const RECOVERY_BUDGET_WINDOW_MS = 60 * 1000;
+const RECOVERY_BUDGET_MAX = 5;
+
 function publicTrack(row, { playbackUrl = null, job = null } = {}) {
   return {
     id: row.catalog_id,
@@ -133,6 +143,8 @@ class CatalogService {
     this.discoveryCache = new Map();
     this.discoveryTtlMs = 15 * 60 * 1000;
     this.maxDiscoveryEntries = 1000;
+    this.recoveryFailures = new Map();
+    this.recoveryBudget = new Map();
   }
 
   async initialize({ startWorker = true } = {}) {
@@ -265,7 +277,10 @@ class CatalogService {
   }
 
   async ingest(catalogId, userId, { sourceUrl = null } = {}) {
-    const row = await this._ensurePersistentTrack(catalogId, { sourceUrl });
+    const row = await this._ensurePersistentTrack(catalogId, {
+      sourceUrl,
+      userId,
+    });
     if (!row) return null;
     await this._claimTrack(row, userId, {
       queueIngestion: row.storage_state !== "stored",
@@ -274,7 +289,10 @@ class CatalogService {
   }
 
   async play(catalogId, userId, req, { sourceUrl = null } = {}) {
-    const row = await this._ensurePersistentTrack(catalogId, { sourceUrl });
+    const row = await this._ensurePersistentTrack(catalogId, {
+      sourceUrl,
+      userId,
+    });
     if (!row) return null;
     if (row.storage_state === "stored") {
       await this._claimTrack(row, userId, { queueIngestion: false });
@@ -359,7 +377,10 @@ class CatalogService {
     });
   }
 
-  async _ensurePersistentTrack(catalogId, { sourceUrl = null } = {}) {
+  async _ensurePersistentTrack(
+    catalogId,
+    { sourceUrl = null, userId = null } = {},
+  ) {
     const existing = await this.db.getCatalogTrack(catalogId);
     if (existing) return existing;
     const cached = this.discoveryCache.get(String(catalogId));
@@ -367,23 +388,57 @@ class CatalogService {
       return this.db.upsertCatalogTrack(cached.track);
     }
     this.discoveryCache.delete(String(catalogId));
-    return this._recoverDiscovery(catalogId, sourceUrl);
+    return this._recoverDiscovery(catalogId, sourceUrl, userId);
   }
 
   // A search result stays transient for discoveryTtlMs and lives only in this
   // process, so a listener who taps a result after that window — or after a
   // restart — would otherwise be told to search again. The permalink the client
   // already holds is enough to re-resolve the track.
-  async _recoverDiscovery(catalogId, sourceUrl) {
+  _recoverDiscoveryAllowed(userId) {
+    const now = Date.now();
+    for (const [id, bucket] of this.recoveryBudget) {
+      if (now - bucket.windowStart >= RECOVERY_BUDGET_WINDOW_MS) {
+        this.recoveryBudget.delete(id);
+      }
+    }
+    const key = String(userId || "anonymous");
+    const bucket = this.recoveryBudget.get(key);
+    if (!bucket) {
+      this.recoveryBudget.set(key, { count: 1, windowStart: now });
+      return true;
+    }
+    if (bucket.count >= RECOVERY_BUDGET_MAX) return false;
+    bucket.count += 1;
+    return true;
+  }
+
+  async _recoverDiscovery(catalogId, sourceUrl, userId) {
     const permalink = String(sourceUrl || "").trim();
     if (!isSoundCloudPermalink(permalink) ||
         typeof this.provider.resolveUrl !== "function") {
       return null;
     }
+    const failKey = `${String(catalogId)}|${permalink}`;
+    const failedUntil = this.recoveryFailures.get(failKey);
+    if (failedUntil && failedUntil > Date.now()) return null;
+    if (!this._recoverDiscoveryAllowed(userId)) {
+      const error = new Error("catalog discovery recovery budget exceeded");
+      error.code = "CATALOG_RECOVERY_LIMIT";
+      error.status = 429;
+      throw error;
+    }
     const discovered = await this.provider.resolveUrl(permalink);
     // The path parameter stays authoritative: a permalink must never redirect
     // the request onto a different catalog entry.
-    if (!discovered || discovered.catalogId !== String(catalogId)) return null;
+    if (!discovered || discovered.catalogId !== String(catalogId)) {
+      const now = Date.now();
+      for (const [key, expiry] of this.recoveryFailures) {
+        if (expiry <= now) this.recoveryFailures.delete(key);
+      }
+      this.recoveryFailures.set(failKey, now + RECOVERY_FAILURE_TTL_MS);
+      return null;
+    }
     return this.db.upsertCatalogTrack(discovered);
   }
 

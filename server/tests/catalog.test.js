@@ -964,6 +964,99 @@ describe("persistent catalog storage", () => {
     expect(service.provider.resolveUrl).not.toHaveBeenCalled();
   });
 
+  test("caches a failed recovery for the TTL", async () => {
+    const service = new CatalogService({
+      db: { getCatalogTrack: jest.fn(async () => null) },
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        resolveUrl: jest.fn(async () => ({
+          catalogId: "soundcloud_999",
+          providerTrackId: "999",
+          permalinkUrl: "https://soundcloud.com/a/other",
+        })),
+        playback: jest.fn(),
+      },
+      storage: { storageBytes: () => 0 },
+    });
+    service.providerConfigured = true;
+
+    await expect(
+      service.play("soundcloud_505", "user_1", {}, {
+        sourceUrl: "https://soundcloud.com/a/other",
+      }),
+    ).resolves.toBeNull();
+    await expect(
+      service.play("soundcloud_505", "user_2", {}, {
+        sourceUrl: "https://soundcloud.com/a/other",
+      }),
+    ).resolves.toBeNull();
+    expect(service.provider.resolveUrl).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects recovery attempts beyond the per-user budget", async () => {
+    const resolveUrl = jest.fn(async (_permalink) => null);
+    const db = { getCatalogTrack: jest.fn(async () => null) };
+    const service = new CatalogService({
+      db,
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        resolveUrl,
+        playback: jest.fn(),
+      },
+      storage: { storageBytes: () => 0 },
+    });
+    service.providerConfigured = true;
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await expect(
+        service.play(`soundcloud_missing_${attempt}`, "user_budget", {}, {
+          sourceUrl: `https://soundcloud.com/a/missing-${attempt}`,
+        }),
+      )[attempt < 5 ? "resolves" : "rejects"].toStrictEqual(
+        attempt < 5 ? null : expect.objectContaining({
+          code: "CATALOG_RECOVERY_LIMIT",
+        }),
+      );
+    }
+    expect(resolveUrl).toHaveBeenCalledTimes(5);
+  });
+
+  test("expires the negative recovery cache after the TTL", async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(1_700_000_000_000);
+      const resolveUrl = jest.fn(async () => null);
+      const service = new CatalogService({
+        db: { getCatalogTrack: jest.fn(async () => null) },
+        provider: {
+          isConfigured: true,
+          mode: "public_web",
+          resolveUrl,
+          playback: jest.fn(),
+        },
+        storage: { storageBytes: () => 0 },
+      });
+      service.providerConfigured = true;
+
+      await expect(
+        service.play("soundcloud_505", "user_ttl", {}, {
+          sourceUrl: "https://soundcloud.com/a/expired",
+        }),
+      ).resolves.toBeNull();
+      jest.setSystemTime(1_700_000_000_000 + 61_000);
+      await expect(
+        service.play("soundcloud_505", "user_ttl", {}, {
+          sourceUrl: "https://soundcloud.com/a/expired",
+        }),
+      ).resolves.toBeNull();
+      expect(resolveUrl).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("contains worker failures and schedules a bounded retry", async () => {
     jest.useFakeTimers();
     const logs = [];

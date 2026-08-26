@@ -23,6 +23,10 @@ const PUBLIC_CATALOG_ERRORS = Object.freeze({
     status: 429,
     message: "Очередь сохранения каталога заполнена",
   },
+  CATALOG_RECOVERY_LIMIT: {
+    status: 429,
+    message: "Слишком много попыток загрузки трека, попробуйте позже",
+  },
   soundcloud_invalid_query: {
     status: 400,
     message: "Поисковый запрос должен содержать от 2 до 120 символов",
