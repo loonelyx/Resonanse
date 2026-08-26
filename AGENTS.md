@@ -28,6 +28,11 @@ cd server && npm ci && npm start
 # В другом терминале:
 flutter run --dart-define=API_BASE_URL=http://127.0.0.1:4444 --dart-define=WS_URL=ws://127.0.0.1:4444
 
+# Скачивание каталога (ingest) требует ffmpeg/ffprobe вне repo:
+# укажите FFMPEG_PATH/FFPROBE_PATH или положите бинарники в PATH.
+# Проверка всей цепочки SoundCloud (поиск -> play -> ingest -> library):
+#   cd server && node scripts/catalog-live-smoke.js http://127.0.0.1:4444
+
 # Profile APK для реального Android-телефона (подставить LAN IPv4 компьютера)
 flutter build apk --profile --dart-define=API_BASE_URL=http://192.168.0.13:4444 --dart-define=WS_URL=ws://192.168.0.13:4444
 ```

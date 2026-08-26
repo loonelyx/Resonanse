@@ -27,7 +27,11 @@ function fail(message) {
 async function request(path, { method = "GET", headers = {}, body } = {}) {
   const response = await fetch(path, {
     method,
-    headers: { ...CLIENT_HEADERS, ...headers },
+    headers: {
+      ...CLIENT_HEADERS,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...headers,
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
