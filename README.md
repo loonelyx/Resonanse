@@ -27,12 +27,12 @@ Resonanse — Android-first приложение для личной музык�
 | Flutter tests | 242/242, 38 test-файлов |
 | Flutter line coverage | 5137/8567 = 59,96% |
 | `npm run lint` | успешно |
-| Jest | 177/177, 23 suites |
+| Jest | 178/178, 23 suites |
 | Server line / branch / function coverage | 81,14% / 65,83% / 85,89% |
 | `npm audit --audit-level=high` | 0 известных уязвимостей |
 | License inventory | 557 Node package records; 2 требуют ручного уточнения metadata |
 | Android debug APK | собрано: 202 870 157 bytes |
-| Android profile APK | `Resonanse Dev` для LAN: 94 708 459 bytes, подпись проверена |
+| Android profile APK | `Resonanse Dev` для LAN: 89 346 134 bytes, подпись проверена |
 
 Зелёные тесты существенно укрепляют срез, но не заменяют реальный Android/device,
 production operations, governance и независимый security review.
@@ -75,9 +75,9 @@ production operations, governance и независимый security review.
 - лимиты HTTP/WS, размеров payload, числа комнат, участников и загрузок;
 - fail-closed проверка extension/MIME/magic и реального container/codec/audio stream/duration через bounded FFprobe;
 - временные bearer URL room uploads и HMAC-подписанные URL постоянного каталога;
-- SoundCloud через официальный API при наличии credentials либо явно включённый
-  хрупкий public-web bootstrap; код остаётся default-off, но production env
-  template включает catalog/public-web по явному решению владельца;
+- SoundCloud через официальный API при наличии credentials либо хрупкий
+  public-web bootstrap; development включает его для рабочего локального поиска,
+  production остаётся default-off, а reference env включает его по решению владельца;
 - bounded external `yt-dlp` fallback для публичных SoundCloud permalink:
   metadata-only resolve, фиксированные аргументы, без playlists/cookies/config и
   с повторной проверкой extractor/track ID/CDN host перед FFmpeg;
@@ -252,7 +252,7 @@ flutter build apk --profile `
 
 APK: `build/app/outputs/flutter-apk/app-profile.apk`. Проверенная копия текущего
 среза: `dist/resonanse-dev-1.0.0+6-profile-LAN-192.168.0.13.apk`; SHA-256:
-`7436a901f11066c92c54806db28224870a3fe9352e80a072ca5d95ad372dedfc`.
+`64a26d63797a101e46e84e6ef6db2245cf61510b9a31edc76c2fe057a7f25d46`.
 
 ```powershell
 adb install -r dist\resonanse-dev-1.0.0+6-profile-LAN-192.168.0.13.apk
@@ -370,7 +370,7 @@ Release fail-fast требует `https://` и `wss://`. Для подписи �
 | `RESONANSE_CATALOG_ENABLED` | master switch всего catalog API/worker/media | dev `true`; production `false` |
 | `SOUNDCLOUD_CLIENT_ID` | официальный SoundCloud client ID | пусто |
 | `SOUNDCLOUD_CLIENT_SECRET` | официальный SoundCloud client secret | пусто |
-| `SOUNDCLOUD_PUBLIC_WEB_ENABLED` | разрешить хрупкий public-web bootstrap | `false` |
+| `SOUNDCLOUD_PUBLIC_WEB_ENABLED` | разрешить хрупкий public-web bootstrap | dev `true`; test/production `false` |
 | `RESONANSE_YTDLP_ENABLED` | включить server-side SoundCloud fallback | `false` |
 | `YTDLP_PATH` | reviewed external executable | `yt-dlp` из `PATH` |
 | `YTDLP_TIMEOUT_MS` | timeout metadata resolve | `30000` |

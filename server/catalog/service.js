@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 
-const { SoundCloudProvider } = require("./soundcloud_provider");
+const { SoundCloudProvider, isSoundCloudPermalink } = require("./soundcloud_provider");
 const { CatalogDownloader } = require("./downloader");
 const { CatalogStorage } = require("./storage");
 const { catalogFailureRecord, privateCatalogDiagnostic } = require("./errors");
@@ -12,6 +12,17 @@ function positiveNumber(value, fallback) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
+
+// Capacity limits govern the background MP3 copy, never the right to listen.
+// A full disk or a saturated ingestion queue must degrade playback to the
+// remote stream instead of rejecting it.
+const CACHING_CAPACITY_ERROR_CODES = new Set([
+  "catalog_storage_full",
+  "CATALOG_USER_TRACK_LIMIT",
+  "CATALOG_USER_STORAGE_LIMIT",
+  "CATALOG_USER_JOB_LIMIT",
+  "CATALOG_QUEUE_LIMIT",
+]);
 
 function publicTrack(row, { playbackUrl = null, job = null } = {}) {
   return {
@@ -253,8 +264,8 @@ class CatalogService {
     return true;
   }
 
-  async ingest(catalogId, userId) {
-    const row = await this._ensurePersistentTrack(catalogId);
+  async ingest(catalogId, userId, { sourceUrl = null } = {}) {
+    const row = await this._ensurePersistentTrack(catalogId, { sourceUrl });
     if (!row) return null;
     await this._claimTrack(row, userId, {
       queueIngestion: row.storage_state !== "stored",
@@ -262,8 +273,8 @@ class CatalogService {
     return this.getTrack(catalogId);
   }
 
-  async play(catalogId, userId, req) {
-    const row = await this._ensurePersistentTrack(catalogId);
+  async play(catalogId, userId, req, { sourceUrl = null } = {}) {
+    const row = await this._ensurePersistentTrack(catalogId, { sourceUrl });
     if (!row) return null;
     if (row.storage_state === "stored") {
       await this._claimTrack(row, userId, { queueIngestion: false });
@@ -276,14 +287,34 @@ class CatalogService {
         },
       };
     }
-    await this._claimTrack(row, userId, { queueIngestion: true });
+    const queued = await this._claimForPlayback(row, userId);
     const playback = await this.provider.playback(row.provider_track_id, {
       permalinkUrl: row.permalink_url,
     });
     return {
-      track: publicTrack({ ...row, storage_state: "queued" }),
+      track: publicTrack(
+        queued ? { ...row, storage_state: "queued" } : row,
+      ),
       playback: { mode: "remote", ...playback },
     };
+  }
+
+  // Claims the track for the listener and queues the background copy. The copy
+  // is an optimisation, so a capacity rejection is logged and swallowed: the
+  // caller still receives the remote stream. Anything else (a database fault,
+  // for instance) still aborts playback.
+  async _claimForPlayback(row, userId) {
+    try {
+      await this._claimTrack(row, userId, { queueIngestion: true });
+      return true;
+    } catch (error) {
+      if (!CACHING_CAPACITY_ERROR_CODES.has(String(error?.code || ""))) throw error;
+      this.log(
+        "CATALOG offline copy skipped",
+        `track=${row.catalog_id} diagnostic=${privateCatalogDiagnostic(error)}`,
+      );
+      return false;
+    }
   }
 
   wakeWorker() {
@@ -328,15 +359,32 @@ class CatalogService {
     });
   }
 
-  async _ensurePersistentTrack(catalogId) {
+  async _ensurePersistentTrack(catalogId, { sourceUrl = null } = {}) {
     const existing = await this.db.getCatalogTrack(catalogId);
     if (existing) return existing;
     const cached = this.discoveryCache.get(String(catalogId));
-    if (!cached || cached.expiresAt <= Date.now()) {
-      this.discoveryCache.delete(String(catalogId));
+    if (cached && cached.expiresAt > Date.now()) {
+      return this.db.upsertCatalogTrack(cached.track);
+    }
+    this.discoveryCache.delete(String(catalogId));
+    return this._recoverDiscovery(catalogId, sourceUrl);
+  }
+
+  // A search result stays transient for discoveryTtlMs and lives only in this
+  // process, so a listener who taps a result after that window — or after a
+  // restart — would otherwise be told to search again. The permalink the client
+  // already holds is enough to re-resolve the track.
+  async _recoverDiscovery(catalogId, sourceUrl) {
+    const permalink = String(sourceUrl || "").trim();
+    if (!isSoundCloudPermalink(permalink) ||
+        typeof this.provider.resolveUrl !== "function") {
       return null;
     }
-    return this.db.upsertCatalogTrack(cached.track);
+    const discovered = await this.provider.resolveUrl(permalink);
+    // The path parameter stays authoritative: a permalink must never redirect
+    // the request onto a different catalog entry.
+    if (!discovered || discovered.catalogId !== String(catalogId)) return null;
+    return this.db.upsertCatalogTrack(discovered);
   }
 
   async _claimTrack(row, userId, { queueIngestion }) {

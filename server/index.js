@@ -2239,6 +2239,7 @@ app.post(
     const track = await catalogService.ingest(
       req.params.catalogId,
       req.authenticatedUserId,
+      { sourceUrl: req.body?.sourceUrl },
     );
     return track
       ? res.status(track.stored ? 200 : 202).json({ track })
@@ -2256,6 +2257,7 @@ app.post(
       req.params.catalogId,
       req.authenticatedUserId,
       req,
+      { sourceUrl: req.body?.sourceUrl },
     );
     return result
       ? res.json(result)

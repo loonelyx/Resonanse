@@ -70,6 +70,9 @@ app.*.map.json
 server/node_modules/
 server/*.log
 server/*.db
+server/*.db-*
+server/*.sqlite3*
+server/*.lock
 server/dist/
 server/uploads/
 server/catalog-media/

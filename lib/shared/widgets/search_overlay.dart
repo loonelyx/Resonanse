@@ -14,6 +14,10 @@ import '../../features/library/library_controller.dart';
 import '../../features/rooms/room_controller.dart';
 import 'shimmer_loading.dart';
 
+const double searchFieldCollapsedHeight = 40;
+const double searchFieldExpandedHeight = 46;
+const double searchCategoryBarHeight = 36;
+
 String formatPlaybackCount(int count) {
   final int safeCount = count < 0 ? 0 : count;
   if (safeCount < 1000) return '$safeCount';
@@ -155,94 +159,98 @@ class _SearchOverlayState extends State<SearchOverlay> {
     );
     final double selectedLeft = _categoryLeft(widths, _selectedCategoryIndex);
 
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      height: 48,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(
-          alpha: UIConstants.navBarSelectedOpacity,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Container(
+        key: const ValueKey<String>('search-category-bar'),
+        height: searchCategoryBarHeight,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(
+            alpha: UIConstants.navBarSelectedOpacity,
+          ),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+            width: UIConstants.borderWidth,
+          ),
         ),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
-          width: UIConstants.borderWidth,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(2),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: SingleChildScrollView(
-            controller: _categoryScrollController,
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: SizedBox(
-              width: contentWidth,
-              height: 44,
-              child: Stack(
-                children: <Widget>[
-                  AnimatedPositioned(
-                    key: const ValueKey<String>('search-category-indicator'),
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeInOutCubic,
-                    left: selectedLeft,
-                    top: 0,
-                    bottom: 0,
-                    width: widths[_selectedCategoryIndex],
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
-                        child: ColoredBox(
-                          color: Colors.white.withValues(alpha: 0.09),
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: SingleChildScrollView(
+              controller: _categoryScrollController,
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              child: SizedBox(
+                width: contentWidth,
+                height: searchCategoryBarHeight - 4,
+                child: Stack(
+                  children: <Widget>[
+                    AnimatedPositioned(
+                      key: const ValueKey<String>('search-category-indicator'),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeInOutCubic,
+                      left: selectedLeft,
+                      top: 0,
+                      bottom: 0,
+                      width: widths[_selectedCategoryIndex],
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 7, sigmaY: 7),
+                          child: ColoredBox(
+                            color: Colors.white.withValues(alpha: 0.09),
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  Row(
-                    children: <Widget>[
-                      for (
-                        int index = 0;
-                        index < _categories.length;
-                        index += 1
-                      ) ...<Widget>[
-                        Semantics(
-                          button: true,
-                          selected: _selectedCategoryIndex == index,
-                          label: 'Категория ${_categories[index]}',
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              if (_selectedCategoryIndex == index) return;
-                              setState(() => _selectedCategoryIndex = index);
-                            },
-                            child: SizedBox(
-                              width: widths[index],
-                              child: Center(
-                                child: AnimatedDefaultTextStyle(
-                                  duration: const Duration(milliseconds: 180),
-                                  curve: Curves.easeInOut,
-                                  style: TextStyle(
-                                    color: _selectedCategoryIndex == index
-                                        ? Colors.white
-                                        : Colors.white60,
-                                    fontSize: 13,
-                                    fontWeight: _selectedCategoryIndex == index
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
+                    Row(
+                      children: <Widget>[
+                        for (
+                          int index = 0;
+                          index < _categories.length;
+                          index += 1
+                        ) ...<Widget>[
+                          Semantics(
+                            button: true,
+                            selected: _selectedCategoryIndex == index,
+                            label: 'Категория ${_categories[index]}',
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                if (_selectedCategoryIndex == index) return;
+                                setState(() => _selectedCategoryIndex = index);
+                              },
+                              child: SizedBox(
+                                width: widths[index],
+                                child: Center(
+                                  child: AnimatedDefaultTextStyle(
+                                    duration: const Duration(milliseconds: 180),
+                                    curve: Curves.easeInOut,
+                                    style: TextStyle(
+                                      color: _selectedCategoryIndex == index
+                                          ? Colors.white
+                                          : Colors.white60,
+                                      fontSize: 13,
+                                      fontWeight:
+                                          _selectedCategoryIndex == index
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                    child: Text(_categories[index]),
                                   ),
-                                  child: Text(_categories[index]),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        if (index != _categories.length - 1)
-                          const SizedBox(width: 4),
+                          if (index != _categories.length - 1)
+                            const SizedBox(width: 4),
+                        ],
                       ],
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -384,7 +392,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final double appBarHeight = 64 + topPadding;
     final double searchFieldTop =
         topPadding + 9 - 6; // Увеличенное состояние: top 9 + offset -6
-    final double searchFieldHeight = 46; // Увеличенная высота
+    const double searchFieldHeight = searchFieldExpandedHeight;
     final double searchFieldLeft =
         16 + 57; // AppBar padding + left из увеличенного состояния
     final double searchFieldRight =

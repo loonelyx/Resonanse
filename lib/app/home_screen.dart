@@ -319,6 +319,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       debugPrint('[HomeScreen] Artwork palette error: $error');
     }
 
+    assert(() {
+      debugPrint(
+        '[Palette] real=$hasRealPalette path=$artworkPath '
+        'colors=${palette.colors.map((Color color) => '#${color.toARGB32().toRadixString(16).padLeft(8, '0')}').join(',')} '
+        'shares=${palette.shares.map((double share) => share.toStringAsFixed(3)).join(',')} '
+        'secondary=${palette.secondaryInfluence.toStringAsFixed(3)} '
+        'tertiary=${palette.tertiaryInfluence.toStringAsFixed(3)}',
+      );
+      return true;
+    }());
+
     if (!mounted ||
         generation != _paletteRequestGeneration ||
         requestKey != _paletteRequestKey) {
@@ -605,6 +616,18 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               child: ValueListenableBuilder<int>(
                 valueListenable: _colorFrame,
                 builder: (BuildContext context, int frame, Widget? child) {
+                  assert(() {
+                    if (frame % 60 == 0) {
+                      debugPrint(
+                        '[Shader] mix=${_lerpColorMix.toStringAsFixed(3)} '
+                        'ready=$isPaletteReady fallback=$_paletteReadyIsFallback '
+                        'c1=#${_lerpColor1.toARGB32().toRadixString(16).padLeft(8, '0')} '
+                        'secondary=${_lerpSecondaryInfluence.toStringAsFixed(3)} '
+                        'tertiary=${_lerpTertiaryInfluence.toStringAsFixed(3)}',
+                      );
+                    }
+                    return true;
+                  }());
                   return ShaderBackground(
                     color1: _lerpColor1,
                     color2: _lerpColor2,
@@ -674,7 +697,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 250),
                                   curve: Curves.easeInOut,
-                                  height: 48,
+                                  height: _isSearchOverlayOpen
+                                      ? searchFieldExpandedHeight
+                                      : searchFieldCollapsedHeight,
                                   decoration: BoxDecoration(
                                     color: Colors.white.withValues(
                                       alpha: UIConstants.navBarSelectedOpacity,

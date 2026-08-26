@@ -42,6 +42,14 @@ void main() {
     final Finder indicator = find.byKey(
       const ValueKey<String>('search-category-indicator'),
     );
+    final Finder categoryBar = find.byKey(
+      const ValueKey<String>('search-category-bar'),
+    );
+    final Finder input = find.byKey(
+      const ValueKey<String>('search-overlay-input'),
+    );
+    expect(tester.getSize(categoryBar).height, searchCategoryBarHeight);
+    expect(tester.getSize(input).height, searchFieldExpandedHeight);
     final double initialLeft = tester.getTopLeft(indicator).dx;
 
     await tester.tap(find.text('Комнаты'));

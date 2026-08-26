@@ -11,7 +11,7 @@ flutter test --coverage  # Полный Flutter coverage
 # Server
 cd server
 npm run lint             # ESLint
-npm test -- --runInBand  # Запуск всех тестов (177 тестов, 23 suites на 2026-08-04)
+npm test -- --runInBand  # Запуск всех тестов (178 тестов, 23 suites на 2026-08-05)
 npm run licenses:report  # Machine-readable Node license inventory
 npm run release:gate     # Strict gate: PENDING должен падать
 RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate

@@ -14,6 +14,7 @@ const {
   extractHydration,
   extractNextData,
   selectTranscoding,
+  defaultPublicWebEnabled,
 } = require("../catalog/soundcloud_provider");
 const { YtDlpAdapter } = require("../catalog/ytdlp_adapter");
 
@@ -107,6 +108,21 @@ function nextDataHtml(payload) {
 }
 
 describe("SoundCloud catalog provider", () => {
+  test("enables public-web by default only for explicit development", () => {
+    expect(defaultPublicWebEnabled({ NODE_ENV: "development" })).toBe(true);
+    expect(defaultPublicWebEnabled({})).toBe(true);
+    expect(defaultPublicWebEnabled({ NODE_ENV: "test" })).toBe(false);
+    expect(defaultPublicWebEnabled({ NODE_ENV: "production" })).toBe(false);
+    expect(defaultPublicWebEnabled({
+      NODE_ENV: "development",
+      SOUNDCLOUD_PUBLIC_WEB_ENABLED: "false",
+    })).toBe(false);
+    expect(defaultPublicWebEnabled({
+      NODE_ENV: "production",
+      SOUNDCLOUD_PUBLIC_WEB_ENABLED: "true",
+    })).toBe(true);
+  });
+
   test("searches playable tracks and normalizes metadata", async () => {
     const calls = [];
     const provider = new SoundCloudProvider({
@@ -747,6 +763,205 @@ describe("persistent catalog storage", () => {
       permalinkUrl: discovered.permalinkUrl,
     });
     expect(db.upsertCatalogTrack).toHaveBeenCalledWith(discovered);
+  });
+
+  test("streams a discovery when the offline copy cannot be queued", async () => {
+    const discovered = {
+      catalogId: "soundcloud_303",
+      provider: "soundcloud",
+      providerTrackId: "303",
+      permalinkUrl: "https://soundcloud.com/a/full-disk",
+      title: "Full Disk",
+      artist: "Artist",
+      artworkUrl: null,
+      durationMs: 1000,
+      playbackCount: 7,
+    };
+    const row = {
+      catalog_id: discovered.catalogId,
+      provider: discovered.provider,
+      provider_track_id: discovered.providerTrackId,
+      permalink_url: discovered.permalinkUrl,
+      title: discovered.title,
+      artist: discovered.artist,
+      storage_state: "remote",
+    };
+    const db = {
+      getCatalogTrack: jest.fn(async () => null),
+      upsertCatalogTrack: jest.fn(async () => row),
+      claimCatalogTrack: jest.fn(async () => {
+        const error = new Error("Хранилище музыкального каталога заполнено");
+        error.code = "catalog_storage_full";
+        error.status = 507;
+        throw error;
+      }),
+      getCatalogIngestionJob: jest.fn(async () => null),
+    };
+    const logs = [];
+    const service = new CatalogService({
+      db,
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        search: jest.fn(async () => [discovered]),
+        playback: jest.fn(async () => ({
+          url: "https://cf-media.sndcdn.com/full-disk.mp3",
+          protocol: "progressive",
+          codec: "mp3",
+        })),
+      },
+      storage: { storageBytes: () => 0, availableBytes: () => 0 },
+      log: (...parts) => logs.push(parts.join(" ")),
+    });
+    service.providerConfigured = true;
+    service.toolStatus = { available: false, missing: ["test"] };
+
+    await service.search("full disk");
+    const req = { protocol: "http", get: () => "localhost" };
+
+    await expect(service.play("soundcloud_303", "user_1", req)).resolves
+      .toMatchObject({
+        track: { storageState: "remote" },
+        playback: { mode: "remote", url: "https://cf-media.sndcdn.com/full-disk.mp3" },
+      });
+    expect(service.provider.playback).toHaveBeenCalledWith("303", {
+      permalinkUrl: discovered.permalinkUrl,
+    });
+    expect(logs.join("\n")).toContain("CATALOG offline copy skipped");
+  });
+
+  test("still refuses playback when claiming fails for a non-capacity reason", async () => {
+    const row = {
+      catalog_id: "soundcloud_404",
+      provider: "soundcloud",
+      provider_track_id: "404",
+      permalink_url: "https://soundcloud.com/a/broken",
+      title: "Broken",
+      artist: "Artist",
+      storage_state: "remote",
+    };
+    const db = {
+      getCatalogTrack: jest.fn(async () => row),
+      claimCatalogTrack: jest.fn(async () => {
+        throw new Error("database unavailable");
+      }),
+      getCatalogIngestionJob: jest.fn(async () => null),
+    };
+    const service = new CatalogService({
+      db,
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        playback: jest.fn(),
+      },
+      storage: { storageBytes: () => 0, availableBytes: () => 10 ** 12 },
+    });
+    service.providerConfigured = true;
+
+    await expect(service.play("soundcloud_404", "user_1", {}))
+      .rejects.toThrow("database unavailable");
+    expect(service.provider.playback).not.toHaveBeenCalled();
+  });
+
+  test("re-resolves a search result whose discovery entry expired", async () => {
+    const discovered = {
+      catalogId: "soundcloud_505",
+      provider: "soundcloud",
+      providerTrackId: "505",
+      permalinkUrl: "https://soundcloud.com/a/expired",
+      title: "Expired",
+      artist: "Artist",
+      artworkUrl: null,
+      durationMs: 1000,
+      playbackCount: 1,
+    };
+    const row = {
+      catalog_id: discovered.catalogId,
+      provider: discovered.provider,
+      provider_track_id: discovered.providerTrackId,
+      permalink_url: discovered.permalinkUrl,
+      title: discovered.title,
+      artist: discovered.artist,
+      storage_state: "remote",
+    };
+    const db = {
+      getCatalogTrack: jest.fn(async () => null),
+      upsertCatalogTrack: jest.fn(async () => row),
+      claimCatalogTrack: jest.fn(async () => ({ added: true })),
+      getCatalogIngestionJob: jest.fn(async () => null),
+    };
+    const service = new CatalogService({
+      db,
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        resolveUrl: jest.fn(async () => discovered),
+        playback: jest.fn(async () => ({
+          url: "https://cf-media.sndcdn.com/expired.mp3",
+          protocol: "progressive",
+          codec: "mp3",
+        })),
+      },
+      storage: { storageBytes: () => 0, availableBytes: () => 10 ** 12 },
+    });
+    service.providerConfigured = true;
+    service.toolStatus = { available: false, missing: ["test"] };
+
+    // No prior search in this process: the discovery cache is empty.
+    await expect(
+      service.play("soundcloud_505", "user_1", {}, {
+        sourceUrl: discovered.permalinkUrl,
+      }),
+    ).resolves.toMatchObject({ playback: { mode: "remote" } });
+    expect(service.provider.resolveUrl)
+      .toHaveBeenCalledWith(discovered.permalinkUrl);
+    expect(db.upsertCatalogTrack).toHaveBeenCalledWith(discovered);
+  });
+
+  test("refuses a permalink that resolves to a different catalog id", async () => {
+    const service = new CatalogService({
+      db: { getCatalogTrack: jest.fn(async () => null) },
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        resolveUrl: jest.fn(async () => ({
+          catalogId: "soundcloud_999",
+          providerTrackId: "999",
+          permalinkUrl: "https://soundcloud.com/a/other",
+        })),
+        playback: jest.fn(),
+      },
+      storage: { storageBytes: () => 0 },
+    });
+    service.providerConfigured = true;
+
+    await expect(
+      service.play("soundcloud_505", "user_1", {}, {
+        sourceUrl: "https://soundcloud.com/a/other",
+      }),
+    ).resolves.toBeNull();
+    expect(service.provider.playback).not.toHaveBeenCalled();
+  });
+
+  test("ignores a sourceUrl outside the SoundCloud allowlist", async () => {
+    const service = new CatalogService({
+      db: { getCatalogTrack: jest.fn(async () => null) },
+      provider: {
+        isConfigured: true,
+        mode: "public_web",
+        resolveUrl: jest.fn(),
+        playback: jest.fn(),
+      },
+      storage: { storageBytes: () => 0 },
+    });
+    service.providerConfigured = true;
+
+    await expect(
+      service.play("soundcloud_505", "user_1", {}, {
+        sourceUrl: "https://evil.example.com/a/track",
+      }),
+    ).resolves.toBeNull();
+    expect(service.provider.resolveUrl).not.toHaveBeenCalled();
   });
 
   test("contains worker failures and schedules a bounded retry", async () => {

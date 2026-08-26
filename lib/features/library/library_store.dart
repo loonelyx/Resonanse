@@ -59,7 +59,9 @@ class SqliteLibraryStore implements LibraryStore {
         version: schemaVersion,
         onConfigure: (Database db) async {
           await db.execute('PRAGMA foreign_keys = ON');
-          await db.execute('PRAGMA journal_mode = WAL');
+          // journal_mode returns the resulting mode, and the Android binding
+          // refuses a statement with a result set through execute().
+          await db.rawQuery('PRAGMA journal_mode = WAL');
         },
         onCreate: (Database db, int version) async {
           await db.execute('''

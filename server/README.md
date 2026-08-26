@@ -23,8 +23,10 @@ npm ci
 npm start
 ```
 
-В development/test catalog master switch включён, но public-web provider по
-умолчанию выключен. Production код также fail-closed без явных switches;
+В development catalog master switch и public-web provider включены, чтобы
+локальный SoundCloud-поиск работал сразу после `npm start`. В test provider
+выключен для детерминированности, а production остаётся fail-closed без явных
+switches. Явный `SOUNDCLOUD_PUBLIC_WEB_ENABLED=false` отключает dev-default;
 owner-risk env устанавливает `RESONANSE_CATALOG_ENABLED=true` и
 `SOUNDCLOUD_PUBLIC_WEB_ENABLED=true`. Официальный API зарегистрированного
 приложения вместо public-web требует обе переменные:
@@ -339,7 +341,7 @@ Production использует `synchronous=FULL`; каждое transaction con
 | `RESONANSE_CATALOG_ENABLED` | dev `true`; prod `false` | Master switch catalog API/worker/media |
 | `SOUNDCLOUD_CLIENT_ID` | пусто | Client ID зарегистрированного SoundCloud app |
 | `SOUNDCLOUD_CLIENT_SECRET` | пусто | Client secret SoundCloud, только на сервере |
-| `SOUNDCLOUD_PUBLIC_WEB_ENABLED` | `false` | Явно разрешить public-web bootstrap |
+| `SOUNDCLOUD_PUBLIC_WEB_ENABLED` | dev `true`; test/prod `false` | Управление public-web bootstrap |
 | `RESONANSE_YTDLP_ENABLED` | `false` | Включить внешний SoundCloud resolve/playback fallback |
 | `YTDLP_PATH` | `yt-dlp` из `PATH` | Абсолютный путь к reviewed external executable |
 | `YTDLP_TIMEOUT_MS` | `30000` | Таймаут одного metadata-only resolve, 5–120 секунд |
@@ -422,7 +424,7 @@ npm run licenses:report
 npm run release:gate
 ```
 
-Текущее состояние на 4 августа 2026 года: 177/177 тестов в 23 suites; coverage
+Текущее состояние на 5 августа 2026 года: 178/178 тестов в 23 suites; coverage
 81,14% lines / 65,83% branches / 85,89% functions; `npm audit --audit-level=high`
 сообщает 0 известных уязвимостей. License inventory содержит 557 package records,
 из которых metadata двух пакетов требует ручного уточнения. Интеграционные тесты покрывают legacy upgrade,

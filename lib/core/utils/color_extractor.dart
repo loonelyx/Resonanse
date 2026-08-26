@@ -206,9 +206,16 @@ class ColorExtractor {
     // actual display palette. Keeping the raw clusters as secondary candidates
     // preserves light/dark shades on monochromatic covers and coloured details
     // on photographic artwork.
+    final _PaletteCluster base = _selectBackgroundBase(candidates);
+    final List<_PaletteCluster> orderedCandidates = <_PaletteCluster>[
+      base,
+      ...candidates.where(
+        (_PaletteCluster cluster) => !identical(cluster, base),
+      ),
+    ];
     final List<_PaletteCluster> selected = _selectDisplayClusters(
-      dominant: candidates.first,
-      families: candidates,
+      dominant: base,
+      families: orderedCandidates,
       rawClusters: rawClusters,
       requestedColors: requestedColors,
       totalWeight: totalWeight,
@@ -231,6 +238,32 @@ class ColorExtractor {
   }
 
   static const double _displayDuplicateDistance = 0.035;
+  static const double _baseChromaticCoverageRatio = 0.5;
+
+  /// A near-neutral region often covers more of a photograph than its subject
+  /// while carrying no colour at all. The shader routes low-chroma input into
+  /// its neutral branch, so making such a cluster the background base throws
+  /// away the only colour the cover has and renders a flat grey field. When a
+  /// chromatic cluster covers a comparable area it describes the artwork far
+  /// better and becomes the base. A neutral that genuinely dominates still
+  /// wins: a white or black cover has to stay white or black.
+  static _PaletteCluster _selectBackgroundBase(
+    List<_PaletteCluster> candidates,
+  ) {
+    final _PaletteCluster largest = candidates.first;
+    if (largest.lab.chroma >= _neutralChromaThreshold) return largest;
+
+    // Candidates are ordered by coverage, so the first chromatic entry is also
+    // the largest chromatic one.
+    for (final _PaletteCluster candidate in candidates.skip(1)) {
+      if (candidate.lab.chroma < _neutralChromaThreshold) continue;
+      if (candidate.weight >= largest.weight * _baseChromaticCoverageRatio) {
+        return candidate;
+      }
+      break;
+    }
+    return largest;
+  }
 
   static List<_PaletteCluster> _selectDisplayClusters({
     required _PaletteCluster dominant,
@@ -306,6 +339,7 @@ class ColorExtractor {
 
   static const double _nearClusterDistance = 0.05;
   static const double _neutralChromaThreshold = 0.035;
+  static const double _chromaRetentionRatio = 0.72;
   static const double _familyHueDistance = 24;
   static const double _familyLightnessDistance = 0.38;
   static const double _familyChromaDistance = 0.12;
@@ -327,6 +361,7 @@ class ColorExtractor {
           if (!_belongToSameFamily(merged[first].lab, merged[second].lab)) {
             continue;
           }
+          if (_cancelsChroma(merged[first], merged[second])) continue;
           final double distance = merged[first].lab.distanceTo(
             merged[second].lab,
           );
@@ -350,9 +385,17 @@ class ColorExtractor {
     return merged;
   }
 
-  static bool _belongToSameFamily(_Oklab first, _Oklab second) {
-    if (first.distanceTo(second) <= _nearClusterDistance) return true;
+  /// Averaging in Oklab is a straight line through the colour solid, so two
+  /// saturated clusters can land on a far less saturated midpoint. Merging
+  /// them would report a washed-out colour that is in the artwork nowhere, and
+  /// repeated merges chain that drift into grey.
+  static bool _cancelsChroma(_PaletteCluster first, _PaletteCluster second) {
+    final _PaletteCluster candidate = _mergeClusters(first, second);
+    final double weaker = math.min(first.lab.chroma, second.lab.chroma);
+    return candidate.lab.chroma < weaker * _chromaRetentionRatio;
+  }
 
+  static bool _belongToSameFamily(_Oklab first, _Oklab second) {
     final bool firstNeutral = first.chroma < _neutralChromaThreshold;
     final bool secondNeutral = second.chroma < _neutralChromaThreshold;
     if (firstNeutral || secondNeutral) {
@@ -361,8 +404,16 @@ class ColorExtractor {
           (first.lightness - second.lightness).abs() <= 0.16;
     }
 
-    return first.hueDistanceTo(second) <= _familyHueDistance &&
-        (first.lightness - second.lightness).abs() <=
+    // Two chromatic clusters must share a hue before anything else is checked.
+    // Euclidean proximity alone is not a family: near the neutral axis a small
+    // radius spans the whole hue wheel, so a photograph merges neighbour to
+    // neighbour until the averaged centroid cancels its own chroma and the
+    // artwork collapses into flat grey.
+    if (first.hueDistanceTo(second) > _familyHueDistance) return false;
+
+    if (first.distanceTo(second) <= _nearClusterDistance) return true;
+
+    return (first.lightness - second.lightness).abs() <=
             _familyLightnessDistance &&
         (first.chroma - second.chroma).abs() <= _familyChromaDistance;
   }

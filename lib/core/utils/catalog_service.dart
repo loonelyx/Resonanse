@@ -100,7 +100,7 @@ class CatalogService {
   }) async {
     if (serverConnected || !directSoundCloudEnabled) {
       try {
-        return await _playFromServer(catalogId);
+        return await _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
       } catch (_) {
         if (!directSoundCloudEnabled) rethrow;
       }
@@ -121,7 +121,7 @@ class CatalogService {
     } catch (directError) {
       if (serverConnected) {
         try {
-          return await _playFromServer(catalogId);
+          return await _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
         } catch (_) {
           // The direct SoundCloud error is more useful than a secondary server
           // miss when the server has not seen this discovery yet.
@@ -131,10 +131,19 @@ class CatalogService {
     }
   }
 
-  static Future<CatalogPlayback> _playFromServer(String catalogId) async {
+  /// [sourceUrl] lets the server re-resolve a search result whose short-lived
+  /// discovery entry has already expired, instead of answering "сначала найдите
+  /// трек через поиск" for a track the listener can still see on screen.
+  static Future<CatalogPlayback> _playFromServer(
+    String catalogId, {
+    String? sourceUrl,
+  }) async {
+    final String permalink = sourceUrl?.trim() ?? '';
     final response = await ResonanseApiClient.postJson(
       '/catalog/tracks/${Uri.encodeComponent(catalogId)}/play',
-      const <String, dynamic>{},
+      <String, dynamic>{
+        if (_isSoundCloudUrl(permalink)) 'sourceUrl': permalink,
+      },
     );
     final Map<String, dynamic> payload = _decode(response.body);
     if (response.statusCode != 200) throw Exception(_error(payload));

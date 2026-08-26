@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -15,6 +16,18 @@ bool _containsColorCloseTo(
         ((color.b - expected.b).abs() * 255 <= delta);
   });
 }
+
+/// The chroma `shaders/background.frag` measures in `toneArtworkColor`. Below
+/// its `smoothstep(0.035, 0.16, chroma)` lower edge a colour is drawn through
+/// the neutral branch, so the background renders as flat grey no matter which
+/// hue the extractor reported.
+double _shaderChroma(Color color) {
+  final double maximum = math.max(color.r, math.max(color.g, color.b));
+  final double minimum = math.min(color.r, math.min(color.g, color.b));
+  return maximum - minimum;
+}
+
+const double _shaderNeutralChroma = 0.035;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -189,6 +202,64 @@ void main() {
 
       expect(palette.first, const Color(0xFF242424));
       expect(_containsColorCloseTo(palette, Colors.white), isFalse);
+    });
+
+    test('keeps a photographic cover chromatic instead of collapsing to grey', () {
+      // Regression for covers whose regions sit on opposite sides of the
+      // neutral axis: a dark pink drape, black shadow and a skin midtone. Every
+      // pair is within a small Oklab radius, so distance-only family merging
+      // chained them together, the averaged centroid cancelled its own a/b and
+      // the shader drew a flat grey field.
+      final ArtworkPalette palette =
+          ColorExtractor.extractPaletteForTesting(<Color>[
+            ...List<Color>.filled(34, const Color(0xFF7A2B45)),
+            ...List<Color>.filled(30, const Color(0xFF141014)),
+            ...List<Color>.filled(22, const Color(0xFF6E4A3C)),
+            ...List<Color>.filled(14, const Color(0xFF2A3348)),
+          ]);
+
+      expect(
+        _shaderChroma(palette.dominant),
+        greaterThan(_shaderNeutralChroma),
+        reason: 'the shader would route a lower chroma into its neutral branch',
+      );
+      expect(palette.secondaryInfluence, greaterThan(0));
+    });
+
+    test('does not build the background on a near-neutral photo backdrop', () {
+      // A bright neutral backdrop can cover more area than the subject while
+      // carrying no colour. Basing the field on it discards the only colour the
+      // cover has, so a comparably large chromatic region takes the base.
+      final ArtworkPalette palette =
+          ColorExtractor.extractPaletteForTesting(<Color>[
+            ...List<Color>.filled(45, const Color(0xFFE8E7E9)),
+            ...List<Color>.filled(40, const Color(0xFFC2416B)),
+            ...List<Color>.filled(15, const Color(0xFF1B1B1D)),
+          ]);
+
+      expect(_shaderChroma(palette.dominant), greaterThan(_shaderNeutralChroma));
+      expect(
+        HSLColor.fromColor(palette.dominant).hue,
+        inInclusiveRange(320, 360),
+      );
+    });
+
+    test('fills every shader slot with a distinct colour when one exists', () {
+      // Slot padding repeats the dominant when a cover collapses into a single
+      // family, which zeroes both influences and leaves the field single-toned.
+      final ArtworkPalette palette =
+          ColorExtractor.extractPaletteForTesting(<Color>[
+            ...List<Color>.filled(40, const Color(0xFF8C2F4A)),
+            ...List<Color>.filled(32, const Color(0xFF25566B)),
+            ...List<Color>.filled(28, const Color(0xFF8F7A2C)),
+          ]);
+
+      expect(palette.secondaryInfluence, greaterThan(0));
+      expect(palette.tertiaryInfluence, greaterThan(0));
+      final Set<int> hues = palette.colors
+          .map((Color color) => (HSLColor.fromColor(color).hue / 30).floor())
+          .toSet();
+      expect(hues.length, 3);
     });
 
     test('neutral grey remains neutral and is not artificially coloured', () {

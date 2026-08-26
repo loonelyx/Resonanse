@@ -1,6 +1,6 @@
 # Resonanse — полный технический, продуктовый и security-аудит
 
-> Дата среза: 4 августа 2026 года
+> Дата среза: 5 августа 2026 года
 > Объект: текущее рабочее дерево, включая незакоммиченные файлы
 > Основной продуктовый приоритет: Android APK, прямое распространение через авторский Telegram-канал
 > Версия приложения: `1.0.0+6`, protocol version `1`
@@ -10,9 +10,9 @@
 
 Resonanse — содержательная Android-first система: локальная SQLite-медиатека и
 фоновый плеер, recovery-аккаунты, публичные/приватные комнаты, WebSocket-чат и
-синхронизация, загрузка аудио и default-off SoundCloud ingest, явно включённый в
+синхронизация, загрузка аудио и production-default-off SoundCloud ingest, явно включённый в
 production template по решению владельца.
-Текущий срез проходит analyzer, 242 Flutter и 177 server tests; dependency audit
+Текущий срез проходит analyzer, 242 Flutter и 178 server tests; dependency audit
 чист. Из 70 исходных пунктов закрыты 68. Помимо всех P1 устранены logging,
 contracts, deployment baseline, локальная SQLite, Android privacy/lifecycle и
 typed-error риски. Для P2-27 технически готовы consent/export/erasure/block/report/
@@ -112,7 +112,7 @@ endpoint, production operations drill, real-device soak и security review.
 | Flutter tests | 242/242, 38 файлов |
 | Flutter coverage | 5137/8567 unique source lines = 59,96% |
 | ESLint | 0 проблем |
-| Jest | 177/177, 23 suites |
+| Jest | 178/178, 23 suites |
 | Server statements | 77,79% |
 | Server lines | 81,14% |
 | Server functions | 85,89% |
@@ -866,7 +866,8 @@ data-rights/moderation/takedown runbooks и fail-closed release gate.
 проверенные оператором внешние binaries из `PATH`/`FFMPEG_PATH`/`FFPROBE_PATH`.
 Production master switch `RESONANSE_CATALOG_ENABLED` по умолчанию false: worker
 не стартует, catalog API возвращает `catalog_disabled`, media route закрыт;
-public-web provider также default false. Добавлены third-party notices, 557-row
+public-web provider включён по умолчанию только в development; test/production
+остаются default false. Добавлены third-party notices, 557-row
 license inventory и отдельный `CONTENT_LEGAL_APPROVAL.json`/release gate.
 Дополнительно внедрён default-off external yt-dlp fallback: только metadata-only
 SoundCloud permalink resolve, фиксированные CLI arguments, bounded stdout/timeout,
@@ -1198,7 +1199,7 @@ bootstrap, selective progress, bounded provider HTTP и typed rooms API.
 
 ### 16.2 Server
 
-177 tests/23 suites покрывают auth, validation, security, sync, schema v6 migrations,
+178 tests/23 suites покрывают auth, validation, security, sync, schema v6 migrations,
 transaction isolation, status, catalog, HTTP/WS, leadership/ordering и upload
 admission/probing, media egress admission, account erasure, catalog error boundary
 и fail-closed room persistence, persistent throttling, atomic invite redemption,
@@ -1287,7 +1288,7 @@ Major upgrades требуют platform/device regression, особенно permi
 Обнаруженные несоответствия:
 
 - старый `AUDIT.md` утверждал 97 Flutter и 65 server tests; исходный повторный
-  срез дал 150/87, текущий remediation-срез — 242/177;
+  срез дал 150/87, текущий remediation-срез — 242/178;
 - старое Flutter coverage 16,96%; текущий показатель 59,96%;
 - старый аудит утверждал, что room race/invariant исправлен; воспроизведение доказало обратное;
 - README обещал iOS/Windows/macOS/Linux и iOS CI; фактически Android workflow;

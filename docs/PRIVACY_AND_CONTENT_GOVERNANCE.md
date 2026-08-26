@@ -15,7 +15,8 @@
 - отдельный moderation token, статусы решений и временная suspension;
 - 90/365-day report cleanup, удаление chat вместе с комнатой, 100-message cap;
 - redaction evidence/comment при удалении связанного аккаунта;
-- catalog public-web/yt-dlp default-off и отсутствие bundled yt-dlp/FFmpeg/FFprobe binaries.
+- production catalog/public-web и yt-dlp default-off, отсутствие bundled
+  yt-dlp/FFmpeg/FFprobe binaries.
 
 ## Обязательные решения владельца
 

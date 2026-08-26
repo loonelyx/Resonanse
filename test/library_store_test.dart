@@ -5,6 +5,87 @@ import 'package:resonanse/features/library/library_store.dart';
 import 'package:resonanse/features/library/models/track.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+/// A [DatabaseFactory] whose [Database]s reject row-returning statements
+/// through [Database.execute], mirroring the Android sqflite binding. The
+/// Android handler refuses statements with a result set from `execute()`:
+///
+///     Queries can be performed using SQLiteDatabase query or rawQuery methods
+///     only.
+///
+/// The ffi backend used by `flutter test` accepts them, so the real store
+/// would not catch a regression against the Android binding.
+class AndroidStyleDatabaseFactory implements DatabaseFactory {
+  AndroidStyleDatabaseFactory(this._delegate);
+
+  final DatabaseFactory _delegate;
+
+  @override
+  Future<Database> openDatabase(String path, {OpenDatabaseOptions? options}) {
+    return _delegate.openDatabase(path, options: _guardOptions(options));
+  }
+
+  @override
+  Future<String> getDatabasesPath() => _delegate.getDatabasesPath();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw NoSuchMethodError.withInvocation(this, invocation);
+
+  OpenDatabaseOptions? _guardOptions(OpenDatabaseOptions? options) {
+    if (options == null) return null;
+    final OnDatabaseConfigureFn? original = options.onConfigure;
+    if (original == null) return options;
+    return OpenDatabaseOptions(
+      version: options.version,
+      onConfigure: (Database db) async {
+        await original(_AndroidStyleDatabase(db));
+      },
+      onCreate: options.onCreate,
+      onUpgrade: options.onUpgrade,
+      onDowngrade: options.onDowngrade,
+      onOpen: options.onOpen,
+      readOnly: options.readOnly,
+    );
+  }
+}
+
+class _AndroidStyleDatabase implements Database {
+  _AndroidStyleDatabase(this._delegate);
+
+  final Database _delegate;
+
+  static final RegExp _rowReturningStatement = RegExp(
+    // PRAGMA journal_mode reports the resulting journal mode back to the
+    // caller. The Android binding only accepts statements without a result
+    // set here.
+    r'^\s*PRAGMA\s+journal_mode\b',
+    caseSensitive: false,
+  );
+
+  @override
+  Future<void> execute(String sql, [List<Object?>? arguments]) {
+    if (_rowReturningStatement.hasMatch(sql)) {
+      throw Exception(
+        'Queries can be performed using SQLiteDatabase query or rawQuery '
+        'methods only.',
+      );
+    }
+    return _delegate.execute(sql, arguments);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> rawQuery(
+    String sql, [
+    List<Object?>? arguments,
+  ]) {
+    return _delegate.rawQuery(sql, arguments);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw NoSuchMethodError.withInvocation(this, invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -133,4 +214,38 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+
+  test(
+    'opens the database even when the platform binding rejects row-returning '
+    'statements in onConfigure',
+    () async {
+      final Directory root = await Directory.systemTemp.createTemp(
+        'resonanse_library_store_android_',
+      );
+      final String databasePath = '${root.path}/library.sqlite3';
+      final SqliteLibraryStore store = SqliteLibraryStore(
+        factory: AndroidStyleDatabaseFactory(databaseFactoryFfi),
+        databasePath: databasePath,
+      );
+      try {
+        // Regression: PRAGMA journal_mode = WAL reports its resulting mode,
+        // so the Android sqflite binding refuses it through execute() and the
+        // whole store becomes unusable (every account call fails). Wrapping
+        // the ffi database reproduces that restriction in the test harness.
+        final Track track = Track(
+          id: 'regression',
+          title: 'Regression',
+          artist: 'Artist',
+          filePath: '/music/regression.mp3',
+        );
+        await store.upsertTrack('account-a', track);
+        final LibraryAccountData account = await store.loadAccount('account-a');
+        expect(account.exists, isTrue);
+        expect(account.tracks.single.id, 'regression');
+      } finally {
+        await store.close();
+        await root.delete(recursive: true);
+      }
+    },
+  );
 }

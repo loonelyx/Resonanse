@@ -133,11 +133,20 @@ function isPreviewOnly(track) {
   return transcodings.length > 0 && transcodings.every((item) => item?.snipped === true);
 }
 
+function defaultPublicWebEnabled(env = process.env) {
+  const configured = String(env.SOUNDCLOUD_PUBLIC_WEB_ENABLED || "")
+    .trim()
+    .toLowerCase();
+  if (configured) return configured === "true";
+  const nodeEnv = String(env.NODE_ENV || "").trim().toLowerCase();
+  return nodeEnv !== "production" && nodeEnv !== "test";
+}
+
 class SoundCloudProvider {
   constructor({
     clientId = process.env.SOUNDCLOUD_CLIENT_ID,
     clientSecret = process.env.SOUNDCLOUD_CLIENT_SECRET,
-    publicWebEnabled = process.env.SOUNDCLOUD_PUBLIC_WEB_ENABLED === "true",
+    publicWebEnabled = defaultPublicWebEnabled(),
     apiBase = DEFAULT_API_BASE,
     authBase = DEFAULT_AUTH_BASE,
     webBase = DEFAULT_WEB_BASE,
@@ -716,5 +725,6 @@ module.exports = {
   extractNextData,
   selectTranscoding,
   isPreviewOnly,
+  defaultPublicWebEnabled,
   cleanText,
 };
