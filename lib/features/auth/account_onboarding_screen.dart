@@ -141,8 +141,8 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
   bool _validatePasswordPair() {
     final String password = _passwordController.text;
     final String repeat = _repeatPasswordController.text;
-    final String? passwordError = password.length < 12
-        ? 'Минимум 12 символов'
+    final String? passwordError = password.length < 8
+        ? 'Минимум 8 символов'
         : password.length > 128
         ? 'Максимум 128 символов'
         : null;
@@ -561,7 +561,7 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
       decoration: InputDecoration(
         labelText: repeated ? 'Повторите пароль' : 'Пароль',
         errorText: repeated ? _repeatPasswordError : _passwordError,
-        helperText: repeated ? null : 'От 12 до 128 символов',
+        helperText: repeated ? null : 'От 8 до 128 символов',
         suffixIcon: IconButton(
           tooltip: obscure ? 'Показать пароль' : 'Скрыть пароль',
           onPressed: _isSubmitting

@@ -44,7 +44,7 @@ class ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadUserData() async {
-    _userId = AuthService.instance.userId;
+    _userId = AuthService.instance.accountId;
     _username = await getUsername();
     _nickname = await getNickname();
     if (mounted) {
@@ -162,10 +162,8 @@ class _ProfilePageState extends State<ProfilePage> {
     }
 
     // Есть изменения - сохраняем
-    final ProfileSaveResult saveResult = await saveServerProfile(
-      newUsername,
-      newNickname,
-    );
+    final ProfileSaveResult saveResult = await AuthService.instance
+        .updateProfile(newUsername, newNickname);
     if (saveResult != ProfileSaveResult.success) {
       if (mounted) {
         setState(
@@ -462,7 +460,7 @@ class _ProfilePageState extends State<ProfilePage> {
       );
       return;
     }
-    final String? deletedAccountId = AuthService.instance.userId;
+    final String? deletedAccountId = AuthService.instance.accountId;
     final LibraryController library = context.read<LibraryController>();
     final bool deleted = await AuthService.instance.deleteAccount(password);
     if (!mounted) return;

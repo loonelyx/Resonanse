@@ -116,10 +116,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_hydrateCatalogLibrary());
     });
+    AuthService.instance.addListener(_handleAuthSessionChanged);
+  }
+
+  void _handleAuthSessionChanged() {
+    if (AuthService.instance.hasRemoteSession) {
+      unawaited(_hydrateCatalogLibrary());
+    }
   }
 
   Future<void> _hydrateCatalogLibrary() async {
-    if (!AuthService.instance.isAuthenticated) return;
+    if (!AuthService.instance.hasRemoteSession) return;
     try {
       final library = context.read<LibraryController>();
       await library.initialize();
@@ -266,6 +273,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    AuthService.instance.removeListener(_handleAuthSessionChanged);
     _colorTicker.dispose();
     _playerChromeController.dispose();
     _colorFrame.dispose();

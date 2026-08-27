@@ -714,7 +714,7 @@ SQLite buckets по HMAC(username) и HMAC(client IP); raw identity/IP не хр
 `auth_rate_limited` возвращаются при блокировке, успешный login/recovery очищает
 identity bucket. Process-local Express limiter сохранён как быстрый первый слой;
 live edge/WAF/DDoS shaping всё ещё operations gate, но больше не единственный
-контроль. Account password policy отделена от room password: 12–128 символов,
+контроль. Account password policy отделена от room password: 8–128 символов,
 NFKC-normalized common-password denylist и прежний SHA-256 prehash+bcrypt.
 Два signup bcrypt выполняются последовательно, не занимая два libuv worker одновременно.
 

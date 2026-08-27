@@ -18,6 +18,7 @@ dependencies:
   just_audio_background: 0.0.1-beta.17
   http: ^1.2.2
   http_parser: ^4.1.2
+  crypto: ^3.0.7
   file_selector: ^1.0.3
   adaptive_platform_ui: ^0.1.104
   shared_preferences: ^2.3.2

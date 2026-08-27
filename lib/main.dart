@@ -84,8 +84,10 @@ Widget _buildReadyApplication(BuildContext context) {
           final BackendStatusService service = BackendStatusService();
           service.addListener(() {
             CatalogService.updateServerConnection(service.isConnected);
+            AuthService.instance.updateServerConnection(service.isConnected);
           });
           CatalogService.updateServerConnection(service.isConnected);
+          AuthService.instance.updateServerConnection(service.isConnected);
           service.startMonitoring();
           return service;
         },
@@ -94,7 +96,7 @@ Widget _buildReadyApplication(BuildContext context) {
       ChangeNotifierProvider<LibraryController>(
         create: (_) {
           final LibraryController controller = LibraryController(
-            accountId: AuthService.instance.userId,
+            accountId: AuthService.instance.accountId,
           );
           AudioPlayerService.instance.setLibraryController(controller);
           unawaited(_initializeLibraryCatalogSync(controller));

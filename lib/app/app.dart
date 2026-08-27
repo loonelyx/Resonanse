@@ -308,7 +308,7 @@ class _UsernameGateState extends State<UsernameGate>
       await AudioPlayerService.instance.stop();
     }
     await libraryController.switchAccount(
-      authenticated ? AuthService.instance.userId : null,
+      authenticated ? AuthService.instance.accountId : null,
     );
     if (!mounted) {
       _checkInFlight = false;
@@ -342,7 +342,7 @@ class _UsernameGateState extends State<UsernameGate>
   Future<void> _activateAuthenticatedAccount() async {
     if (!mounted) return;
     await context.read<LibraryController>().switchAccount(
-      AuthService.instance.userId,
+      AuthService.instance.accountId,
     );
     if (!mounted) return;
     setState(() {

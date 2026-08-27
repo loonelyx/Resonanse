@@ -89,6 +89,26 @@ describe('HTTP authentication', () => {
     }
   });
 
+  test('accepts an eight-character account password', async () => {
+    const password = 'mix8pass';
+    const ownershipKey = 'e'.repeat(43);
+    const username = uniqueUsername('eight');
+    const signup = await request(app).post('/auth/signup').set(headers).send({
+      username,
+      nickname: 'Eight',
+      password,
+      ownershipKey,
+      policyAccepted: true,
+      acceptedPolicyVersion: '2026-08-03',
+    });
+    expect(signup.status).toBe(201);
+
+    const login = await request(app).post('/auth/login').set(headers)
+      .send({ username, password });
+    expect(login.status).toBe(200);
+    expect(login.body.userId).toBe(signup.body.userId);
+  });
+
   test('requires explicit acceptance of the current governance documents', async () => {
     const response = await request(app).post('/auth/signup').set(headers).send({
       username: uniqueUsername('policy'),

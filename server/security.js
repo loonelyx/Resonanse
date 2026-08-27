@@ -65,19 +65,22 @@ function validatePassword(password) {
   return { valid: true };
 }
 
-// Account credentials have a stronger policy than optional room passwords.
+// Account credentials use the same minimum as room passwords while keeping
+// the stricter compromised-password and maximum-length checks below.
 // This local denylist is deliberately small and deterministic; production
 // signup is invite-only/disabled, so no external breach API is placed on the
 // authentication availability path.
 function validateAccountPassword(password) {
   const basic = validatePassword(password);
-  if (!basic.valid) return basic;
-  if (password.length < 12) {
-    return {
-      valid: false,
-      code: 'password_too_short',
-      error: 'Пароль аккаунта должен содержать минимум 12 символов',
-    };
+  if (!basic.valid) {
+    if (typeof password === 'string' && password.length < 8) {
+      return {
+        valid: false,
+        code: 'password_too_short',
+        error: 'Пароль аккаунта должен содержать минимум 8 символов',
+      };
+    }
+    return basic;
   }
   const normalized = password.normalize('NFKC').trim().toLowerCase();
   if (compromisedAccountPasswords.has(normalized)) {

@@ -111,7 +111,7 @@ x-resonanse-protocol: 1
 
 - Каждый аккаунт создаётся атомарно с уникальным username и обязательным
   паролем; passwordless/legacy-регистрации в API нет.
-- Account password должен содержать 12–128 символов и не входить в локальный
+- Account password должен содержать 8–128 символов и не входить в локальный
   common-password denylist. Перед bcrypt по-прежнему используется SHA-256 prehash.
 - Dev signup по умолчанию `public`. Production default — `disabled`; production
   `public` fail-fast запрещён. Режим `invite` требует 24–256-символьный код,

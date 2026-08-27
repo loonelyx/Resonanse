@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 
 import 'package:resonanse/core/utils/auth_service.dart';
+import 'package:resonanse/core/utils/local_auth_store.dart';
 import 'package:resonanse/core/utils/resonanse_api_client.dart';
 import 'package:resonanse/core/utils/user_utils.dart';
 
@@ -20,6 +21,7 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     secureValues.clear();
     ResonanseApiClient.debugPostJsonHandler = null;
+    AuthService.instance.updateServerConnection(false);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (MethodCall call) async {
           switch (call.method) {
@@ -167,6 +169,7 @@ void main() {
           );
         };
 
+    AuthService.instance.updateServerConnection(true);
     final AuthenticationResult result = await AuthService.instance.signUp(
       'Invited_User',
       'Invited',
@@ -174,6 +177,7 @@ void main() {
       policyAccepted: true,
       inviteCode: '  one-time-invite-code  ',
     );
+    await AuthService.instance.synchronizePendingAccount();
 
     expect(result, AuthenticationResult.success);
     expect(AuthService.instance.userId, 'signup-user');
@@ -188,6 +192,254 @@ void main() {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('userId'), isNull);
     expect(secureValues['auth_user_id'], 'signup-user');
+  });
+
+  test('offline signup creates an authenticated local-only session', () async {
+    int serverRequests = 0;
+    ResonanseApiClient.debugPostJsonHandler =
+        (
+          String path,
+          Map<String, dynamic> body, {
+          Map<String, String>? headers,
+          required bool skipAuth,
+          required String method,
+        }) async {
+          serverRequests += 1;
+          return http.Response('{}', 503);
+        };
+
+    final AuthenticationResult result = await AuthService.instance.signUp(
+      'Offline_User',
+      'Без сервера',
+      'password8',
+      policyAccepted: true,
+    );
+
+    expect(result, AuthenticationResult.success);
+    expect(AuthService.instance.isAuthenticated, isTrue);
+    expect(AuthService.instance.hasRemoteSession, isFalse);
+    expect(AuthService.instance.userId, isNull);
+    expect(AuthService.instance.accountId, startsWith('local_'));
+    expect(AuthService.instance.authHeader, isNull);
+    expect(ResonanseApiClient.baseHeaders(), isNot(contains('Authorization')));
+    expect(serverRequests, 0);
+    expect(await getUsername(), 'offline_user');
+    expect(await getNickname(), 'Без сервера');
+  });
+
+  test('saved local account logs in offline after logout', () async {
+    expect(
+      await AuthService.instance.signUp(
+        'saved_user',
+        'Сохранённый',
+        'password8',
+        policyAccepted: true,
+      ),
+      AuthenticationResult.success,
+    );
+    final String? localId = AuthService.instance.accountId;
+
+    await AuthService.instance.logout();
+    await AuthService.instance.load();
+    expect(AuthService.instance.isAuthenticated, isFalse);
+    expect(AuthService.instance.accountId, localId);
+
+    expect(
+      await AuthService.instance.login('SAVED_USER', 'password8'),
+      AuthenticationResult.success,
+    );
+    expect(AuthService.instance.isAuthenticated, isTrue);
+    expect(AuthService.instance.accountId, localId);
+    expect(AuthService.instance.userId, isNull);
+  });
+
+  test('load restores the active local session after an app restart', () async {
+    await AuthService.instance.signUp(
+      'restart_user',
+      'Restart',
+      'password8',
+      policyAccepted: true,
+    );
+    final String? localId = AuthService.instance.accountId;
+
+    await AuthService.instance.load();
+
+    expect(
+      await AuthService.instance.resumeSession(),
+      AuthenticationResult.success,
+    );
+    expect(AuthService.instance.accountId, localId);
+    expect(AuthService.instance.isAuthenticated, isTrue);
+    expect(AuthService.instance.hasRemoteSession, isFalse);
+  });
+
+  test('offline local login rejects an incorrect password', () async {
+    await AuthService.instance.signUp(
+      'password_user',
+      'Password',
+      'password8',
+      policyAccepted: true,
+    );
+    await AuthService.instance.logout();
+
+    expect(
+      await AuthService.instance.login('password_user', 'incorrect8'),
+      AuthenticationResult.invalidCredentials,
+    );
+    expect(AuthService.instance.isAuthenticated, isFalse);
+  });
+
+  test('normalized username cannot create a second local account', () async {
+    await AuthService.instance.signUp(
+      'Case_User',
+      'Original',
+      'password8',
+      policyAccepted: true,
+    );
+    final String? originalId = AuthService.instance.accountId;
+
+    expect(
+      await AuthService.instance.signUp(
+        '@CASE_USER',
+        'Replacement',
+        'different8',
+        policyAccepted: true,
+      ),
+      AuthenticationResult.usernameTaken,
+    );
+    expect(AuthService.instance.accountId, originalId);
+    expect(await getNickname(), 'Original');
+    expect((await LocalAuthStore.all()), hasLength(1));
+  });
+
+  test('pending account synchronizes after the server reconnects', () async {
+    await AuthService.instance.signUp(
+      'pending_user',
+      'Pending',
+      'password8',
+      policyAccepted: true,
+    );
+    final String? localId = AuthService.instance.accountId;
+    int signupRequests = 0;
+    ResonanseApiClient.debugPostJsonHandler =
+        (
+          String path,
+          Map<String, dynamic> body, {
+          Map<String, String>? headers,
+          required bool skipAuth,
+          required String method,
+        }) async {
+          expect(path, '/auth/signup');
+          expect(body['username'], 'pending_user');
+          expect(body['password'], 'password8');
+          signupRequests += 1;
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'token': 'remote-token',
+              'userId': 'remote-user-id',
+              'username': 'pending_user',
+              'nickname': 'Pending',
+            }),
+            201,
+          );
+        };
+
+    AuthService.instance.updateServerConnection(true);
+    await AuthService.instance.synchronizePendingAccount();
+
+    expect(signupRequests, 1);
+    expect(AuthService.instance.accountId, localId);
+    expect(AuthService.instance.userId, 'remote-user-id');
+    expect(AuthService.instance.hasRemoteSession, isTrue);
+    expect(AuthService.instance.syncState, LocalAccountSyncState.synced);
+    expect(AuthService.instance.authHeader, 'Bearer remote-token');
+  });
+
+  test('server username conflict preserves the local account', () async {
+    await AuthService.instance.signUp(
+      'conflict_user',
+      'Local nickname',
+      'password8',
+      policyAccepted: true,
+    );
+    final String? localId = AuthService.instance.accountId;
+    ResonanseApiClient.debugPostJsonHandler =
+        (
+          String path,
+          Map<String, dynamic> body, {
+          Map<String, String>? headers,
+          required bool skipAuth,
+          required String method,
+        }) async {
+          if (path == '/auth/signup') {
+            return http.Response(
+              jsonEncode(<String, dynamic>{
+                'code': 'username_taken',
+                'error': 'taken',
+              }),
+              409,
+            );
+          }
+          expect(path, '/auth/login');
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'code': 'invalid_credentials',
+              'error': 'invalid',
+            }),
+            401,
+          );
+        };
+
+    AuthService.instance.updateServerConnection(true);
+    await AuthService.instance.synchronizePendingAccount();
+
+    expect(AuthService.instance.isAuthenticated, isTrue);
+    expect(AuthService.instance.accountId, localId);
+    expect(AuthService.instance.userId, isNull);
+    expect(AuthService.instance.syncState, LocalAccountSyncState.conflict);
+    expect(await getUsername(), 'conflict_user');
+    expect(await getNickname(), 'Local nickname');
+  });
+
+  test('profile changes are stored locally while offline', () async {
+    await AuthService.instance.signUp(
+      'profile_local',
+      'Before',
+      'password8',
+      policyAccepted: true,
+    );
+
+    expect(
+      await AuthService.instance.updateProfile('Profile_Renamed', 'After'),
+      ProfileSaveResult.success,
+    );
+    expect(await getUsername(), 'profile_renamed');
+    expect(await getNickname(), 'After');
+    expect(AuthService.instance.isAuthenticated, isTrue);
+    expect(AuthService.instance.hasRemoteSession, isFalse);
+  });
+
+  test('password length eight is accepted and seven is rejected', () async {
+    expect(
+      await AuthService.instance.signUp(
+        'short_password',
+        'Short',
+        '1234567',
+        policyAccepted: true,
+      ),
+      AuthenticationResult.rejected,
+    );
+    expect(await LocalAuthStore.all(), isEmpty);
+
+    expect(
+      await AuthService.instance.signUp(
+        'valid_password',
+        'Valid',
+        '12345678',
+        policyAccepted: true,
+      ),
+      AuthenticationResult.success,
+    );
   });
 
   test('validates and stores an imported recovery key securely', () async {

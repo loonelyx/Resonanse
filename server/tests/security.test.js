@@ -59,12 +59,12 @@ describe('security', () => {
   });
 
   describe('validateAccountPassword', () => {
-    test('requires at least 12 characters for an account', () => {
-      expect(security.validateAccountPassword('strong-pass')).toMatchObject({
+    test('requires at least 8 characters for an account', () => {
+      expect(security.validateAccountPassword('1234567')).toMatchObject({
         valid: false,
         code: 'password_too_short',
       });
-      expect(security.validateAccountPassword('strong-password')).toEqual({ valid: true });
+      expect(security.validateAccountPassword('strong-pass')).toEqual({ valid: true });
     });
 
     test('rejects a normalized compromised password', () => {

@@ -164,6 +164,7 @@ class RoomsScreenState extends State<RoomsScreen> {
   @override
   void initState() {
     super.initState();
+    AuthService.instance.addListener(_handleAuthSessionChanged);
     _roomsApi = widget.roomsApi ?? RoomsApi();
     if (widget.roomsApi == null) {
       _initUser();
@@ -173,10 +174,28 @@ class RoomsScreenState extends State<RoomsScreen> {
     }
     // Автообновление комнат каждую минуту
     _autoRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) {
+      if (mounted && (_userId != null || widget.roomsApi != null)) {
         _loadRooms(silent: true);
       }
     });
+  }
+
+  void _handleAuthSessionChanged() {
+    unawaited(_refreshAuthenticatedUser());
+  }
+
+  Future<void> _refreshAuthenticatedUser() async {
+    final String? remoteUserId = AuthService.instance.userId;
+    final String? username = await getUsername();
+    final String? nickname = await getNickname();
+    if (!mounted) return;
+    final bool gainedRemoteSession = _userId == null && remoteUserId != null;
+    setState(() {
+      _userId = remoteUserId;
+      _username = username;
+      _nickname = nickname;
+    });
+    if (gainedRemoteSession) unawaited(_loadRooms());
   }
 
   Future<void> _initUser() async {
@@ -200,6 +219,7 @@ class RoomsScreenState extends State<RoomsScreen> {
 
   @override
   void dispose() {
+    AuthService.instance.removeListener(_handleAuthSessionChanged);
     _autoRefreshTimer?.cancel();
     _emptyStateMessageTimer?.cancel();
     super.dispose();
@@ -240,6 +260,18 @@ class RoomsScreenState extends State<RoomsScreen> {
   static const String _kDefaultTrackLabel = 'Ничего не играет';
 
   Future<void> _loadRooms({bool silent = false}) async {
+    if (widget.roomsApi == null && AuthService.instance.userId == null) {
+      if (mounted) {
+        setState(() {
+          _rooms = <RoomSummary>[];
+          _roomsError = null;
+          _hasLoadedRooms = true;
+          _isInitialLoading = false;
+          _isRefreshing = false;
+        });
+      }
+      return;
+    }
     final int requestId = ++_roomsRequestId;
     if (!silent && mounted) {
       setState(() {

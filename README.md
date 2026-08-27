@@ -562,7 +562,7 @@ flutter build apk --profile \
 - release требует HTTPS/WSS;
 - access token не передаётся в WS URL;
 - одноразовый WS ticket содержит 256 бит случайности и живёт 60 секунд;
-- account passwords: 12–128 символов, local common-password denylist и SHA-256 prehash + bcrypt;
+- account passwords: 8–128 символов, local common-password denylist и SHA-256 prehash + bcrypt;
 - signup/login/recovery имеют persistent HMAC-keyed SQLite buckets без raw username/IP;
 - production signup fail closed: только `disabled` или атомарный one-time `invite`;
 - SQL values параметризованы;

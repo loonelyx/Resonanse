@@ -107,7 +107,7 @@ void main() {
   });
 
   testWidgets(
-    'account password shorter than 12 characters is rejected locally',
+    'account password shorter than 8 characters is rejected locally',
     (WidgetTester tester) async {
       int requests = 0;
       await pumpOnboarding(
@@ -119,18 +119,15 @@ void main() {
       );
       expect(find.byKey(const Key('auth_invite_code')), findsOneWidget);
       await enterSignUpDetails(tester);
-      await tester.enterText(
-        find.byKey(const Key('auth_password')),
-        'strong-pass',
-      );
+      await tester.enterText(find.byKey(const Key('auth_password')), 'short-7');
       await tester.enterText(
         find.byKey(const Key('auth_password_repeat')),
-        'strong-pass',
+        'short-7',
       );
       await tester.tap(find.text('Создать аккаунт'));
       await tester.pump();
 
-      expect(find.text('Минимум 12 символов'), findsOneWidget);
+      expect(find.text('Минимум 8 символов'), findsOneWidget);
       expect(requests, 0);
     },
   );
