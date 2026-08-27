@@ -246,16 +246,23 @@ flutter run \
 ipconfig
 
 flutter build apk --profile `
+  --target-platform android-arm,android-arm64,android-x64 `
+  --dart-define=RESONANSE_ENABLE_DIRECT_SOUNDCLOUD=true `
   --dart-define=API_BASE_URL=http://192.168.0.13:4444 `
   --dart-define=WS_URL=ws://192.168.0.13:4444
 ```
 
-APK: `build/app/outputs/flutter-apk/app-profile.apk`. Проверенная копия текущего
-среза: `dist/resonanse-dev-1.0.0+6-profile-LAN-192.168.0.13.apk`; SHA-256:
-`64a26d63797a101e46e84e6ef6db2245cf61510b9a31edc76c2fe057a7f25d46`.
+Не сокращайте `--target-platform` до одного ABI для APK, который передаётся на
+неизвестное физическое устройство. Универсальный dev APK содержит полный
+Flutter runtime для `armeabi-v7a`, `arm64-v8a` и `x86_64`; это в том числе
+поддерживает 32-битные прошивки Android 8. Gradle после profile/release-сборки
+автоматически проверяет, что для каждого упакованного ABI присутствуют и
+`libflutter.so`, и `libapp.so`, поэтому неполный APK завершит сборку ошибкой.
+
+APK: `build/app/outputs/flutter-apk/app-profile.apk`.
 
 ```powershell
-adb install -r dist\resonanse-dev-1.0.0+6-profile-LAN-192.168.0.13.apk
+adb install -r build\app\outputs\flutter-apk\app-profile.apk
 ```
 
 Debug/profile имеют package ID `com.resonanse.resonanse.dev`, label **Resonanse Dev**, debug signing и разрешённый cleartext. Их можно устанавливать рядом с release.

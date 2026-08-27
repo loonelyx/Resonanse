@@ -2,6 +2,7 @@ import java.util.Properties
 import java.io.FileInputStream
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 plugins {
     id("com.android.application")
@@ -37,6 +38,30 @@ val releaseSigningRequested = gradle.startParameter.taskNames.any {
 }
 val expectedReleaseCertificateSha256 =
     "29fc301b471ffafd3693e35f7a8cfe76118b8318ff089d5d84f5ddc29c483b9a"
+
+// Keep the native libraries packaged by Android plugins aligned with the
+// Flutter engine/application binaries requested by `--target-platform`.
+// Without this, a single-ABI Flutter build may still inherit plugin `.so`
+// files for other ABIs. Android then advertises those incomplete ABIs and a
+// 32-bit device can install the APK only to fail before Flutter starts.
+val flutterPlatformToAndroidAbi =
+    mapOf(
+        "android-arm" to "armeabi-v7a",
+        "android-arm64" to "arm64-v8a",
+        "android-x64" to "x86_64",
+    )
+val requestedFlutterPlatforms =
+    providers.gradleProperty("target-platform").orNull
+        ?.split(',')
+        ?.map(String::trim)
+        ?.filter(String::isNotEmpty)
+        ?.takeIf(List<String>::isNotEmpty)
+        ?: flutterPlatformToAndroidAbi.keys.toList()
+val requestedAndroidAbis =
+    requestedFlutterPlatforms.map { platform ->
+        flutterPlatformToAndroidAbi[platform]
+            ?: throw GradleException("Unsupported Flutter target platform: $platform")
+    }.toSet()
 
 if (releaseSigningRequested && !releaseSigningConfigured) {
     throw GradleException(
@@ -106,7 +131,9 @@ android {
 
     defaultConfig {
         applicationId = "com.resonanse.resonanse"
-        minSdk = flutter.minSdkVersion
+        // Android 7.0+ is intentional; Android 8.0/8.1 physical devices are
+        // part of the supported compatibility range.
+        minSdk = 24
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -128,8 +155,82 @@ android {
             }
         }
     }
+
+    // Flutter's Gradle plugin configures broad default ABI filters. Override
+    // them after plugin application so a restricted build cannot accidentally
+    // package third-party native libraries for an ABI that lacks libflutter.so
+    // and libapp.so.
+    buildTypes.configureEach {
+        ndk.abiFilters.clear()
+        ndk.abiFilters.addAll(requestedAndroidAbis)
+    }
 }
 
 flutter {
     source = "../.."
 }
+
+fun registerFlutterApkAbiVerification(variantName: String) {
+    val capitalizedVariant = variantName.replaceFirstChar(Char::uppercaseChar)
+    val outputDirectory = layout.buildDirectory.dir("outputs/apk/$variantName")
+    val verificationTask =
+        tasks.register("verify${capitalizedVariant}ApkNativeRuntime") {
+            group = "verification"
+            description =
+                "Verifies that every ABI advertised by $variantName APKs has a complete Flutter runtime."
+
+            doLast {
+                val apks =
+                    outputDirectory.get().asFile
+                        .listFiles { file -> file.isFile && file.extension == "apk" }
+                        ?.sortedBy { file -> file.name }
+                        .orEmpty()
+                if (apks.isEmpty()) {
+                    throw GradleException("No $variantName APK found in ${outputDirectory.get().asFile}")
+                }
+
+                val verifiedAbis = mutableSetOf<String>()
+                apks.forEach { apk ->
+                    ZipFile(apk).use { zip ->
+                        val entries = zip.entries().asSequence().map { entry -> entry.name }.toSet()
+                        val packagedAbis =
+                            entries.mapNotNull { name ->
+                                Regex("^lib/([^/]+)/[^/]+\\.so$").matchEntire(name)?.groupValues?.get(1)
+                            }.toSet()
+                        if (packagedAbis.isEmpty()) {
+                            throw GradleException("${apk.name} contains no Android native libraries")
+                        }
+                        packagedAbis.forEach { abi ->
+                            val missing =
+                                listOf("libflutter.so", "libapp.so").filter { library ->
+                                    "lib/$abi/$library" !in entries
+                                }
+                            if (missing.isNotEmpty()) {
+                                throw GradleException(
+                                    "${apk.name} advertises incomplete ABI $abi; missing ${missing.joinToString()}",
+                                )
+                            }
+                        }
+                        verifiedAbis.addAll(packagedAbis)
+                    }
+                }
+
+                if (verifiedAbis != requestedAndroidAbis) {
+                    throw GradleException(
+                        "APK ABI set $verifiedAbis does not match requested Flutter ABI set $requestedAndroidAbis",
+                    )
+                }
+                logger.lifecycle(
+                    "Verified complete Flutter runtime for ${verifiedAbis.sorted().joinToString()} " +
+                        "across ${apks.joinToString { apk -> apk.name }}",
+                )
+            }
+        }
+
+    tasks.matching { task -> task.name == "assemble$capitalizedVariant" }.configureEach {
+        finalizedBy(verificationTask)
+    }
+}
+
+registerFlutterApkAbiVerification("profile")
+registerFlutterApkAbiVerification("release")
