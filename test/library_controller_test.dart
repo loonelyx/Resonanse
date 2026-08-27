@@ -652,6 +652,111 @@ void main() {
       },
     );
 
+    test('catalog search results are persisted in discovery order', () async {
+      final List<Track> remembered = await controller
+          .rememberCatalogTracks(const <CatalogTrack>[
+            CatalogTrack(
+              id: 'soundcloud_3',
+              provider: 'soundcloud',
+              title: 'Third',
+              artist: 'Artist',
+              storageState: 'remote',
+            ),
+            CatalogTrack(
+              id: 'soundcloud_1',
+              provider: 'soundcloud',
+              title: 'First',
+              artist: 'Artist',
+              storageState: 'remote',
+            ),
+            CatalogTrack(
+              id: 'soundcloud_2',
+              provider: 'soundcloud',
+              title: 'Second',
+              artist: 'Artist',
+              storageState: 'remote',
+            ),
+          ]);
+
+      expect(remembered.map((Track track) => track.id), <String>[
+        'soundcloud_3',
+        'soundcloud_1',
+        'soundcloud_2',
+      ]);
+      final LibraryAccountData stored = await store.loadAccount('test-account');
+      expect(stored.tracks.map((Track track) => track.id), <String>[
+        'soundcloud_3',
+        'soundcloud_1',
+        'soundcloud_2',
+      ]);
+      expect(
+        remembered.every((Track track) => track.lastPlayed == null),
+        isTrue,
+      );
+    });
+
+    test('downloaded catalog file replaces the matching queue entry', () async {
+      await controller.rememberCatalogTrack(
+        const CatalogTrack(
+          id: 'soundcloud_55',
+          provider: 'soundcloud',
+          title: 'Offline',
+          artist: 'Artist',
+          storageState: 'remote',
+          sourceUrl: 'https://soundcloud.com/artist/offline',
+        ),
+        markPlayed: false,
+      );
+      controller.setCurrentPlaylist(controller.tracks, 'soundcloud_55');
+
+      await controller.rememberDownloadedCatalogTrack(
+        const CatalogTrack(
+          id: 'soundcloud_55',
+          provider: 'soundcloud',
+          title: 'Offline',
+          artist: 'Artist',
+          storageState: 'remote',
+          sourceUrl: 'https://soundcloud.com/artist/offline',
+        ),
+        filePath: '/private/cache/offline.mp3',
+      );
+
+      expect(controller.trackById('soundcloud_55')?.isDownloaded, isTrue);
+      expect(controller.currentTrack?.isDownloaded, isTrue);
+      expect(controller.currentTrack?.filePath, '/private/cache/offline.mp3');
+    });
+
+    test(
+      'missing catalog cache marker is cleared without losing user state',
+      () async {
+        controller.addTracks(<Track>[
+          Track(
+            id: 'soundcloud_missing',
+            catalogId: 'soundcloud_missing',
+            title: 'Missing cache',
+            artist: 'Artist',
+            filePath: '/private/cache/missing.mp3',
+            isLocal: false,
+            isDownloaded: true,
+            isLiked: true,
+            sourceUrl: 'https://soundcloud.com/artist/missing',
+          ),
+        ]);
+        controller.setCurrentPlaylist(controller.tracks, 'soundcloud_missing');
+
+        await controller.clearMissingDownloadedCatalogTrack(
+          'soundcloud_missing',
+        );
+
+        final Track repaired = controller.trackById('soundcloud_missing')!;
+        expect(repaired.isDownloaded, isFalse);
+        expect(repaired.filePath, isEmpty);
+        expect(repaired.isLiked, isTrue);
+        expect(repaired.sourceUrl, 'https://soundcloud.com/artist/missing');
+        expect(controller.currentTrack?.isDownloaded, isFalse);
+      },
+    );
+
     test('downloadedTracks contains only explicitly cached server tracks', () {
       final Track serverCatalogTrack = Track(
         id: 'server',
@@ -763,6 +868,24 @@ void main() {
         controller.trackById('soundcloud_local_favorite')?.isLiked,
         isTrue,
       );
+    });
+
+    test('catalog hydration preserves an unplayed direct discovery', () async {
+      await controller.rememberCatalogTrack(
+        const CatalogTrack(
+          id: 'soundcloud_direct',
+          provider: 'soundcloud',
+          title: 'Direct discovery',
+          artist: 'Artist',
+          storageState: 'remote',
+          sourceUrl: 'https://soundcloud.com/artist/direct',
+        ),
+        markPlayed: false,
+      );
+
+      await controller.hydrateCatalogTracks(const <CatalogTrack>[]);
+
+      expect(controller.trackById('soundcloud_direct'), isNotNull);
     });
 
     test('corrupt primary snapshot falls back to the valid backup', () async {

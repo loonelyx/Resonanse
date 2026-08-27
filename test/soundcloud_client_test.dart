@@ -58,9 +58,12 @@ Map<String, dynamic> _trackJson({
 }
 
 void main() {
-  test('direct SoundCloud access is opt-in', () {
-    expect(directSoundCloudEnabled, isFalse);
-  });
+  test(
+    'direct SoundCloud access is enabled for development/profile builds',
+    () {
+      expect(directSoundCloudEnabled, isTrue);
+    },
+  );
 
   test('search works through the public SoundCloud web client', () async {
     final MockClient httpClient = MockClient((http.Request request) async {

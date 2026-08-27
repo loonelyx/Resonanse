@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -7,11 +8,11 @@ import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
-import '../../core/utils/backend_status_service.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/performance_mode_service.dart';
-import '../../features/library/models/catalog_track.dart';
 import '../../features/library/library_controller.dart';
+import '../../features/library/models/catalog_track.dart';
+import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
 import 'shimmer_loading.dart';
 
@@ -77,6 +78,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
   int _requestId = 0;
   bool _isLoading = false;
   bool _isStartingTrack = false;
+  final Set<String> _downloadingTrackIds = <String>{};
   int _playRequestId = 0;
   String? _error;
   List<CatalogTrack> _tracks = const <CatalogTrack>[];
@@ -84,6 +86,14 @@ class _SearchOverlayState extends State<SearchOverlay> {
     debugLabel: 'search-overlay-input',
   );
   final ScrollController _categoryScrollController = ScrollController();
+
+  LibraryController? _libraryControllerOrNull() {
+    try {
+      return context.read<LibraryController>();
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
 
   final List<String> _categories = <String>[
     'Люди',
@@ -302,6 +312,8 @@ class _SearchOverlayState extends State<SearchOverlay> {
     try {
       final List<CatalogTrack> tracks = await CatalogService.search(query);
       if (!mounted || requestId != _requestId) return;
+      await _libraryControllerOrNull()?.rememberCatalogTracks(tracks);
+      if (!mounted || requestId != _requestId) return;
       widget.onResultsChanged?.call(query, tracks);
       setState(() => _tracks = tracks);
     } catch (error) {
@@ -320,6 +332,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
   Future<void> _playCatalogTrack(CatalogTrack selected) async {
     if (_isStartingTrack) return;
     final int playRequestId = ++_playRequestId;
+    final List<CatalogTrack> resultSnapshot = List<CatalogTrack>.unmodifiable(
+      _tracks,
+    );
     final RoomController roomController = context.read<RoomController>();
     final LibraryController libraryController = context
         .read<LibraryController>();
@@ -335,46 +350,32 @@ class _SearchOverlayState extends State<SearchOverlay> {
     }
     setState(() => _isStartingTrack = true);
     try {
-      final bool serverConnected = context
-          .read<BackendStatusService>()
-          .isConnected;
-      final CatalogPlayback playback = await CatalogService.play(
+      // Keep the discovery order as the active queue. Search results are a
+      // preview, so they must not be marked as history until one is started.
+      final List<CatalogTrack> orderedResults = resultSnapshot.toList();
+      if (!orderedResults.any((CatalogTrack item) => item.id == selected.id)) {
+        orderedResults.add(selected);
+      }
+      final List<Track> remembered = await libraryController
+          .rememberCatalogTracks(orderedResults);
+      final Track? selectedRemembered = libraryController.trackById(
         selected.id,
-        track: selected,
-        serverConnected: serverConnected,
       );
+      if (selectedRemembered == null) {
+        throw StateError('Не удалось сохранить трек в локальную библиотеку');
+      }
+      final List<Track> queue = remembered
+          .map((Track track) => libraryController.trackById(track.id) ?? track)
+          .toList(growable: false);
+      libraryController.setCurrentPlaylist(queue, selectedRemembered.id);
+      await AudioPlayerService.instance.playRememberedTrack(selectedRemembered);
       if (!mounted ||
           playRequestId != _playRequestId ||
           roomController.hasActiveRoom) {
         return;
       }
-      await libraryController.rememberCatalogTrack(playback.track);
-      final String? rememberedArtworkPath = libraryController
-          .trackById(playback.track.id)
-          ?.artworkPath;
-      final Future<String?> artworkFuture = CatalogService.cacheArtwork(
-        playback.track,
-      );
-      await AudioPlayerService.instance.playCatalogTrack(
-        trackId: playback.track.id,
-        url: playback.url,
-        title: playback.track.title,
-        artist: playback.track.artist,
-        artworkUrl: rememberedArtworkPath,
-      );
-      libraryController.clearCurrentPlaylist();
+      await libraryController.markAsPlayed(selectedRemembered.id);
       if (mounted) await _closeOverlay();
-      final String? artworkPath = await artworkFuture;
-      if (artworkPath != null) {
-        AudioPlayerService.instance.localPlayer.updateArtworkPath(
-          artworkPath,
-          trackId: playback.track.id,
-        );
-      }
-      await libraryController.rememberCatalogTrack(
-        playback.track,
-        artworkPath: artworkPath ?? rememberedArtworkPath,
-      );
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -385,6 +386,61 @@ class _SearchOverlayState extends State<SearchOverlay> {
       }
     } finally {
       if (mounted) setState(() => _isStartingTrack = false);
+    }
+  }
+
+  Future<void> _downloadCatalogTrack(CatalogTrack track) async {
+    if (_downloadingTrackIds.contains(track.id)) return;
+    final LibraryController library = context.read<LibraryController>();
+    final String accountId = library.accountId?.trim() ?? '';
+    if (accountId.isEmpty) return;
+
+    Track? remembered = library.trackById(track.id);
+    if (remembered?.isDownloaded == true &&
+        remembered!.filePath.trim().isNotEmpty) {
+      if (await File(remembered.filePath).exists()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Трек уже доступен офлайн')),
+        );
+        return;
+      }
+      await library.clearMissingDownloadedCatalogTrack(track.id);
+      remembered = library.trackById(track.id);
+    }
+
+    setState(() => _downloadingTrackIds.add(track.id));
+    try {
+      final Future<String?> artworkFuture = remembered?.artworkPath == null
+          ? CatalogService.cacheArtwork(track)
+          : Future<String?>.value(remembered?.artworkPath);
+      final String filePath = await CatalogService.downloadToCache(
+        track: track,
+        accountId: accountId,
+      );
+      final String? artworkPath = await artworkFuture;
+      await library.rememberDownloadedCatalogTrack(
+        track,
+        filePath: filePath,
+        artworkPath: artworkPath,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Трек сохранён для офлайн-прослушивания')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final String message = error
+          .toString()
+          .replaceFirst('Exception: ', '')
+          .replaceFirst('Bad state: ', '');
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingTrackIds.remove(track.id));
+      }
     }
   }
 
@@ -663,6 +719,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
 
   Widget _buildTrackResult(CatalogTrack track) {
     final int? playbackCount = track.playbackCount;
+    final Track? remembered = _libraryControllerOrNull()?.trackById(track.id);
+    final bool downloading = _downloadingTrackIds.contains(track.id);
+    final bool downloaded = remembered?.isDownloaded == true;
     return GestureDetector(
       onTap: _isStartingTrack ? null : () => _playCatalogTrack(track),
       child: Container(
@@ -751,9 +810,11 @@ class _SearchOverlayState extends State<SearchOverlay> {
               ],
             ],
           ),
-          trailing: track.duration == null
-              ? null
-              : Text(
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (track.duration != null)
+                Text(
                   formatTrackDuration(track.duration!),
                   style: const TextStyle(
                     color: Colors.white60,
@@ -762,6 +823,32 @@ class _SearchOverlayState extends State<SearchOverlay> {
                     fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
                   ),
                 ),
+              const SizedBox(width: 4),
+              SizedBox.square(
+                dimension: 32,
+                child: downloading
+                    ? const Padding(
+                        padding: EdgeInsets.all(8),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : IconButton(
+                        tooltip: downloaded
+                            ? 'Доступен офлайн'
+                            : 'Сохранить офлайн',
+                        padding: EdgeInsets.zero,
+                        iconSize: 19,
+                        onPressed: downloaded
+                            ? null
+                            : () => _downloadCatalogTrack(track),
+                        icon: Icon(
+                          downloaded
+                              ? Icons.offline_pin_rounded
+                              : Icons.download_for_offline_outlined,
+                        ),
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );

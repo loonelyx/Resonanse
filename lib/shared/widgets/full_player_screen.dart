@@ -13,11 +13,13 @@ import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/audio_file_picker.dart';
 import '../../core/utils/audio_metadata_service.dart';
 import '../../core/utils/audio_upload_format.dart';
+import '../../core/utils/catalog_service.dart';
 import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/url_utils.dart';
 import '../../core/utils/user_utils.dart';
 import '../../features/library/library_controller.dart';
+import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
 import '../../features/rooms/room_track_upload_service.dart';
@@ -49,6 +51,7 @@ typedef _FullPlayerVisualState = ({
   int playlistRevision,
   int currentTrackIndex,
   bool? currentTrackLiked,
+  bool? currentTrackDownloaded,
 });
 
 const Duration fullPlayerEnterDuration = Duration(milliseconds: 460);
@@ -159,6 +162,7 @@ class FullPlayerScreen extends StatelessWidget {
                     playlistRevision: libraryController.playlistRevision,
                     currentTrackIndex: libraryController.currentTrackIndex,
                     currentTrackLiked: currentTrack?.isLiked,
+                    currentTrackDownloaded: currentTrack?.isDownloaded,
                   );
                 },
             builder:
@@ -210,6 +214,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
   Duration _seekPosition = Duration.zero;
   bool _isNavigating = false;
   bool _isUploading = false;
+  bool _isDownloadingCatalogTrack = false;
 
   Future<void> _togglePlayback() async {
     if (widget.isRoomMode) {
@@ -843,6 +848,77 @@ class _PlayerBodyState extends State<_PlayerBody> {
     }
   }
 
+  Future<void> _downloadCurrentCatalogTrack() async {
+    if (_isDownloadingCatalogTrack || widget.isRoomMode) return;
+    Track? current = widget.libraryController.trackById(
+      widget.localPlayer.currentTrackId,
+    );
+    final String catalogId = current?.catalogId?.trim() ?? '';
+    final String accountId = widget.libraryController.accountId?.trim() ?? '';
+    if (current == null || catalogId.isEmpty || accountId.isEmpty) return;
+
+    if (current.isDownloaded && current.filePath.trim().isNotEmpty) {
+      if (await File(current.filePath).exists()) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Трек уже доступен офлайн')),
+        );
+        return;
+      }
+      await widget.libraryController.clearMissingDownloadedCatalogTrack(
+        current.id,
+      );
+      current = widget.libraryController.trackById(current.id) ?? current;
+    }
+
+    setState(() => _isDownloadingCatalogTrack = true);
+    try {
+      final CatalogTrack catalogTrack = CatalogTrack(
+        id: catalogId,
+        provider: 'soundcloud',
+        title: current.title,
+        artist: current.artist,
+        storageState: current.isStoredOnServer ? 'stored' : 'remote',
+        sourceUrl: current.sourceUrl,
+        artworkUrl: current.artworkUrl,
+        duration: current.duration,
+      );
+      final Future<String?> artworkFuture = current.artworkPath == null
+          ? CatalogService.cacheArtwork(catalogTrack)
+          : Future<String?>.value(current.artworkPath);
+      final String filePath = await CatalogService.downloadToCache(
+        track: catalogTrack,
+        accountId: accountId,
+      );
+      final String? artworkPath = await artworkFuture;
+      await widget.libraryController.rememberDownloadedCatalogTrack(
+        catalogTrack,
+        filePath: filePath,
+        artworkPath: artworkPath,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Трек сохранён для офлайн-прослушивания')),
+      );
+    } catch (error, stackTrace) {
+      await ErrorLogService.record(
+        'FullPlayerScreen.downloadCatalogTrack',
+        error,
+        stackTrace,
+      );
+      if (!mounted) return;
+      final String message = error
+          .toString()
+          .replaceFirst('Exception: ', '')
+          .replaceFirst('Bad state: ', '');
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted) setState(() => _isDownloadingCatalogTrack = false);
+    }
+  }
+
   void _retryPendingRoomTrack() {
     final bool published = widget.roomController.retryPendingRoomTrack();
     if (!mounted) return;
@@ -986,9 +1062,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) => BlurredContainer(
         sigma: 8,
-        opacity: performanceEffectsDisabled(sheetContext)
-            ? 0.88
-            : 0.48,
+        opacity: performanceEffectsDisabled(sheetContext) ? 0.88 : 0.48,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
         border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 24),
@@ -1535,6 +1609,10 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
 
   Widget _buildSecondaryControls() {
     final Track? current = _currentLibraryTrack;
+    final bool canDownloadCatalog =
+        !widget.isRoomMode &&
+        current?.catalogId?.trim().isNotEmpty == true &&
+        !current!.isDownloaded;
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceAround,
       children: <Widget>[
@@ -1547,15 +1625,20 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
         _ControlButton(
           icon: widget.isRoomMode
               ? Icons.file_upload_outlined
-              : Icons.download_done_rounded,
+              : (canDownloadCatalog
+                    ? Icons.download_for_offline_rounded
+                    : Icons.download_done_rounded),
           tooltip: widget.isRoomMode
               ? 'Загрузить трек'
-              : 'Трек уже находится на устройстве',
-          onPressed:
-              widget.isRoomMode &&
-                  widget.roomController.isRoomLeader &&
-                  !_isUploading
-              ? _pickAndUploadTrack
+              : canDownloadCatalog
+              ? 'Сохранить для офлайн-прослушивания'
+              : 'Трек уже доступен офлайн',
+          onPressed: widget.isRoomMode
+              ? widget.roomController.isRoomLeader && !_isUploading
+                    ? _pickAndUploadTrack
+                    : null
+              : canDownloadCatalog && !_isDownloadingCatalogTrack
+              ? _downloadCurrentCatalogTrack
               : null,
           small: true,
         ),

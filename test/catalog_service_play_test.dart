@@ -2,8 +2,10 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:resonanse/core/utils/catalog_service.dart';
 import 'package:resonanse/core/utils/resonanse_api_client.dart';
+import 'package:resonanse/core/utils/soundcloud_client.dart';
 import 'package:resonanse/features/library/models/catalog_track.dart';
 
 CatalogTrack _searchResult({String? sourceUrl}) => CatalogTrack(
@@ -40,6 +42,12 @@ void main() {
 
     setUp(() {
       sentBodies.clear();
+      CatalogService.resetConnectionStateForTesting();
+      CatalogService.soundCloudClientForTesting = SoundCloudClient(
+        httpClient: MockClient(
+          (http.Request request) async => http.Response('unavailable', 503),
+        ),
+      );
       ResonanseApiClient.debugPostJsonHandler =
           (
             String path,
@@ -53,17 +61,27 @@ void main() {
           };
     });
 
-    tearDown(() => ResonanseApiClient.debugPostJsonHandler = null);
-
-    test('sends the permalink so an expired discovery can be re-resolved', () async {
-      await CatalogService.play(
-        'soundcloud_505',
-        track: _searchResult(sourceUrl: 'https://soundcloud.com/a/expired'),
-        serverConnected: true,
-      );
-
-      expect(sentBodies.single['sourceUrl'], 'https://soundcloud.com/a/expired');
+    tearDown(() {
+      ResonanseApiClient.debugPostJsonHandler = null;
+      CatalogService.resetConnectionStateForTesting();
+      CatalogService.resetSoundCloudClientForTesting();
     });
+
+    test(
+      'sends the permalink so an expired discovery can be re-resolved',
+      () async {
+        await CatalogService.play(
+          'soundcloud_505',
+          track: _searchResult(sourceUrl: 'https://soundcloud.com/a/expired'),
+          serverConnected: true,
+        );
+
+        expect(
+          sentBodies.single['sourceUrl'],
+          'https://soundcloud.com/a/expired',
+        );
+      },
+    );
 
     test('omits a permalink outside the SoundCloud allowlist', () async {
       await CatalogService.play(
@@ -83,6 +101,28 @@ void main() {
       );
 
       expect(sentBodies.single.containsKey('sourceUrl'), isFalse);
+    });
+
+    test('offline server copies flush after the backend reconnects', () async {
+      CatalogService.updateServerConnection(false);
+      await CatalogService.syncToServer(
+        _searchResult(sourceUrl: 'https://soundcloud.com/a/offline'),
+      );
+
+      expect(CatalogService.pendingServerCopyCount, 1);
+      expect(sentBodies, isEmpty);
+
+      CatalogService.updateServerConnection(true);
+      for (
+        var attempt = 0;
+        attempt < 20 && CatalogService.pendingServerCopyCount > 0;
+        attempt += 1
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(CatalogService.pendingServerCopyCount, 0);
+      expect(sentBodies.single['url'], 'https://soundcloud.com/a/offline');
     });
   });
 }

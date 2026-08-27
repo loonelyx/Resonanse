@@ -10,14 +10,21 @@ import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../utils/catalog_service.dart';
+import '../utils/error_log_service.dart';
 import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
 import 'playback_future.dart';
+import 'playback_queue_runner.dart';
 import 'remembered_catalog_playback.dart';
+import 'remembered_track_source.dart';
 
 enum PlaybackMode { idle, local, room }
 
 typedef _PlaybackStart = ({Future<void> confirmed});
+
+class _PlaybackNavigationSuperseded implements Exception {
+  const _PlaybackNavigationSuperseded();
+}
 
 /// Единый сервис для управления аудио воспроизведением
 /// Управляет как локальным воспроизведением, так и синхронизированным (комнаты)
@@ -40,6 +47,7 @@ class AudioPlayerService {
   bool _isHandlingLocalCompletion = false;
   bool _desiredLocalPlayback = false;
   int _playbackIntentRevision = 0;
+  int _queueNavigationRevision = 0;
   final LatestOperationQueue _localOperations = LatestOperationQueue();
   Timer? _engineStateReconcileTimer;
   final ValueNotifier<bool> roomPlaybackSuppression = ValueNotifier<bool>(
@@ -58,6 +66,7 @@ class AudioPlayerService {
   }
 
   Future<void> enterRoomMode() async {
+    _queueNavigationRevision += 1;
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
@@ -72,6 +81,7 @@ class AudioPlayerService {
   Future<void> leaveRoomMode() async {
     if (_mode != PlaybackMode.room) return;
 
+    _queueNavigationRevision += 1;
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
@@ -222,7 +232,10 @@ class AudioPlayerService {
           _setLocalIntent(false);
           _localPlayerController.updateLoadingState(false);
           _localPlayerController.updatePlayingState(false);
-          unawaited(_player.pause());
+          if (!_isHandlingLocalCompletion) {
+            _isHandlingLocalCompletion = true;
+            unawaited(_handleLocalTrackCompletion(_localOperations.generation));
+          }
         }),
       );
 
@@ -266,12 +279,27 @@ class AudioPlayerService {
   }
 
   Future<void> _handleLocalTrackCompletion(int completedGeneration) async {
+    final int navigationRevision = ++_queueNavigationRevision;
     try {
       final bool advanced = await skipToNext(
         onlyIfGeneration: completedGeneration,
+        navigationRevision: navigationRevision,
       );
       if (!advanced &&
           _localOperations.isCurrent(completedGeneration) &&
+          _mode == PlaybackMode.local) {
+        _setLocalIntent(false);
+      }
+    } catch (error, stackTrace) {
+      debugPrint(
+        '[AudioPlayerService] Failed to advance completed queue: $error',
+      );
+      await ErrorLogService.record(
+        'AudioPlayerService.handleLocalTrackCompletion',
+        error,
+        stackTrace,
+      );
+      if (_localOperations.isCurrent(completedGeneration) &&
           _mode == PlaybackMode.local) {
         _setLocalIntent(false);
       }
@@ -288,7 +316,29 @@ class AudioPlayerService {
     required String artist,
     String? album,
     String? artworkPath,
+  }) {
+    final int navigationRevision = ++_queueNavigationRevision;
+    return _playLocalTrack(
+      trackId: trackId,
+      filePath: filePath,
+      title: title,
+      artist: artist,
+      album: album,
+      artworkPath: artworkPath,
+      navigationRevision: navigationRevision,
+    );
+  }
+
+  Future<void> _playLocalTrack({
+    required String trackId,
+    required String filePath,
+    required String title,
+    required String artist,
+    required int navigationRevision,
+    String? album,
+    String? artworkPath,
   }) async {
+    if (navigationRevision != _queueNavigationRevision) return;
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _mode = PlaybackMode.local;
@@ -306,11 +356,15 @@ class AudioPlayerService {
 
     Future<void>? playbackStarted;
     await _localOperations.enqueue(generation, () async {
-      if (_mode != PlaybackMode.local) return;
+      if (_mode != PlaybackMode.local ||
+          navigationRevision != _queueNavigationRevision) {
+        return;
+      }
       try {
         await _player.setAudioSource(_localAudioSource(filePath));
         if (!_localOperations.isCurrent(generation) ||
-            _mode != PlaybackMode.local) {
+            _mode != PlaybackMode.local ||
+            navigationRevision != _queueNavigationRevision) {
           return;
         }
         _localPlayerController.updateLoadingState(false);
@@ -357,7 +411,27 @@ class AudioPlayerService {
     required String title,
     required String artist,
     String? artworkUrl,
+  }) {
+    final int navigationRevision = ++_queueNavigationRevision;
+    return _playCatalogTrack(
+      trackId: trackId,
+      url: url,
+      title: title,
+      artist: artist,
+      artworkUrl: artworkUrl,
+      navigationRevision: navigationRevision,
+    );
+  }
+
+  Future<void> _playCatalogTrack({
+    required String trackId,
+    required String url,
+    required String title,
+    required String artist,
+    required int navigationRevision,
+    String? artworkUrl,
   }) async {
+    if (navigationRevision != _queueNavigationRevision) return;
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _mode = PlaybackMode.local;
@@ -373,6 +447,7 @@ class AudioPlayerService {
     );
     Future<void>? playbackStarted;
     await _localOperations.enqueue(generation, () async {
+      if (navigationRevision != _queueNavigationRevision) return;
       try {
         await _player.setAudioSource(
           AudioSource.uri(
@@ -381,7 +456,8 @@ class AudioPlayerService {
           ),
         );
         if (!_localOperations.isCurrent(generation) ||
-            _mode != PlaybackMode.local) {
+            _mode != PlaybackMode.local ||
+            navigationRevision != _queueNavigationRevision) {
           return;
         }
         _localPlayerController.updateLoadingState(false);
@@ -405,7 +481,30 @@ class AudioPlayerService {
 
   /// Resolves a fresh URL before every replay. Neither SoundCloud streams nor
   /// signed catalog media URLs are durable enough to keep in the library.
-  Future<void> playRememberedTrack(Track track) async {
+  Future<void> playRememberedTrack(Track track) {
+    final int navigationRevision = ++_queueNavigationRevision;
+    return _playRememberedTrack(track, navigationRevision);
+  }
+
+  Future<void> _playRememberedTrack(Track track, int navigationRevision) async {
+    if (navigationRevision != _queueNavigationRevision) return;
+    final bool usedCache = await playCachedRememberedTrack(
+      track: track,
+      playLocalFile: (String filePath) => _playLocalTrack(
+        trackId: track.id,
+        filePath: filePath,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artworkPath: track.artworkPath,
+        navigationRevision: navigationRevision,
+      ),
+      onMissingCache: () async {
+        await _libraryController?.clearMissingDownloadedCatalogTrack(track.id);
+      },
+    );
+    if (usedCache || navigationRevision != _queueNavigationRevision) return;
+
     final CatalogPlayback playback = await resolveRememberedCatalogPlayback(
       track: track,
       play: (String catalogId, {CatalogTrack? track}) =>
@@ -413,13 +512,16 @@ class AudioPlayerService {
       search: (String query, {int limit = 20}) =>
           CatalogService.search(query, limit: limit),
     );
-    await playCatalogTrack(
+    if (navigationRevision != _queueNavigationRevision) return;
+    await _playCatalogTrack(
       trackId: playback.track.id,
       url: playback.url,
       title: playback.track.title,
       artist: playback.track.artist,
       artworkUrl: track.artworkPath,
+      navigationRevision: navigationRevision,
     );
+    if (navigationRevision != _queueNavigationRevision) return;
     await _libraryController?.rememberCatalogTrack(
       playback.track,
       artworkPath: track.artworkPath,
@@ -485,6 +587,7 @@ class AudioPlayerService {
       return Future<void>.value();
     }
 
+    _queueNavigationRevision += 1;
     _setLocalIntent(shouldPlay);
     final int generation = _localOperations.generation;
     final int intentRevision = ++_playbackIntentRevision;
@@ -596,6 +699,7 @@ class AudioPlayerService {
   }
 
   Future<void> stop({bool clearLocalState = true}) async {
+    _queueNavigationRevision += 1;
     if (_mode == PlaybackMode.room) {
       await _player.stop();
       return;
@@ -629,9 +733,13 @@ class AudioPlayerService {
     );
   }
 
-  Future<bool> skipToNext({int? onlyIfGeneration}) async {
-    if (onlyIfGeneration != null &&
-        !_localOperations.isCurrent(onlyIfGeneration)) {
+  Future<bool> skipToNext({
+    int? onlyIfGeneration,
+    int? navigationRevision,
+  }) async {
+    final int expectedGeneration =
+        onlyIfGeneration ?? _localOperations.generation;
+    if (!_localOperations.isCurrent(expectedGeneration)) {
       return false;
     }
     if (_libraryController == null) {
@@ -639,41 +747,61 @@ class AudioPlayerService {
       return false;
     }
 
-    for (
-      int attempts = 0;
-      attempts < _libraryController!.currentPlaylist.length;
-      attempts++
-    ) {
-      if (onlyIfGeneration != null &&
-          !_localOperations.isCurrent(onlyIfGeneration)) {
-        return false;
-      }
-      final Track? nextTrack = _libraryController!.getNextTrack();
-      if (nextTrack == null) return false;
-      if (nextTrack.catalogId != null) {
-        await playRememberedTrack(nextTrack);
-        return true;
-      }
-      if (!await File(nextTrack.filePath).exists()) {
-        debugPrint('[AudioPlayerService] Missing next track file');
-        continue;
-      }
-      await playLocalTrack(
-        trackId: nextTrack.id,
-        filePath: nextTrack.filePath,
-        title: nextTrack.title,
-        artist: nextTrack.artist,
-        album: nextTrack.album,
-        artworkPath: nextTrack.artworkPath,
-      );
-      return true;
-    }
-    return false;
+    final int activeNavigationRevision =
+        navigationRevision ?? ++_queueNavigationRevision;
+    if (activeNavigationRevision != _queueNavigationRevision) return false;
+    return playNextAvailableQueueTrack<Track>(
+      maxAttempts: _libraryController!.currentPlaylist.length,
+      canContinue: () =>
+          activeNavigationRevision == _queueNavigationRevision &&
+          (onlyIfGeneration == null ||
+              _localOperations.isCurrent(expectedGeneration)),
+      nextTrack: _libraryController!.getNextTrack,
+      playTrack: (Track nextTrack) async {
+        if (nextTrack.catalogId != null) {
+          await _playRememberedTrack(nextTrack, activeNavigationRevision);
+        } else {
+          if (!await File(nextTrack.filePath).exists()) {
+            throw FileSystemException(
+              'Missing next track file',
+              nextTrack.filePath,
+            );
+          }
+          await _playLocalTrack(
+            trackId: nextTrack.id,
+            filePath: nextTrack.filePath,
+            title: nextTrack.title,
+            artist: nextTrack.artist,
+            album: nextTrack.album,
+            artworkPath: nextTrack.artworkPath,
+            navigationRevision: activeNavigationRevision,
+          );
+        }
+        if (activeNavigationRevision != _queueNavigationRevision) {
+          throw const _PlaybackNavigationSuperseded();
+        }
+        await _libraryController?.markAsPlayed(nextTrack.id);
+      },
+      onError: (Track nextTrack, Object error, StackTrace stackTrace) async {
+        if (error is _PlaybackNavigationSuperseded) return false;
+        debugPrint(
+          '[AudioPlayerService] Skipping unavailable next track '
+          '${nextTrack.id}: $error',
+        );
+        await ErrorLogService.record(
+          'AudioPlayerService.skipToNext',
+          error,
+          stackTrace,
+        );
+        return activeNavigationRevision == _queueNavigationRevision;
+      },
+    );
   }
 
   Future<void> skipToPrevious() async {
     final Duration currentPosition = _player.position;
     final DateTime now = DateTime.now();
+    final int navigationRevision = ++_queueNavigationRevision;
 
     // Если прошло больше 3 секунд И последнее нажатие было давно (>1 сек назад),
     // перематываем на начало текущего трека
@@ -693,31 +821,50 @@ class AudioPlayerService {
       return;
     }
 
-    for (
-      int attempts = 0;
-      attempts < _libraryController!.currentPlaylist.length;
-      attempts++
-    ) {
-      final Track? previousTrack = _libraryController!.getPreviousTrack();
-      if (previousTrack == null) return;
-      if (previousTrack.catalogId != null) {
-        await playRememberedTrack(previousTrack);
-        return;
-      }
-      if (!await File(previousTrack.filePath).exists()) {
-        debugPrint('[AudioPlayerService] Missing previous track file');
-        continue;
-      }
-      await playLocalTrack(
-        trackId: previousTrack.id,
-        filePath: previousTrack.filePath,
-        title: previousTrack.title,
-        artist: previousTrack.artist,
-        album: previousTrack.album,
-        artworkPath: previousTrack.artworkPath,
-      );
-      return;
-    }
+    await playNextAvailableQueueTrack<Track>(
+      maxAttempts: _libraryController!.currentPlaylist.length,
+      canContinue: () => navigationRevision == _queueNavigationRevision,
+      nextTrack: _libraryController!.getPreviousTrack,
+      playTrack: (Track previousTrack) async {
+        if (previousTrack.catalogId != null) {
+          await _playRememberedTrack(previousTrack, navigationRevision);
+        } else {
+          if (!await File(previousTrack.filePath).exists()) {
+            throw FileSystemException(
+              'Missing previous track file',
+              previousTrack.filePath,
+            );
+          }
+          await _playLocalTrack(
+            trackId: previousTrack.id,
+            filePath: previousTrack.filePath,
+            title: previousTrack.title,
+            artist: previousTrack.artist,
+            album: previousTrack.album,
+            artworkPath: previousTrack.artworkPath,
+            navigationRevision: navigationRevision,
+          );
+        }
+        if (navigationRevision != _queueNavigationRevision) {
+          throw const _PlaybackNavigationSuperseded();
+        }
+        await _libraryController?.markAsPlayed(previousTrack.id);
+      },
+      onError:
+          (Track previousTrack, Object error, StackTrace stackTrace) async {
+            if (error is _PlaybackNavigationSuperseded) return false;
+            debugPrint(
+              '[AudioPlayerService] Skipping unavailable previous track '
+              '${previousTrack.id}: $error',
+            );
+            await ErrorLogService.record(
+              'AudioPlayerService.skipToPrevious',
+              error,
+              stackTrace,
+            );
+            return navigationRevision == _queueNavigationRevision;
+          },
+    );
   }
 
   Future<void> dispose() async {

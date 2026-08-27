@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio_background/just_audio_background.dart';
@@ -11,10 +13,13 @@ import 'core/utils/auth_service.dart';
 import 'core/utils/artwork_cache_manager.dart';
 import 'core/utils/audio_file_picker.dart';
 import 'core/utils/backend_status_service.dart';
+import 'core/utils/catalog_service.dart';
 import 'core/utils/device_performance_service.dart';
 import 'core/utils/error_log_service.dart';
 import 'core/utils/performance_mode_service.dart';
 import 'features/library/library_controller.dart';
+import 'features/library/models/catalog_track.dart';
+import 'features/library/models/track.dart';
 import 'features/rooms/room_controller.dart';
 
 /// Created eagerly so the bootstrap device-profile step can preload the
@@ -75,15 +80,24 @@ Widget _buildReadyApplication(BuildContext context) {
   return MultiProvider(
     providers: <ChangeNotifierProvider<dynamic>>[
       ChangeNotifierProvider<BackendStatusService>(
-        create: (_) => BackendStatusService()..startMonitoring(),
+        create: (_) {
+          final BackendStatusService service = BackendStatusService();
+          service.addListener(() {
+            CatalogService.updateServerConnection(service.isConnected);
+          });
+          CatalogService.updateServerConnection(service.isConnected);
+          service.startMonitoring();
+          return service;
+        },
       ),
       ChangeNotifierProvider<RoomController>(create: (_) => RoomController()),
       ChangeNotifierProvider<LibraryController>(
         create: (_) {
           final LibraryController controller = LibraryController(
             accountId: AuthService.instance.userId,
-          )..initialize();
+          );
           AudioPlayerService.instance.setLibraryController(controller);
+          unawaited(_initializeLibraryCatalogSync(controller));
           return controller;
         },
       ),
@@ -96,4 +110,28 @@ Widget _buildReadyApplication(BuildContext context) {
     ],
     child: const ResonanseApp(),
   );
+}
+
+Future<void> _initializeLibraryCatalogSync(LibraryController controller) async {
+  await controller.initialize();
+  for (final Track track in controller.tracks) {
+    final String catalogId = track.catalogId?.trim() ?? '';
+    final String sourceUrl = track.sourceUrl?.trim() ?? '';
+    final bool userKeptTrack = track.lastPlayed != null || track.isDownloaded;
+    if (catalogId.isEmpty || sourceUrl.isEmpty || !userKeptTrack) continue;
+    unawaited(
+      CatalogService.syncToServer(
+        CatalogTrack(
+          id: catalogId,
+          provider: 'soundcloud',
+          title: track.title,
+          artist: track.artist,
+          storageState: track.isStoredOnServer ? 'stored' : 'remote',
+          sourceUrl: sourceUrl,
+          artworkUrl: track.artworkUrl,
+          duration: track.duration,
+        ),
+      ),
+    );
+  }
 }

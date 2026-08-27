@@ -157,6 +157,69 @@ Future<void> main() async {
     expect(library.trackById(soundCloudTrack.id)?.isLiked, isTrue);
   });
 
+  testWidgets('remote catalog track exposes an offline download action', (
+    WidgetTester tester,
+  ) async {
+    final Track soundCloudTrack = Track(
+      id: 'soundcloud_77',
+      catalogId: 'soundcloud_77',
+      title: 'Remote track',
+      artist: 'Artist',
+      filePath: '',
+      isLocal: false,
+      sourceUrl: 'https://soundcloud.com/artist/remote-track',
+    );
+    library.addTracks(<Track>[soundCloudTrack]);
+    local.setTrack(
+      trackId: soundCloudTrack.id,
+      title: soundCloudTrack.title,
+      artist: soundCloudTrack.artist,
+      filePath: '',
+    );
+
+    await pumpPlayer(tester);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Сохранить для офлайн-прослушивания'),
+      260,
+      scrollable: playerScrollable(),
+    );
+
+    expect(
+      find.byTooltip('Сохранить для офлайн-прослушивания'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('downloaded catalog track reports that it is available offline', (
+    WidgetTester tester,
+  ) async {
+    final Track soundCloudTrack = Track(
+      id: 'soundcloud_78',
+      catalogId: 'soundcloud_78',
+      title: 'Cached track',
+      artist: 'Artist',
+      filePath: '/private/cache/track.mp3',
+      isLocal: false,
+      isDownloaded: true,
+    );
+    library.addTracks(<Track>[soundCloudTrack]);
+    local.setTrack(
+      trackId: soundCloudTrack.id,
+      title: soundCloudTrack.title,
+      artist: soundCloudTrack.artist,
+      filePath: soundCloudTrack.filePath,
+    );
+
+    await pumpPlayer(tester);
+    await tester.scrollUntilVisible(
+      find.byTooltip('Трек уже доступен офлайн'),
+      260,
+      scrollable: playerScrollable(),
+    );
+
+    expect(find.byTooltip('Трек уже доступен офлайн'), findsOneWidget);
+  });
+
   testWidgets('room overlay exposes owner, participants, chat and R sync', (
     WidgetTester tester,
   ) async {

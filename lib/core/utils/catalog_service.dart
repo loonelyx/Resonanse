@@ -2,16 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../../features/library/models/catalog_track.dart';
 import 'artwork_cache_manager.dart';
+import 'catalog_audio_cache.dart';
 import 'resonanse_api_client.dart';
 import 'soundcloud_client.dart';
 
 const bool directSoundCloudEnabled = bool.fromEnvironment(
   'RESONANSE_ENABLE_DIRECT_SOUNDCLOUD',
-  defaultValue: false,
+  // Direct discovery is a development/profile capability. Production keeps
+  // the existing release gate unless the owner explicitly opts in at build
+  // time with the dart define above.
+  defaultValue: !kReleaseMode,
 );
 
 class CatalogPlayback {
@@ -29,7 +34,18 @@ class CatalogPlayback {
 class CatalogService {
   CatalogService._();
 
-  static final SoundCloudClient _soundCloud = SoundCloudClient();
+  static SoundCloudClient _soundCloud = SoundCloudClient();
+  static bool _serverConnected = false;
+  static final Map<String, CatalogTrack> _pendingServerCopies =
+      <String, CatalogTrack>{};
+  static Future<void>? _serverCopyFlush;
+
+  static bool get isServerConnected => _serverConnected;
+
+  static void updateServerConnection(bool connected) {
+    _serverConnected = connected;
+    if (connected) unawaited(_flushServerCopies());
+  }
 
   static Future<List<CatalogTrack>> search(
     String query, {
@@ -40,12 +56,21 @@ class CatalogService {
     if (_isSoundCloudUrl(cleaned)) {
       return <CatalogTrack>[await resolveUrl(cleaned)];
     }
-    try {
-      return await _searchFromServer(cleaned, limit: limit);
-    } catch (_) {
-      if (!directSoundCloudEnabled) rethrow;
-      return _soundCloud.search(cleaned, limit: limit);
+
+    if (directSoundCloudEnabled) {
+      try {
+        final List<CatalogTrack> direct = await _soundCloud.search(
+          cleaned,
+          limit: limit,
+        );
+        if (direct.isNotEmpty || !isServerConnected) return direct;
+      } catch (directError, directStackTrace) {
+        if (!isServerConnected) {
+          Error.throwWithStackTrace(directError, directStackTrace);
+        }
+      }
     }
+    return _searchFromServer(cleaned, limit: limit);
   }
 
   static Future<CatalogTrack> importUrl(String url) async {
@@ -74,61 +99,97 @@ class CatalogService {
     if (!_isSoundCloudUrl(cleaned)) {
       throw const FormatException('Введите корректную HTTPS-ссылку SoundCloud');
     }
-    try {
-      final http.Response response = await ResonanseApiClient.postJson(
-        '/catalog/resolve-url',
-        <String, dynamic>{'url': cleaned},
-      );
-      final Map<String, dynamic> payload = _decode(response.body);
-      if (response.statusCode != 200) throw Exception(_error(payload));
-      final Map<String, dynamic>? trackJson =
-          payload['track'] as Map<String, dynamic>?;
-      if (trackJson == null) {
-        throw const FormatException('Сервер не вернул данные трека');
+
+    if (directSoundCloudEnabled) {
+      try {
+        return await _soundCloud.resolveUrl(cleaned);
+      } catch (directError, directStackTrace) {
+        if (!isServerConnected) {
+          Error.throwWithStackTrace(directError, directStackTrace);
+        }
       }
-      return CatalogTrack.fromJson(trackJson);
-    } catch (_) {
-      if (!directSoundCloudEnabled) rethrow;
-      return _soundCloud.resolveUrl(cleaned);
     }
+    final http.Response response = await ResonanseApiClient.postJson(
+      '/catalog/resolve-url',
+      <String, dynamic>{'url': cleaned},
+    );
+    final Map<String, dynamic> payload = _decode(response.body);
+    if (response.statusCode != 200) throw Exception(_error(payload));
+    final Map<String, dynamic>? trackJson =
+        payload['track'] as Map<String, dynamic>?;
+    if (trackJson == null) {
+      throw const FormatException('Сервер не вернул данные трека');
+    }
+    return CatalogTrack.fromJson(trackJson);
   }
 
   static Future<CatalogPlayback> play(
     String catalogId, {
     CatalogTrack? track,
-    bool serverConnected = false,
+    bool? serverConnected,
   }) async {
-    if (serverConnected || !directSoundCloudEnabled) {
-      try {
-        return await _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
-      } catch (_) {
-        if (!directSoundCloudEnabled) rethrow;
-      }
+    if (serverConnected != null) updateServerConnection(serverConnected);
+    final bool shouldSyncServer = serverConnected ?? isServerConnected;
+    if (!directSoundCloudEnabled) {
+      return _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
     }
+
     try {
       final SoundCloudStream stream = await _soundCloud.playback(
         catalogId,
         fallbackTrack: track,
       );
-      if (serverConnected) {
-        unawaited(_queueServerCopy(stream.track));
-      }
+      _scheduleServerCopy(stream.track);
       return CatalogPlayback(
         track: stream.track,
         url: stream.url,
         mode: 'soundcloud',
       );
-    } catch (directError) {
-      if (serverConnected) {
+    } catch (directError, directStackTrace) {
+      if (shouldSyncServer) {
         try {
           return await _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
         } catch (_) {
-          // The direct SoundCloud error is more useful than a secondary server
-          // miss when the server has not seen this discovery yet.
+          // Keep the direct SoundCloud failure: it describes why independent
+          // playback failed, while the server request is only a fallback.
         }
       }
-      rethrow;
+      Error.throwWithStackTrace(directError, directStackTrace);
     }
+  }
+
+  /// Downloads a progressive SoundCloud stream into the app-private account
+  /// cache. This intentionally bypasses the server: a listener can prepare an
+  /// offline copy even while the backend is unavailable.
+  static Future<String> downloadToCache({
+    required CatalogTrack track,
+    required String accountId,
+  }) async {
+    if (!directSoundCloudEnabled) {
+      throw StateError('Прямой каталог отключён для этой сборки');
+    }
+    final SoundCloudStream stream = await _soundCloud.playback(
+      track.id,
+      fallbackTrack: track,
+    );
+    if (stream.protocol.toLowerCase() != 'progressive' ||
+        stream.codec?.toLowerCase() != 'mp3') {
+      throw const FormatException(
+        'Для офлайн-кэша SoundCloud не предоставил progressive MP3',
+      );
+    }
+    final String path = await CatalogAudioCache.instance.download(
+      accountId: accountId,
+      catalogId: track.id,
+      url: stream.url,
+    );
+    _scheduleServerCopy(stream.track);
+    return path;
+  }
+
+  static Future<void> syncToServer(CatalogTrack track) {
+    _scheduleServerCopy(track);
+    return isServerConnected ? _flushServerCopies() : Future<void>.value();
   }
 
   /// [sourceUrl] lets the server re-resolve a search result whose short-lived
@@ -238,15 +299,64 @@ class CatalogService {
     return CatalogTrack.fromJson(trackJson);
   }
 
-  static Future<void> _queueServerCopy(CatalogTrack track) async {
+  static void _scheduleServerCopy(CatalogTrack track) {
     final String sourceUrl = track.sourceUrl?.trim() ?? '';
     if (sourceUrl.isEmpty) return;
-    try {
-      await importUrl(sourceUrl);
-    } catch (_) {
-      // Playback is intentionally independent from catalog ingestion. A later
-      // online play can retry without interrupting the listener.
+    _pendingServerCopies[track.id] = track;
+    if (isServerConnected) unawaited(_flushServerCopies());
+  }
+
+  static Future<void> _flushServerCopies() {
+    final Future<void>? pending = _serverCopyFlush;
+    if (pending != null) return pending;
+    late final Future<void> tracked;
+    tracked = _runServerCopyFlush().whenComplete(() {
+      if (identical(_serverCopyFlush, tracked)) _serverCopyFlush = null;
+    });
+    _serverCopyFlush = tracked;
+    return tracked;
+  }
+
+  static Future<void> _runServerCopyFlush() async {
+    if (!isServerConnected || _pendingServerCopies.isEmpty) return;
+    final List<CatalogTrack> snapshot = _pendingServerCopies.values.toList();
+    for (final CatalogTrack track in snapshot) {
+      if (!isServerConnected) return;
+      final String sourceUrl = track.sourceUrl?.trim() ?? '';
+      if (sourceUrl.isEmpty) {
+        _pendingServerCopies.remove(track.id);
+        continue;
+      }
+      try {
+        await importUrl(sourceUrl);
+        if (identical(_pendingServerCopies[track.id], track)) {
+          _pendingServerCopies.remove(track.id);
+        }
+      } catch (_) {
+        // Keep the item for the next successful backend heartbeat. Local
+        // playback/download never waits for this best-effort server copy.
+      }
     }
+  }
+
+  @visibleForTesting
+  static int get pendingServerCopyCount => _pendingServerCopies.length;
+
+  @visibleForTesting
+  static void resetConnectionStateForTesting() {
+    _serverConnected = false;
+    _pendingServerCopies.clear();
+    _serverCopyFlush = null;
+  }
+
+  @visibleForTesting
+  static set soundCloudClientForTesting(SoundCloudClient client) {
+    _soundCloud = client;
+  }
+
+  @visibleForTesting
+  static void resetSoundCloudClientForTesting() {
+    _soundCloud = SoundCloudClient();
   }
 
   static Future<List<CatalogTrack>> library() async {

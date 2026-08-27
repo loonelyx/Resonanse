@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/utils/audio_metadata_service.dart';
 import '../../core/utils/artwork_cache_manager.dart';
+import '../../core/utils/catalog_audio_cache.dart';
 import '../../core/utils/error_log_service.dart';
 import 'library_store.dart';
 import 'models/catalog_track.dart';
@@ -23,6 +24,7 @@ typedef ScanPermissionRequest = Future<bool> Function();
 typedef MusicPathsProvider = List<String> Function();
 typedef DocumentsDirectoryProvider = Future<Directory> Function();
 typedef ArtworkCacheClearer = Future<void> Function();
+typedef CatalogAudioCacheClearer = Future<void> Function(String accountId);
 
 /// Android auto-discovery deliberately stays inside folders where users
 /// normally expect music. Other files can still be selected explicitly by the
@@ -198,6 +200,7 @@ class LibraryController extends ChangeNotifier {
     DocumentsDirectoryProvider documentsDirectoryProvider =
         getApplicationDocumentsDirectory,
     ArtworkCacheClearer? artworkCacheClearer,
+    CatalogAudioCacheClearer? catalogAudioCacheClearer,
     LibraryStore? libraryStore,
     int metadataConcurrency = 4,
     int maxTraversalEntries = 25000,
@@ -213,6 +216,8 @@ class LibraryController extends ChangeNotifier {
        _documentsDirectoryProvider = documentsDirectoryProvider,
        _artworkCacheClearer =
            artworkCacheClearer ?? ArtworkCacheManager.instance.clearAll,
+       _catalogAudioCacheClearer =
+           catalogAudioCacheClearer ?? CatalogAudioCache.instance.clearAccount,
        _libraryStore = libraryStore ?? _defaultLibraryStore(),
        _metadataConcurrency = metadataConcurrency,
        _maxTraversalEntries = maxTraversalEntries,
@@ -232,6 +237,7 @@ class LibraryController extends ChangeNotifier {
   final MusicPathsProvider? _musicPathsProvider;
   final DocumentsDirectoryProvider _documentsDirectoryProvider;
   final ArtworkCacheClearer _artworkCacheClearer;
+  final CatalogAudioCacheClearer _catalogAudioCacheClearer;
   final LibraryStore _libraryStore;
   final int _metadataConcurrency;
   final int _maxTraversalEntries;
@@ -336,34 +342,135 @@ class LibraryController extends ChangeNotifier {
     String? artworkPath,
     bool markPlayed = true,
   }) async {
+    await rememberCatalogTracks(
+      <CatalogTrack>[track],
+      artworkPaths: <String, String?>{track.id: artworkPath},
+      markPlayed: markPlayed,
+    );
+  }
+
+  /// Persists discovery results as a local ordered catalogue. They remain
+  /// usable without the Resonanse backend and do not enter history unless the
+  /// listener actually starts them.
+  Future<List<Track>> rememberCatalogTracks(
+    Iterable<CatalogTrack> tracks, {
+    Map<String, String?> artworkPaths = const <String, String?>{},
+    bool markPlayed = false,
+  }) async {
+    final String? targetAccountId = _accountId;
+    await initialize();
+    if (targetAccountId == null || targetAccountId != _accountId) {
+      return const <Track>[];
+    }
+    final List<Track> remembered = <Track>[];
+    final Set<String> seen = <String>{};
+    for (final CatalogTrack track in tracks) {
+      if (track.id.isEmpty || !seen.add(track.id)) continue;
+      remembered.add(
+        _upsertCatalogTrack(
+          track,
+          artworkPath: artworkPaths[track.id],
+          markPlayed: markPlayed,
+        ),
+      );
+    }
+    if (remembered.isEmpty) return const <Track>[];
+    await _replaceStoredAccount();
+    notifyListeners();
+    return List<Track>.unmodifiable(remembered);
+  }
+
+  /// Persists a catalog track together with its app-private offline file.
+  /// The file is never treated as a device scan result and therefore remains
+  /// available when the user is offline or the public Music folder changes.
+  Future<void> rememberDownloadedCatalogTrack(
+    CatalogTrack track, {
+    required String filePath,
+    String? artworkPath,
+  }) async {
     final String? targetAccountId = _accountId;
     await initialize();
     if (targetAccountId == null || targetAccountId != _accountId) return;
-    final Track remembered = _upsertCatalogTrack(
-      track,
-      artworkPath: artworkPath,
-      markPlayed: markPlayed,
+    final int existingIndex = _tracks.indexWhere(
+      (Track item) => item.id == track.id,
     );
-    await _saveTrack(remembered);
+    final Track? existing = existingIndex >= 0 ? _tracks[existingIndex] : null;
+    final Track downloaded = Track(
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      filePath: filePath,
+      duration: track.duration,
+      artworkPath: artworkPath ?? existing?.artworkPath,
+      artworkUrl: track.artworkUrl ?? existing?.artworkUrl,
+      isLocal: false,
+      catalogId: track.id,
+      sourceUrl: track.sourceUrl ?? existing?.sourceUrl,
+      isStoredOnServer: track.isStored || (existing?.isStoredOnServer ?? false),
+      isDownloaded: true,
+      isLiked: existing?.isLiked ?? false,
+      lastPlayed: existing?.lastPlayed,
+    );
+    if (existingIndex >= 0) {
+      _tracks[existingIndex] = downloaded;
+    } else {
+      _tracks.add(downloaded);
+    }
+    _replaceTrackInCurrentPlaylist(downloaded);
+    await _saveTrack(downloaded);
     notifyListeners();
+  }
+
+  /// Repairs a stale offline marker after Android removed the cached file.
+  /// The catalog identity and user state stay intact so online playback can
+  /// resolve the track again immediately.
+  Future<void> clearMissingDownloadedCatalogTrack(String trackId) async {
+    await initialize();
+    final int index = _tracks.indexWhere((Track track) => track.id == trackId);
+    if (index < 0 || !_tracks[index].isDownloaded) return;
+    final Track existing = _tracks[index];
+    final Track repaired = Track(
+      id: existing.id,
+      title: existing.title,
+      artist: existing.artist,
+      filePath: '',
+      album: existing.album,
+      duration: existing.duration,
+      artworkPath: existing.artworkPath,
+      artworkUrl: existing.artworkUrl,
+      catalogId: existing.catalogId,
+      sourceUrl: existing.sourceUrl,
+      isLiked: existing.isLiked,
+      lastPlayed: existing.lastPlayed,
+      isLocal: existing.isLocal,
+      isDownloaded: false,
+      isStoredOnServer: existing.isStoredOnServer,
+      sourceFileSizeBytes: existing.sourceFileSizeBytes,
+      sourceModifiedAtMs: existing.sourceModifiedAtMs,
+    );
+    _tracks[index] = repaired;
+    _replaceTrackInCurrentPlaylist(repaired);
+    await _saveTrack(repaired);
+    notifyListeners();
+  }
+
+  void _replaceTrackInCurrentPlaylist(Track updated) {
+    if (!_currentPlaylist.any((Track track) => track.id == updated.id)) return;
+    _currentPlaylist = List<Track>.unmodifiable(
+      _currentPlaylist.map(
+        (Track track) => track.id == updated.id ? updated : track,
+      ),
+    );
+    _playlistRevision += 1;
   }
 
   Future<void> hydrateCatalogTracks(List<CatalogTrack> tracks) async {
     final String? targetAccountId = _accountId;
     await initialize();
     if (targetAccountId == null || targetAccountId != _accountId) return;
-    final Set<String> serverIds = tracks
-        .map((CatalogTrack track) => track.id)
-        .toSet();
-    _tracks.removeWhere(
-      (Track track) =>
-          !track.isLocal &&
-          !track.isDownloaded &&
-          !track.isLiked &&
-          track.lastPlayed == null &&
-          track.catalogId != null &&
-          !serverIds.contains(track.catalogId),
-    );
+    // Server hydration is a merge, not an ownership snapshot. Direct
+    // SoundCloud discoveries belong to the device library even when the
+    // backend was offline and therefore does not know them yet.
     for (final CatalogTrack track in tracks) {
       _upsertCatalogTrack(track, markPlayed: false);
     }
@@ -403,6 +510,7 @@ class LibraryController extends ChangeNotifier {
     } else {
       _tracks.add(remembered);
     }
+    _replaceTrackInCurrentPlaylist(remembered);
     return remembered;
   }
 
@@ -511,6 +619,15 @@ class LibraryController extends ChangeNotifier {
     } catch (error, stackTrace) {
       await ErrorLogService.record(
         'LibraryController.deleteAccountArtworkCache',
+        error,
+        stackTrace,
+      );
+    }
+    try {
+      await _catalogAudioCacheClearer(normalized);
+    } catch (error, stackTrace) {
+      await ErrorLogService.record(
+        'LibraryController.deleteAccountAudioCache',
         error,
         stackTrace,
       );
