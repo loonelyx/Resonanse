@@ -24,7 +24,7 @@ Resonanse — Android-first приложение для личной музык�
 | Проверка | Результат |
 |---|---:|
 | `flutter analyze` | 0 проблем |
-| Flutter tests | 300/300, 48 test-файлов |
+| Flutter tests | 304/304, 49 test-файлов |
 | Flutter line coverage | 5137/8567 = 59,96% (замер 4 августа) |
 | `npm run lint` | успешно |
 | Jest | 203/203, 26 suites |
