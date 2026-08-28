@@ -77,6 +77,16 @@ server/dist/
 server/uploads/
 server/catalog-media/
 server/backups/
+# Local scratch/diagnostic scripts must never be committed: they are written
+# against one machine's database and break `npm run lint` for everyone else.
+server/inspect-*.js
+server/*.local.js
+
+# Local runtime state
+.env
+.env.*
+!.env.example
+.uploads/
 
 # Keys and secrets
 android/key.properties
@@ -95,3 +105,6 @@ ios_old/
 
 # Local operator tools (ffmpeg/ffprobe), not redistributed
 .tools-local/
+
+# Vendored example app build output (was committed by accident)
+third_party/**/example/**/build/

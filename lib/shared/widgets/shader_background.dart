@@ -105,7 +105,8 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   }
 
   void _syncTicker() {
-    final bool shouldAnimate = !_effectsDisabled &&
+    final bool shouldAnimate =
+        !_effectsDisabled &&
         widget.colorMix > 0.001 &&
         !MediaQuery.disableAnimationsOf(context);
     if (shouldAnimate && !_ticker.isActive) {

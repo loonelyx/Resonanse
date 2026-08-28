@@ -325,6 +325,30 @@ class LocalAuthStore {
   static Future<String?> readPassword(String localId) =>
       SecureStorage.read(_passwordKey(localId));
 
+  /// Re-derives the previous verifier after a failed remote password change.
+  /// Deliberately separate from [updatePassword]: this path must restore the
+  /// exact prior material, including the stored plaintext, so the local and
+  /// server passwords cannot drift apart.
+  static Future<LocalAuthAccount> restorePassword(
+    LocalAuthAccount account,
+    String password,
+  ) => _mutate(() async {
+    final String salt = _randomSalt();
+    final String verifier = await _passwordVerifier(
+      password,
+      salt,
+      _passwordIterations,
+    );
+    await SecureStorage.write(_passwordKey(account.localId), password);
+    final LocalAuthAccount restored = account.copyWith(
+      passwordSalt: salt,
+      passwordVerifier: verifier,
+      passwordIterations: _passwordIterations,
+    );
+    await _saveUnlocked(restored);
+    return restored;
+  });
+
   static Future<void> writePassword(String localId, String password) =>
       SecureStorage.write(_passwordKey(localId), password);
 

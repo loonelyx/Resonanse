@@ -153,6 +153,15 @@ android {
             if (releaseSigningConfigured) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            // R8 with resource shrinking: the release APK was shipping
+            // unminified with Dart/Kotlin symbols in the clear, and
+            // codemagic.yaml already expects mapping.txt as an artifact.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

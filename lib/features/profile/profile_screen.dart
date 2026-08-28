@@ -10,6 +10,7 @@ import '../../core/utils/account_export_service.dart';
 import '../../core/utils/auth_service.dart';
 import '../../core/utils/diagnostic_share_service.dart';
 import '../../core/utils/error_log_service.dart';
+import '../../core/utils/local_auth_store.dart';
 import '../../core/utils/sensitive_clipboard_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
@@ -620,6 +621,7 @@ class _ProfilePageState extends State<ProfilePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            const _AccountSyncBanner(),
             if (!_showSettings) ...<Widget>[
               BlurredContainer(
                 sigma: UIConstants.blurSigma,
@@ -935,6 +937,110 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Surfaces a failed server sync for the local account.
+///
+/// `LocalAuthAccount.syncError` was written by every failing sync path but read
+/// by no widget, so an account that only exists on this device — a rejected
+/// server-side registration, a password change the server refused — looked
+/// completely normal until the next login from another device failed.
+class _AccountSyncBanner extends StatefulWidget {
+  const _AccountSyncBanner();
+
+  @override
+  State<_AccountSyncBanner> createState() => _AccountSyncBannerState();
+}
+
+class _AccountSyncBannerState extends State<_AccountSyncBanner> {
+  bool _isRetrying = false;
+
+  Future<void> _retry() async {
+    setState(() => _isRetrying = true);
+    try {
+      await AuthService.instance.synchronizePendingAccount();
+    } finally {
+      if (mounted) setState(() => _isRetrying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final AuthService auth = AuthService.instance;
+    if (!auth.hasUnsyncedAccount) return const SizedBox.shrink();
+
+    final bool conflict = auth.syncState == LocalAccountSyncState.conflict;
+    final String message =
+        auth.syncError ??
+        (conflict
+            ? 'Аккаунт на сервере отличается от локального.'
+            : 'Аккаунт сохранён только на этом устройстве.');
+    final Color accent = conflict
+        ? Colors.orange.shade300
+        : Colors.amber.shade200;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: BlurredContainer(
+        sigma: UIConstants.blurSigma,
+        opacity: UIConstants.blurOpacity,
+        borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+        border: Border.all(
+          color: accent.withValues(alpha: 0.5),
+          width: UIConstants.borderWidth,
+        ),
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(
+              conflict ? Icons.sync_problem_rounded : Icons.cloud_off_rounded,
+              size: 20,
+              color: accent,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    conflict
+                        ? 'Конфликт синхронизации'
+                        : 'Аккаунт не синхронизирован',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: accent,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    message,
+                    style: const TextStyle(fontSize: 13, height: 1.3),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: _isRetrying ? null : _retry,
+                      icon: _isRetrying
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded, size: 18),
+                      label: Text(_isRetrying ? 'Синхронизация…' : 'Повторить'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
       ),

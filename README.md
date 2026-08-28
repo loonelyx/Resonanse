@@ -19,17 +19,17 @@ Resonanse — Android-first приложение для личной музык�
 | Google Play/App Store | Не входят в текущую продуктовую цель |
 | Широкий direct APK release | 68 технически исправлено, 2 риска приняты владельцем; остаются endpoint, device/operations и независимый security review |
 
-Подтверждённый автоматизированный срез на 4 августа 2026 года:
+Подтверждённый автоматизированный срез на 28 августа 2026 года:
 
 | Проверка | Результат |
 |---|---:|
 | `flutter analyze` | 0 проблем |
-| Flutter tests | 242/242, 38 test-файлов |
-| Flutter line coverage | 5137/8567 = 59,96% |
+| Flutter tests | 300/300, 48 test-файлов |
+| Flutter line coverage | 5137/8567 = 59,96% (замер 4 августа) |
 | `npm run lint` | успешно |
-| Jest | 178/178, 23 suites |
-| Server line / branch / function coverage | 81,14% / 65,83% / 85,89% |
-| `npm audit --audit-level=high` | 0 известных уязвимостей |
+| Jest | 203/203, 26 suites |
+| Server line / branch / function coverage | 81,14% / 65,83% / 85,89% (замер 4 августа) |
+| `npm audit --omit=dev` | 0 известных уязвимостей |
 | License inventory | 557 Node package records; 2 требуют ручного уточнения metadata |
 | Android debug APK | собрано: 202 870 157 bytes |
 | Android profile APK | `Resonanse Dev` для LAN: 89 346 134 bytes, подпись проверена |

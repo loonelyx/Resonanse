@@ -25,7 +25,11 @@ class OptionalBlur extends StatelessWidget {
       return child;
     }
     return BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma, tileMode: tileMode),
+      filter: ImageFilter.blur(
+        sigmaX: sigma,
+        sigmaY: sigma,
+        tileMode: tileMode,
+      ),
       child: child,
     );
   }

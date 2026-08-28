@@ -1,9 +1,12 @@
 const { runProcess } = require("./downloader");
+const { BoundedSemaphore } = require("./semaphore");
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const MAX_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_CONCURRENT = 2;
+const DEFAULT_MAX_QUEUED = 8;
 
 function boundedInteger(value, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   const parsed = Number(value);
@@ -101,6 +104,8 @@ class YtDlpAdapter {
     timeoutMs = process.env.YTDLP_TIMEOUT_MS,
     maxOutputBytes = process.env.YTDLP_MAX_OUTPUT_BYTES,
     impersonate = process.env.YTDLP_IMPERSONATE,
+    maxConcurrent = process.env.YTDLP_MAX_CONCURRENT,
+    maxQueued = process.env.YTDLP_MAX_QUEUED,
     processRunner = runProcess,
   } = {}) {
     this.enabled = Boolean(enabled);
@@ -115,6 +120,19 @@ class YtDlpAdapter {
     });
     this.impersonate = normalizedImpersonate(impersonate);
     this.processRunner = processRunner;
+    // Each resolve spawns a Python process that can run for timeoutMs, so the
+    // fan-out is capped independently of the HTTP rate limit.
+    this.semaphore = new BoundedSemaphore({
+      maxConcurrent: boundedInteger(maxConcurrent, DEFAULT_MAX_CONCURRENT, {
+        min: 1,
+        max: 16,
+      }),
+      maxQueued: boundedInteger(maxQueued, DEFAULT_MAX_QUEUED, { min: 0, max: 128 }),
+      label: "yt-dlp",
+      rejectionCode: "soundcloud_ytdlp_busy",
+      rejectionStatus: 503,
+      rejectionMessage: "yt-dlp занят, попробуйте позже",
+    });
     this.available = false;
     this.version = null;
   }
@@ -182,7 +200,7 @@ class YtDlpAdapter {
 
     let stdout;
     try {
-      ({ stdout } = await this.processRunner(
+      ({ stdout } = await this.semaphore.run(() => this.processRunner(
         this.executable,
         [
           "--ignore-config",
@@ -209,8 +227,9 @@ class YtDlpAdapter {
           timeoutMs: this.timeoutMs,
           maxCaptureBytes: this.maxOutputBytes,
         },
-      ));
+      )));
     } catch (error) {
+      if (error?.code === "soundcloud_ytdlp_busy") throw error;
       throw adapterError(
         error?.code === "catalog_tool_missing"
           ? "soundcloud_ytdlp_unavailable"

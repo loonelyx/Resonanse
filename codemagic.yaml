@@ -35,11 +35,17 @@ workflows:
           test -n "$CM_KEY_ALIAS"
           test -n "$CM_KEY_PASSWORD"
           flutter build apk --release \
+            --obfuscate \
+            --split-debug-info=build/app/outputs/symbols \
             --dart-define=API_BASE_URL="$API_BASE_URL" \
             --dart-define=WS_URL="$WS_URL"
+          # R8 is enabled for the release build type, so this artifact must
+          # exist; failing here beats shipping an unretraceable APK.
+          test -f build/app/outputs/mapping/release/mapping.txt
           sha256sum build/app/outputs/flutter-apk/app-release.apk \
             > build/app/outputs/flutter-apk/app-release.apk.sha256
     artifacts:
       - build/app/outputs/flutter-apk/app-release.apk
       - build/app/outputs/flutter-apk/app-release.apk.sha256
       - build/app/outputs/mapping/release/mapping.txt
+      - build/app/outputs/symbols/**

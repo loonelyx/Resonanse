@@ -1,7 +1,7 @@
 # SQLite production profile и backup/restore
 
 Этот runbook описывает поддерживаемый контур данных Resonanse. Он покрывает
-SQLite schema v5, `server/uploads` и `server/catalog-media`. Конфигурационные
+SQLite schema v6, `server/uploads` и `server/catalog-media`. Конфигурационные
 секреты, reverse-proxy config и operational logs в backup автоматически не
 включаются: их нужно хранить отдельно в зашифрованном secret/config backup.
 
@@ -101,7 +101,7 @@ SHA-256. Symlink и специальные filesystem entries запрещены
 1. SHA-256 и размер SQLite по manifest;
 2. `PRAGMA integrity_check`;
 3. `PRAGMA foreign_key_check`;
-4. точное соответствие schema v5;
+4. точное соответствие schema v6;
 5. с `--media` — SHA-256/size/path inventory сохранённой `.media` копии.
 
 После ручного восстановления media roots их можно сверить с manifest:

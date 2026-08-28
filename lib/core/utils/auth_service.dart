@@ -56,6 +56,17 @@ class AuthService extends ChangeNotifier {
   bool get isServerConnected => _serverConnected;
   LocalAccountSyncState? get syncState => _localAccount?.syncState;
 
+  /// Human-readable reason the last server sync for this account failed, or
+  /// null when the account is in sync. Surfaced in the profile UI: a failed
+  /// server-side registration or password change is otherwise invisible.
+  String? get syncError => _localAccount?.syncError;
+
+  /// True when the account exists locally but the server does not know it yet,
+  /// or knows it under different credentials.
+  bool get hasUnsyncedAccount =>
+      _localAccount != null &&
+      _localAccount!.syncState != LocalAccountSyncState.synced;
+
   bool get hasLocalAccount => _localAccount != null;
 
   void updateServerConnection(bool connected) {
@@ -831,6 +842,11 @@ class AuthService extends ChangeNotifier {
       _lastErrorMessage = 'Неверный текущий пароль';
       return AuthenticationResult.invalidCredentials;
     }
+    // Captured before the local mutation so a failed server update can be
+    // rolled back instead of leaving the two passwords permanently apart.
+    final String? previousPassword =
+        currentPassword ??
+        await LocalAuthStore.readPassword(localAccount.localId);
     final LocalAuthAccount updated = await LocalAuthStore.updatePassword(
       localAccount,
       password,
@@ -851,17 +867,50 @@ class AuthService extends ChangeNotifier {
       );
       final Map<String, dynamic>? data = _decodeResponse(response.body);
       if (response.statusCode != 200) {
+        // The local password must not silently diverge from the server's: roll
+        // back to the previous verifier so the next login still works against
+        // both, and surface the failure instead of reporting success.
+        await _rollbackLocalPassword(localAccount, previousPassword);
         return _responseResult(response.statusCode, data);
       }
       if (!await _acceptSession(data)) {
+        await _rollbackLocalPassword(localAccount, previousPassword);
         _lastErrorMessage = 'Сервер вернул некорректную сессию';
         return AuthenticationResult.rejected;
       }
       return AuthenticationResult.success;
     } catch (error) {
       debugPrint('[AuthService] Password setup failed: $error');
+      await _rollbackLocalPassword(localAccount, previousPassword);
       _lastErrorMessage = 'Не удалось подключиться к серверу';
       return AuthenticationResult.unavailable;
+    }
+  }
+
+  /// Restores the pre-change local password material after a failed server
+  /// update. When the old plaintext is unavailable the account is marked
+  /// `conflict` instead: the two sides genuinely disagree and the user must be
+  /// told, which is better than a silent permanent divergence.
+  Future<void> _rollbackLocalPassword(
+    LocalAuthAccount previousAccount,
+    String? previousPassword,
+  ) async {
+    try {
+      if (previousPassword != null && previousPassword.isNotEmpty) {
+        _localAccount = await LocalAuthStore.restorePassword(
+          previousAccount,
+          previousPassword,
+        );
+        return;
+      }
+      final LocalAuthAccount conflicted = previousAccount.copyWith(
+        syncState: LocalAccountSyncState.conflict,
+        syncError: 'Пароль не сохранён на сервере',
+      );
+      await LocalAuthStore.save(conflicted);
+      _localAccount = conflicted;
+    } catch (error) {
+      debugPrint('[AuthService] Password rollback failed: $error');
     }
   }
 

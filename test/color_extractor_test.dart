@@ -237,7 +237,10 @@ void main() {
             ...List<Color>.filled(15, const Color(0xFF1B1B1D)),
           ]);
 
-      expect(_shaderChroma(palette.dominant), greaterThan(_shaderNeutralChroma));
+      expect(
+        _shaderChroma(palette.dominant),
+        greaterThan(_shaderNeutralChroma),
+      );
       expect(
         HSLColor.fromColor(palette.dominant).hue,
         inInclusiveRange(320, 360),

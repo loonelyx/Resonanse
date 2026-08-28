@@ -860,9 +860,23 @@ describe('WebSocket room integration', () => {
     reconnect.ws.send(JSON.stringify({
       type: 'join', roomId, userId: memberAccount.userId,
     }));
+    // Quarantine is not permanent: joining retries the failed deactivation, so
+    // the room is reported as gone rather than as a server error, and the row
+    // stops being active. Otherwise every member stayed locked out of all rooms
+    // until the process restarted.
     expect(await reconnect.messages.next((message) =>
-      message.type === 'joinRejected')).toMatchObject({ reason: 'server_error' });
-    await expect(db.getRoom(roomId)).resolves.toMatchObject({ is_active: 1 });
+      message.type === 'joinRejected')).toMatchObject({ reason: 'room_not_found' });
+    await expect(db.getRoom(roomId)).resolves.toMatchObject({ is_active: 0 });
+
+    const freshRoom = await jsonRequest(baseUrl, '/rooms', {
+      method: 'POST', token: memberAccount.token,
+      body: { name: 'After quarantine', isPrivate: false },
+    });
+    expect(freshRoom.response.status).toBe(201);
+    reconnect.ws.send(JSON.stringify({
+      type: 'join', roomId: freshRoom.data.roomId, userId: memberAccount.userId,
+    }));
+    await reconnect.messages.next((message) => message.type === 'joinAccepted');
   });
 
   test('quarantines instead of choosing a leader when atomic succession fails', async () => {
@@ -927,9 +941,11 @@ describe('WebSocket room integration', () => {
     const reconnect = await connect(baseUrl, account.token);
     sockets.push(reconnect.ws);
     reconnect.ws.send(JSON.stringify({ type: 'join', roomId, userId: account.userId }));
+    // The retry on join clears the quarantine, so the owner is told the room is
+    // gone and is free to create or join another one.
     expect(await reconnect.messages.next((message) =>
-      message.type === 'joinRejected')).toMatchObject({ reason: 'server_error' });
-    await expect(db.getRoom(roomId)).resolves.toMatchObject({ is_active: 1 });
+      message.type === 'joinRejected')).toMatchObject({ reason: 'room_not_found' });
+    await expect(db.getRoom(roomId)).resolves.toMatchObject({ is_active: 0 });
   });
 
   test('validates audio, enforces absolute media expiry and revokes it with the room', async () => {

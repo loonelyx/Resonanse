@@ -29,12 +29,24 @@ function cleanMetadata(value, fallback) {
     .slice(0, 300);
 }
 
+function abortedError() {
+  const error = new Error("Catalog download cancelled");
+  error.code = "catalog_download_cancelled";
+  return error;
+}
+
 function runProcess(executable, args, {
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxCaptureBytes = MAX_CAPTURE_BYTES,
   signal,
 } = {}) {
   return new Promise((resolve, reject) => {
+    // An already-aborted signal never fires the "abort" event, so shutdown and
+    // track deletion used to wait for the full process timeout.
+    if (signal?.aborted) {
+      reject(abortedError());
+      return;
+    }
     const child = spawn(executable, args, {
       shell: false,
       windowsHide: true,
@@ -43,13 +55,28 @@ function runProcess(executable, args, {
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let spawned = false;
+    let killRequested = false;
     const append = (current, chunk) =>
       `${current}${chunk.toString("utf8")}`.slice(-maxCaptureBytes);
     child.stdout.on("data", (chunk) => { stdout = append(stdout, chunk); });
     child.stderr.on("data", (chunk) => { stderr = append(stderr, chunk); });
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    const kill = () => {
+      // Before the "spawn" event there is no OS process to signal yet; remember
+      // the request and deliver it as soon as the child exists.
+      if (!spawned) {
+        killRequested = true;
+        return;
+      }
+      child.kill("SIGKILL");
+    };
+    child.once("spawn", () => {
+      spawned = true;
+      if (killRequested) child.kill("SIGKILL");
+    });
+    const timer = setTimeout(kill, timeoutMs);
     timer.unref?.();
-    const abort = () => child.kill("SIGKILL");
+    const abort = () => kill();
     signal?.addEventListener("abort", abort, { once: true });
 
     child.once("error", (error) => {
@@ -66,9 +93,7 @@ function runProcess(executable, args, {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       if (signal?.aborted) {
-        const error = new Error("Catalog download cancelled");
-        error.code = "catalog_download_cancelled";
-        reject(error);
+        reject(abortedError());
         return;
       }
       if (code !== 0) {

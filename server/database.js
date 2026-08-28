@@ -28,13 +28,36 @@ const dbPath = configuredDbPath
     : path.join(__dirname, "resonanse.db"));
 const dbDirectory = path.dirname(dbPath);
 fs.mkdirSync(dbDirectory, { recursive: true });
-const db = new sqlite3.Database(dbPath);
+
+// An open failure (EMFILE, SQLITE_CANTOPEN, revoked permissions) must surface as
+// a rejected promise. Without an open callback sqlite3 emits an unhandled
+// "error" event on the Database object and Node terminates the whole process.
+let settleOpen = null;
+let databaseOpenFailed = false;
+const databaseOpened = new Promise((resolve, reject) => {
+  settleOpen = { resolve, reject };
+});
+// Nobody awaits the handle before initDatabase(), so keep the rejection observed.
+databaseOpened.catch(() => {});
+const db = new sqlite3.Database(dbPath, (error) => {
+  if (error) {
+    databaseOpenFailed = true;
+    settleOpen.reject(error);
+  } else {
+    settleOpen.resolve(db);
+  }
+});
+db.on("error", (error) => {
+  // Runtime connection errors are reported through the failing statement's
+  // callback as well; this listener only prevents the default throw.
+  console.error(`[Database] SQLite connection error: ${error?.message || error}`);
+});
 const configuredLockPath = String(process.env.RESONANSE_DB_LOCK_PATH || "").trim();
 const dbLockPath = configuredLockPath
   ? path.resolve(configuredLockPath)
   : defaultLockPath(dbPath);
 let transactionTail = Promise.resolve();
-const CURRENT_SCHEMA_VERSION = 6;
+const { CURRENT_SCHEMA_VERSION } = require("./schema_version");
 let activeSqliteProfile = null;
 let databaseLock = null;
 let databaseInitialized = false;
@@ -110,26 +133,73 @@ function closeConnection(connection) {
   });
 }
 
+function openTransactionConnection(filePath) {
+  return new Promise((resolve, reject) => {
+    const connection = new sqlite3.Database(filePath, (error) => {
+      if (error) {
+        // sqlite3 still emits "error" on the handle when open fails; swallow it
+        // here so the failure travels as a rejection instead of killing Node.
+        connection.on("error", () => {});
+        reject(error);
+        return;
+      }
+      resolve(connection);
+    });
+  });
+}
+
+// Transactions are serialized by enqueueTransaction, so a single dedicated
+// write connection is enough. Opening one per transaction multiplied file
+// descriptors (a room join, a chat message and a rate-limit consume each took
+// one) and turned a transient EMFILE into a failed request at best.
+let writeConnection = null;
+
+async function discardWriteConnection() {
+  const connection = writeConnection;
+  writeConnection = null;
+  if (!connection) return;
+  await closeConnection(connection).catch(() => {});
+}
+
+async function acquireWriteConnection() {
+  if (writeConnection) return writeConnection;
+  const connection = await openTransactionConnection(dbPath);
+  connection.on("error", (error) => {
+    console.error(
+      `[Database] Transaction connection error: ${error?.message || error}`,
+    );
+  });
+  try {
+    const profile = activeSqliteProfile || resolveSqliteProfile();
+    await applySqliteProfile(connection, profile, { verify: false });
+  } catch (error) {
+    await closeConnection(connection).catch(() => {});
+    throw error;
+  }
+  writeConnection = connection;
+  return connection;
+}
+
 function withImmediateTransaction(operation) {
   return enqueueTransaction(async () => {
     if (!databaseInitialized || databaseClosed) {
       throw new Error("Database is not initialized");
     }
-    const connection = new sqlite3.Database(dbPath);
+    const connection = await acquireWriteConnection();
+    await connectionRun(connection, "BEGIN IMMEDIATE");
     try {
-      const profile = activeSqliteProfile || resolveSqliteProfile();
-      await applySqliteProfile(connection, profile, { verify: false });
-      await connectionRun(connection, "BEGIN IMMEDIATE");
+      const result = await operation(connection);
+      await connectionRun(connection, "COMMIT");
+      return result;
+    } catch (error) {
       try {
-        const result = await operation(connection);
-        await connectionRun(connection, "COMMIT");
-        return result;
-      } catch (error) {
-        await connectionRun(connection, "ROLLBACK").catch(() => {});
-        throw error;
+        await connectionRun(connection, "ROLLBACK");
+      } catch {
+        // The connection's transaction state is now unknown: drop it so the
+        // next transaction starts from a clean handle.
+        await discardWriteConnection();
       }
-    } finally {
-      await closeConnection(connection);
+      throw error;
     }
   });
 }
@@ -444,6 +514,9 @@ function initDatabase() {
   return enqueueTransaction(async () => {
     if (databaseClosed) throw new Error("Database connection is already closed");
     if (databaseInitialized) return activeSqliteProfile;
+    // Rejects with the real SQLite open error instead of letting the connection
+    // emit an unhandled "error" event that would abort the process.
+    await databaseOpened;
     activeSqliteProfile = resolveSqliteProfile();
     databaseLock = acquireDatabaseLock(dbLockPath, {
       hardenDirectory: activeSqliteProfile.production,
@@ -1411,6 +1484,28 @@ function getBlockedUsers(blockerId) {
   );
 }
 
+// A report is only accepted for a room the reporter actually took part in.
+// Ownership and current membership are the normal cases; authorship of a
+// message in that room covers a reporter who already left, so leaving a room
+// does not silently make its abuse unreportable.
+async function reporterSawRoom(connection, reporterId, roomId) {
+  if (!reporterId || !roomId) return false;
+  const membership = await connectionGet(
+    connection,
+    `SELECT 1 AS present FROM rooms
+     WHERE room_id = ? AND owner_id = ?
+     UNION ALL
+     SELECT 1 AS present FROM room_participants
+     WHERE room_id = ? AND user_id = ?
+     UNION ALL
+     SELECT 1 AS present FROM chat_messages
+     WHERE room_id = ? AND user_id = ?
+     LIMIT 1`,
+    [roomId, reporterId, roomId, reporterId, roomId, reporterId],
+  );
+  return Boolean(membership);
+}
+
 function createAbuseReport({
   reporterId,
   reportedUserId = null,
@@ -1435,6 +1530,19 @@ function createAbuseReport({
          FROM chat_messages WHERE id = ?`,
         [messageId],
       );
+      // Membership is checked before anything about the message is revealed.
+      // Otherwise REPORT_TARGET_MISMATCH vs REPORT_CONTEXT_NOT_FOUND told any
+      // authenticated account who wrote an arbitrary message id.
+      if (message && !(await reporterSawRoom(
+        connection,
+        reporterId,
+        message.room_id,
+      ))) {
+        throw conflictError(
+          "REPORT_CONTEXT_NOT_FOUND",
+          "Reported message does not exist in that room",
+        );
+      }
       if (!message || (roomId && message.room_id !== roomId)) {
         throw conflictError(
           "REPORT_CONTEXT_NOT_FOUND",
@@ -1471,6 +1579,12 @@ function createAbuseReport({
       );
       if (!room) {
         throw conflictError("REPORT_CONTEXT_NOT_FOUND", "Reported room does not exist");
+      }
+      if (!(await reporterSawRoom(connection, reporterId, effectiveRoomId))) {
+        throw conflictError(
+          "REPORT_CONTEXT_NOT_FOUND",
+          "Reported room does not exist",
+        );
       }
     }
     if (!targetUserId && !effectiveRoomId && effectiveMessageId === null) {
@@ -1916,6 +2030,14 @@ function claimCatalogTrack({
   });
 }
 
+function userOwnsCatalogTrack(userId, catalogId) {
+  return rawGet(
+    `SELECT 1 AS present FROM user_catalog_tracks
+     WHERE user_id = ? AND catalog_id = ?`,
+    [userId, catalogId],
+  ).then((row) => Boolean(row));
+}
+
 function getUserCatalogTracks(userId) {
   return new Promise((resolve, reject) => {
     db.all(
@@ -2258,6 +2380,16 @@ function closeDatabase() {
   return enqueueTransaction(async () => {
     if (databaseClosed) return;
     let checkpointError = null;
+    await discardWriteConnection();
+    if (databaseOpenFailed) {
+      // sqlite3 never completes close() on a handle whose open failed, so the
+      // startup-failure path would hang here forever instead of reporting.
+      databaseClosed = true;
+      databaseInitialized = false;
+      databaseLock?.release();
+      databaseLock = null;
+      return;
+    }
     if (databaseInitialized) {
       try {
         const result = await runWalCheckpoint(db, "TRUNCATE");
@@ -2342,6 +2474,7 @@ module.exports = {
   addUserCatalogTrack,
   claimCatalogTrack,
   getUserCatalogTracks,
+  userOwnsCatalogTrack,
   removeUserCatalogTrack,
   pruneUnreferencedCatalogTracks,
   listStoredCatalogFilenames,

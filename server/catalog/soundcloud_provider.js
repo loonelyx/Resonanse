@@ -149,6 +149,32 @@ function publicWebFlagUnset(env = process.env) {
   return String(env.SOUNDCLOUD_PUBLIC_WEB_ENABLED || "").trim() === "";
 }
 
+// yt-dlp is a Python process, not a cheap retry. It only runs for native
+// failures it can plausibly work around: SoundCloud being unreachable,
+// unconfigured, rate-limiting/blocking us, or handing back a stream we cannot
+// use. Anything else — a bad URL, a preview-only track, a client mistake — is a
+// final answer and must not spawn a process.
+const YTDLP_RETRYABLE_CODES = new Set([
+  "soundcloud_not_configured",
+  "soundcloud_web_client_unavailable",
+  "soundcloud_unavailable",
+  "soundcloud_track_unplayable",
+  "soundcloud_invalid_stream",
+]);
+const YTDLP_RETRYABLE_UPSTREAM_STATUSES = new Set([401, 403, 404, 429]);
+
+function ytDlpFallbackWarranted(nativeError) {
+  if (!nativeError) return false;
+  const code = String(nativeError.code || "");
+  if (YTDLP_RETRYABLE_CODES.has(code)) return true;
+  if (code === "soundcloud_upstream_error") {
+    const upstream = Number(nativeError.upstreamStatus);
+    return YTDLP_RETRYABLE_UPSTREAM_STATUSES.has(upstream) ||
+      (Number.isFinite(upstream) && upstream >= 500);
+  }
+  return false;
+}
+
 class SoundCloudProvider {
   constructor({
     clientId = process.env.SOUNDCLOUD_CLIENT_ID,
@@ -323,12 +349,7 @@ class SoundCloudProvider {
   }
 
   async _ytDlpResolve(permalink, { expectedTrackId = null, nativeError } = {}) {
-    const blockedCodes = new Set([
-      "soundcloud_invalid_url",
-      "soundcloud_invalid_track_id",
-      "soundcloud_preview_only",
-    ]);
-    if (!this.ytDlp?.isAvailable || blockedCodes.has(nativeError?.code)) {
+    if (!this.ytDlp?.isAvailable || !ytDlpFallbackWarranted(nativeError)) {
       throw nativeError;
     }
     let resolved;
@@ -742,5 +763,6 @@ module.exports = {
   isPreviewOnly,
   defaultPublicWebEnabled,
   publicWebFlagUnset,
+  ytDlpFallbackWarranted,
   cleanText,
 };

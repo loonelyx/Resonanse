@@ -22,6 +22,23 @@ describe("structured logger", () => {
     expect(redacted).not.toContain("secret.token.value");
   });
 
+  test("redacts media capabilities carried in the request path", () => {
+    // Access logs record req.path, so a capability living in a path segment is
+    // just as replayable as one in the query string.
+    const roomMedia = redactLogDetails(
+      "method=GET path=/media/rTok3nAbc123/track.wav status=200",
+    );
+    expect(roomMedia).toContain("path=/media/[redacted]/track.wav");
+    expect(roomMedia).not.toContain("rTok3nAbc123");
+
+    const catalogMedia = redactLogDetails(
+      "method=GET path=/catalog/media/1787900000/9f8e7d6c5b4a/soundcloud_909/t.mp3 status=206",
+    );
+    expect(catalogMedia).toContain("/catalog/media/[redacted]/[redacted]/");
+    expect(catalogMedia).not.toContain("9f8e7d6c5b4a");
+    expect(catalogMedia).not.toContain("1787900000");
+  });
+
   test("emits one JSON record with level and correlation id", () => {
     const output = jest.spyOn(console, "log").mockImplementation(() => {});
     try {

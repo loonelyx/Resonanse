@@ -153,4 +153,63 @@ describe("privacy export, blocking and abuse moderation", () => {
       }),
     ]);
   });
+
+  test("rejects a report about a room the reporter was never part of", async () => {
+    const insider = await signUp("insider");
+    const outsider = await signUp("outsider");
+    const bystander = await signUp("bystander");
+
+    const room = await request(app)
+      .post("/rooms")
+      .set(protocolHeaders)
+      .set("Authorization", insider.authorization)
+      .send({ name: "Private conversation", isPrivate: false });
+    expect(room.status).toBe(201);
+    const messageId = await db.saveChatMessage(
+      room.body.roomId,
+      insider.userId,
+      "insider",
+      "Insider",
+      "message the outsider never saw",
+      new Date().toISOString(),
+    );
+
+    // Without a membership check the distinct error codes let any account probe
+    // who authored an arbitrary message id, and bypass its own report quota.
+    const byMessage = await request(app)
+      .post("/moderation/reports")
+      .set(protocolHeaders)
+      .set("Authorization", outsider.authorization)
+      .send({ messageId, category: "harassment" });
+    expect(byMessage.status).toBe(404);
+    expect(byMessage.body.code).toBe("report_context_not_found");
+
+    const mismatched = await request(app)
+      .post("/moderation/reports")
+      .set(protocolHeaders)
+      .set("Authorization", outsider.authorization)
+      .send({
+        reportedUserId: bystander.userId,
+        messageId,
+        category: "harassment",
+      });
+    // Same answer as the unknown-message case: no authorship oracle.
+    expect(mismatched.status).toBe(404);
+    expect(mismatched.body.code).toBe("report_context_not_found");
+
+    const byRoom = await request(app)
+      .post("/moderation/reports")
+      .set(protocolHeaders)
+      .set("Authorization", outsider.authorization)
+      .send({ roomId: room.body.roomId, category: "spam" });
+    expect(byRoom.status).toBe(404);
+
+    // The participant keeps full access to the same report.
+    const allowed = await request(app)
+      .post("/moderation/reports")
+      .set(protocolHeaders)
+      .set("Authorization", insider.authorization)
+      .send({ roomId: room.body.roomId, category: "spam" });
+    expect(allowed.status).toBe(201);
+  });
 });

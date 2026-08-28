@@ -36,8 +36,7 @@ class BlurredContainer extends StatelessWidget {
       child: child,
     );
 
-    final bool blurAllowed =
-        sigma > 0 && !performanceEffectsDisabled(context);
+    final bool blurAllowed = sigma > 0 && !performanceEffectsDisabled(context);
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
       child: blurAllowed

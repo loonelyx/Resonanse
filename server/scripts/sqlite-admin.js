@@ -7,8 +7,8 @@ const {
   verifyBackupArtifact,
   verifyMediaRootsAgainstManifest,
 } = require("../sqlite_maintenance");
+const { CURRENT_SCHEMA_VERSION } = require("../schema_version");
 
-const CURRENT_SCHEMA_VERSION = 5;
 const serverDirectory = path.resolve(__dirname, "..");
 
 function parseArguments(argv) {

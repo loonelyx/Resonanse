@@ -1,9 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ backup/transfer rules.
+
+  Everything credential-bearing is excluded:
+  - resonanse_secure_values.xml holds the Keystore-wrapped session token,
+    recovery key and per-account passwords. The AES key itself never leaves the
+    device's Keystore, so a restored copy would be undecryptable anyway.
+  - FlutterSharedPreferences.xml is where shared_preferences stores
+    auth_local_accounts_v1 — the PBKDF2 salt/verifier of every local account.
+    A cloud copy of those verifiers is an offline password-cracking target, and
+    a device transfer would clone accounts the server has never seen.
+  - files/datastore/ covers the same data if the plugin's DataStore backend is
+    used by a future shared_preferences version.
+-->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="resonanse_secure_values.xml" />
+        <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+        <exclude domain="file" path="datastore" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="resonanse_secure_values.xml" />
+        <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+        <exclude domain="file" path="datastore" />
     </device-transfer>
 </data-extraction-rules>

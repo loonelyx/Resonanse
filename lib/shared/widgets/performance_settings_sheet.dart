@@ -22,7 +22,8 @@ class PerformanceSettingsSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final PerformanceModeService service = context.watch<PerformanceModeService>();
+    final PerformanceModeService service = context
+        .watch<PerformanceModeService>();
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
@@ -36,8 +37,8 @@ class PerformanceSettingsSheet extends StatelessWidget {
                 child: Text(
                   'Настройки',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
             ),

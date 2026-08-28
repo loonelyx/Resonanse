@@ -62,4 +62,29 @@ describe('Media egress limiter', () => {
       clientKey: 'a', tokenKey: 'one', sizeBytes: 10,
     })).toBeDefined();
   });
+
+  test('drops bucket entries once their rate-limit window elapses', () => {
+    let now = 10_000;
+    const limiter = new MediaEgressLimiter({
+      maxConcurrent: 10,
+      maxConcurrentPerClient: 10,
+      windowMs: 1000,
+      now: () => now,
+    });
+
+    for (let index = 0; index < 50; index += 1) {
+      limiter.admit({
+        clientKey: `client-${index}`,
+        tokenKey: `token-${index}`,
+        sizeBytes: 10,
+      }).release();
+    }
+    expect(limiter.trackedBucketCount).toBe(100);
+
+    now += 1000;
+    limiter.admit({ clientKey: 'fresh', tokenKey: 'fresh', sizeBytes: 10 }).release();
+    // Client keys are remote addresses and token keys are attacker-chosen media
+    // capabilities: without pruning both maps would grow for the process life.
+    expect(limiter.trackedBucketCount).toBe(2);
+  });
 });

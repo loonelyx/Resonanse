@@ -102,7 +102,18 @@ const MODERATION_STATUSES = new Set([
   "dismissed",
 ]);
 const MAX_WS_PAYLOAD_BYTES = 32 * 1024;
-const MAX_WS_CLIENTS = Number.parseInt(process.env.MAX_WS_CLIENTS || "1000", 10);
+// Number.parseInt("abc") is NaN and every ">= NaN" comparison is false, which
+// silently removed the connection limit; positiveIntegerEnv falls back instead.
+const MAX_WS_CLIENTS = positiveIntegerEnv("MAX_WS_CLIENTS", 1000);
+// One account opening sockets without limit is enough to exhaust the global cap
+// and to multiply every room/chat fan-out.
+const MAX_WS_CLIENTS_PER_USER = positiveIntegerEnv("MAX_WS_CLIENTS_PER_USER", 4);
+// ws queues frames in memory when the peer stops reading (TCP zero-window), so
+// a client that sends but never receives would grow the heap without bound.
+const MAX_WS_BUFFERED_BYTES = positiveIntegerEnv(
+  "MAX_WS_BUFFERED_BYTES",
+  2 * 1024 * 1024,
+);
 const DUMMY_PASSWORD_HASH =
   "$2b$10$M/1iU5zZBMw7Z64.Qxaxl.Gy/Ex3pHr8IjYgtn/skUdqklI56vssG";
 const DEFAULT_MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
@@ -429,9 +440,22 @@ function redactedTrackLabel(trackUrl) {
 }
 
 function safeSend(ws, data) {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(data));
+  if (ws.readyState !== WebSocket.OPEN) return false;
+  // readyState alone says nothing about whether the peer is reading. A socket
+  // that stalls its TCP window keeps accepting send() calls while ws buffers
+  // every frame in memory, so a client that only writes could grow the heap
+  // until the process dies. Terminate instead of queueing without bound.
+  if (ws.bufferedAmount > MAX_WS_BUFFERED_BYTES) {
+    const state = socketState.get(ws);
+    log(
+      "WS backpressure terminate",
+      `user=${state?.userId || "-"} room=${state?.roomId || "-"} buffered=${ws.bufferedAmount}`,
+    );
+    ws.terminate();
+    return false;
   }
+  ws.send(JSON.stringify(data));
+  return true;
 }
 
 function revokeUserWebSockets(userId, reason) {
@@ -459,6 +483,15 @@ function updateConnectedBlockCache(userId, targetUserId, blocked) {
 
 function totalWsClients(servers) {
   return servers.reduce((sum, srv) => sum + (srv?.clients?.size ?? 0), 0);
+}
+
+function userWsClients(userId) {
+  if (!userId) return 0;
+  let count = 0;
+  for (const state of socketState.values()) {
+    if (state.userId === userId) count += 1;
+  }
+  return count;
 }
 
 function markUserActive(userId, at = Date.now()) {
@@ -1032,6 +1065,33 @@ function quarantineRoom(roomId, action, error) {
     `room=${roomId} action=${action} error=${error.message || String(error)}`,
   );
   discardRoomRuntime(roomId, "persistence_error", { quarantine: true });
+}
+
+// A quarantined room keeps its `is_active = 1` row, so `active_user_rooms` still
+// points its members at a room that no longer exists in memory. Without a retry
+// those accounts were locked out of every room until the process restarted.
+// Retrying the deactivation is idempotent and clears both the DB row and the
+// quarantine marker.
+async function releaseQuarantinedRoom(roomId) {
+  if (!quarantinedRooms.has(roomId)) return true;
+  try {
+    await db.deactivateRoom(roomId);
+    quarantinedRooms.delete(roomId);
+    log("ROOM quarantine released", `room=${roomId}`);
+    return true;
+  } catch (error) {
+    log(
+      "ROOM quarantine retry deferred",
+      `room=${roomId} error=${error.message || String(error)}`,
+    );
+    return false;
+  }
+}
+
+async function releaseQuarantinedRooms() {
+  for (const roomId of [...quarantinedRooms]) {
+    await releaseQuarantinedRoom(roomId);
+  }
 }
 
 async function clearRoom(roomId, reason) {
@@ -1769,6 +1829,21 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
     return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
   }
 
+  // A suspended account must not keep extending its session, nor be told its
+  // current token is still fine. Every other authenticated route already goes
+  // through requireAuth's identical check.
+  const moderationState = await db.getUserModerationState(result.userId);
+  if (!moderationState) {
+    return res.status(401).json({ error: "Пользователь не найден" });
+  }
+  if (moderationState.suspended) {
+    return res.status(403).json({
+      code: "account_suspended",
+      error: "Аккаунт временно заблокирован",
+      suspendedUntil: moderationState.suspendedUntil,
+    });
+  }
+
   const canRefresh = auth.canRefreshToken(token);
   if (!canRefresh) {
     // Если токен нельзя обновить — возвращаем тот же токен (он ещё годен)
@@ -2209,7 +2284,10 @@ app.get(
   requireCatalogEnabled,
   requireAuth,
   asyncHandler(async (req, res) => {
-    const track = await catalogService.getTrack(req.params.catalogId, { req });
+    const track = await catalogService.getTrack(req.params.catalogId, {
+      req,
+      userId: req.authenticatedUserId,
+    });
     return track ? res.json({ track }) : res.status(404).json({ error: "Трек не найден" });
   }),
 );
@@ -2589,11 +2667,18 @@ async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
     if (!userIdValidation.valid)
       return safeSend(ws, { type: "error", message: userIdValidation.error });
     if (quarantinedRooms.has(roomId)) {
+      // Retry the failed deactivation instead of refusing forever: the original
+      // failure may have been transient, and the caller is asking for this exact
+      // room.
+      const released = await releaseQuarantinedRoom(roomId);
       log(
         "WS join rejected",
-        `room=${roomId} user=${effectiveUserId} reason=room_quarantined`,
+        `room=${roomId} user=${effectiveUserId} reason=room_quarantined released=${released}`,
       );
-      return safeSend(ws, { type: "joinRejected", reason: "server_error" });
+      return safeSend(ws, {
+        type: "joinRejected",
+        reason: released ? "room_not_found" : "server_error",
+      });
     }
     let accountProfile;
     try {
@@ -2624,6 +2709,15 @@ async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
     let existingRoomId;
     try {
       existingRoomId = await activeRoomForUser(effectiveUserId);
+      // The stale membership may point at a quarantined room. Clearing it here
+      // is what stops a persistence failure from locking the account out of
+      // every room until the process restarts.
+      if (existingRoomId &&
+          existingRoomId !== roomId &&
+          quarantinedRooms.has(existingRoomId) &&
+          await releaseQuarantinedRoom(existingRoomId)) {
+        existingRoomId = await activeRoomForUser(effectiveUserId);
+      }
     } catch (err) {
       log("ERROR checking join active room", err.message);
       return safeSend(ws, { type: "joinRejected", reason: "server_error" });
@@ -3157,6 +3251,7 @@ async function startServer({
     const wsServers = [];
     const socketCleanupPromises = new Set();
     let pendingWsAdmissions = 0;
+    const pendingWsAdmissionsByUser = new Map();
     const verifyWsClient = ({ req }, done) => {
       try {
         if (totalWsClients(wsServers) + pendingWsAdmissions >= MAX_WS_CLIENTS) {
@@ -3191,13 +3286,28 @@ async function startServer({
         }
 
         wsTickets.delete(ticket);
+        const pendingForUser = pendingWsAdmissionsByUser.get(ticketState.userId) || 0;
+        if (
+          userWsClients(ticketState.userId) + pendingForUser >= MAX_WS_CLIENTS_PER_USER
+        ) {
+          log("WS admission rejected", `user=${ticketState.userId} reason=per_user_limit`);
+          done(false, 429, "Too many connections for this account");
+          return;
+        }
         req.resonanseWsUserId = ticketState.userId;
         pendingWsAdmissions += 1;
+        pendingWsAdmissionsByUser.set(ticketState.userId, pendingForUser + 1);
         let admissionReleased = false;
         req.resonanseReleaseAdmission = () => {
           if (admissionReleased) return;
           admissionReleased = true;
           pendingWsAdmissions = Math.max(0, pendingWsAdmissions - 1);
+          const remaining = (pendingWsAdmissionsByUser.get(ticketState.userId) || 1) - 1;
+          if (remaining > 0) {
+            pendingWsAdmissionsByUser.set(ticketState.userId, remaining);
+          } else {
+            pendingWsAdmissionsByUser.delete(ticketState.userId);
+          }
         };
         req.socket.once("close", req.resonanseReleaseAdmission);
         done(true);
@@ -3347,6 +3457,11 @@ async function startServer({
 
     timers.push(
       setInterval(() => {
+        // Retry any room whose deactivation failed, so a transient DB error
+        // cannot keep its members locked out until the next restart.
+        releaseQuarantinedRooms().catch((err) => {
+          log("ERROR releasing quarantined rooms", err.message || String(err));
+        });
         const activeRoomList = activeRoomIds();
         if (activeRoomList.length === 0) {
           log("ROOMS status", "no active rooms");
@@ -3369,6 +3484,9 @@ async function startServer({
         try {
           await db.cleanupOldRooms(7);
           await db.cleanupAuthRateLimits();
+          // Abuse-report retention used to run only at startup, so a
+          // long-running process never enforced it.
+          await db.cleanupAbuseReports();
         } catch (err) {
           log("ERROR running database cleanup", err.message);
         }
@@ -3463,6 +3581,21 @@ async function startServer({
     if (installSignalHandlers) {
       process.once("SIGTERM", () => gracefulShutdown("SIGTERM").finally(() => process.exit(0)));
       process.once("SIGINT", () => gracefulShutdown("SIGINT").finally(() => process.exit(0)));
+      // A stray throw outside a request handler (a library emitting "error"
+      // without a listener, a late callback) otherwise terminates the process
+      // with no log line and no chance to checkpoint SQLite. Fail loudly, flush
+      // state, then exit non-zero so the supervisor restarts a clean process.
+      const fatal = (kind) => (error) => {
+        log(
+          `ERROR ${kind}`,
+          error?.stack || error?.message || String(error),
+        );
+        const abort = setTimeout(() => process.exit(1), 5000);
+        abort.unref();
+        gracefulShutdown(kind.toUpperCase()).finally(() => process.exit(1));
+      };
+      process.once("uncaughtException", fatal("uncaughtException"));
+      process.once("unhandledRejection", fatal("unhandledRejection"));
     }
     return {
       httpServer,
@@ -3500,4 +3633,15 @@ if (require.main === module) {
   startServer();
 }
 
-module.exports = { app, startServer };
+module.exports = {
+  app,
+  startServer,
+  // Exported for tests: the backpressure guard and the connection caps are
+  // pure policy that should be verifiable without standing up a server.
+  safeSend,
+  wsLimits: {
+    maxClients: MAX_WS_CLIENTS,
+    maxClientsPerUser: MAX_WS_CLIENTS_PER_USER,
+    maxBufferedBytes: MAX_WS_BUFFERED_BYTES,
+  },
+};

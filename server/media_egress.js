@@ -72,6 +72,25 @@ class MediaEgressLimiter {
     this.clientBuckets = new Map();
     this.tokenBuckets = new Map();
     this.globalBucket = { windowId: null, bytes: 0 };
+    this.currentWindowId = null;
+  }
+
+  // Buckets are keyed by client IP and media token, both attacker-chosen and
+  // unbounded in cardinality. They used to accumulate for the process lifetime;
+  // every entry from an elapsed window is dead weight, so drop them when the
+  // window rolls over.
+  _pruneExpiredBuckets(windowId) {
+    if (this.currentWindowId === windowId) return;
+    this.currentWindowId = windowId;
+    for (const map of [this.clientBuckets, this.tokenBuckets]) {
+      for (const [key, bucket] of map) {
+        if (bucket.windowId !== windowId) map.delete(key);
+      }
+    }
+  }
+
+  get trackedBucketCount() {
+    return this.clientBuckets.size + this.tokenBuckets.size;
   }
 
   _bucket(map, key, windowId) {
@@ -105,6 +124,7 @@ class MediaEgressLimiter {
 
     const now = this.now();
     const windowId = Math.floor(now / this.windowMs);
+    this._pruneExpiredBuckets(windowId);
     const clientBucket = this._bucket(this.clientBuckets, client, windowId);
     const tokenBucket = this._bucket(this.tokenBuckets, token, windowId);
     if (this.globalBucket.windowId !== windowId) {

@@ -42,21 +42,24 @@ Future<void> _openSheet(WidgetTester tester) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('sheet shows the weak-devices toggle bound to the service',
-      (WidgetTester tester) async {
+  testWidgets('sheet shows the weak-devices toggle bound to the service', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
 
     await tester.pumpWidget(_wrap(service));
     await _openSheet(tester);
 
     expect(find.text('Для слабых устройств'), findsOneWidget);
-    expect(tester.widget<SwitchListTile>(
-      find.byType(SwitchListTile),
-    ).value, isFalse);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isFalse,
+    );
   });
 
-  testWidgets('toggling updates the service immediately',
-      (WidgetTester tester) async {
+  testWidgets('toggling updates the service immediately', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
 
     await tester.pumpWidget(_wrap(service));
@@ -69,15 +72,17 @@ void main() {
     expect(service.effectsDisabled, isTrue);
   });
 
-  testWidgets('sheet reflects an already-enabled light mode',
-      (WidgetTester tester) async {
+  testWidgets('sheet reflects an already-enabled light mode', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
 
     await tester.pumpWidget(_wrap(service));
     await _openSheet(tester);
 
-    expect(tester.widget<SwitchListTile>(
-      find.byType(SwitchListTile),
-    ).value, isTrue);
+    expect(
+      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      isTrue,
+    );
   });
 }

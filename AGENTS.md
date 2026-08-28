@@ -5,13 +5,13 @@
 ```bash
 # Flutter
 flutter analyze          # Проверка кода
-flutter test             # Запуск всех тестов (242 теста на 2026-08-04)
+flutter test             # Запуск всех тестов (300 тестов, 48 файлов на 2026-08-28)
 flutter test --coverage  # Полный Flutter coverage
 
 # Server
 cd server
 npm run lint             # ESLint
-npm test -- --runInBand  # Запуск всех тестов (178 тестов, 23 suites на 2026-08-05)
+npm test -- --runInBand  # Запуск всех тестов (203 теста, 26 suites на 2026-08-28)
 npm run licenses:report  # Machine-readable Node license inventory
 npm run release:gate     # Strict gate: PENDING должен падать
 RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate
@@ -108,8 +108,10 @@ server/
   владельцем, но не имеют статуса legal/governance `APPROVED`
 - Strict release gate намеренно падает при `PENDING`; owner-risk mode допустим
   только с explicit env и `docs/release/OWNER_RISK_ACCEPTANCE.json`
-- Production schema — v6; catalog/public-web включены в reference env по решению
-  владельца, signup остаётся `disabled` до отдельного security-решения
+- Production schema — v6; единственный источник версии —
+  `server/schema_version.js`, его импортируют и `database.js`, и
+  `scripts/sqlite-admin.js`. Не дублировать константу: расхождение ломает все
+  три backup/restore-команды и не ловится CI без `tests/sqlite_admin_cli.test.js`
 - Постоянный Android key хранится вне repo; порядок, fingerprint и backup caveat:
   `docs/release/ANDROID_SIGNING.md`. Никогда не заменять ключ между обновлениями
 - До direct APK release обязательны real-device soak, live operations drill,

@@ -26,22 +26,23 @@ Future<PerformanceModeService> _serviceWithMode(bool lightMode) async {
 const Color _darkFillColor = Color(0xFF141414);
 
 Finder _darkFill() => find.byWidgetPredicate(
-      (Widget widget) => widget is ColoredBox && widget.color == _darkFillColor,
-    );
+  (Widget widget) => widget is ColoredBox && widget.color == _darkFillColor,
+);
 
 // _ShaderPainter is private to the widget file; matching the runtime type by
 // name keeps the assertion precise without widening the API for tests.
 Finder _shaderPaint() => find.byWidgetPredicate(
-      (Widget widget) =>
-          widget is CustomPaint &&
-          widget.painter?.runtimeType.toString() == '_ShaderPainter',
-    );
+  (Widget widget) =>
+      widget is CustomPaint &&
+      widget.painter?.runtimeType.toString() == '_ShaderPainter',
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('renders a solid dark fill instead of the shader in light mode',
-      (WidgetTester tester) async {
+  testWidgets('renders a solid dark fill instead of the shader in light mode', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
 
     await tester.pumpWidget(
@@ -61,8 +62,9 @@ void main() {
     expect(_darkFill(), findsOneWidget);
   });
 
-  testWidgets('keeps the shader path when light mode is off',
-      (WidgetTester tester) async {
+  testWidgets('keeps the shader path when light mode is off', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
 
     await tester.pumpWidget(
@@ -84,8 +86,9 @@ void main() {
     expect(_darkFill(), findsNothing);
   });
 
-  testWidgets('switching the toggle swaps fill and paint live',
-      (WidgetTester tester) async {
+  testWidgets('switching the toggle swaps fill and paint live', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
     await tester.pumpWidget(
       _wrap(
@@ -108,8 +111,9 @@ void main() {
     expect(_darkFill(), findsOneWidget);
   });
 
-  testWidgets('DefaultShaderBackground uses the same dark fill in light mode',
-      (WidgetTester tester) async {
+  testWidgets('DefaultShaderBackground uses the same dark fill in light mode', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
 
     await tester.pumpWidget(_wrap(service, const DefaultShaderBackground()));

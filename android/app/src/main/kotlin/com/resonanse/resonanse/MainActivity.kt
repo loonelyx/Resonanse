@@ -174,31 +174,53 @@ class MainActivity : AudioServiceActivity() {
 
             try {
                 when (call.method) {
-                    "read" -> result.success(readSecureValue(key))
+                    // A failed read must never destroy the stored value. A
+                    // KeyPermanentlyInvalidatedException here is recoverable
+                    // (biometric/lockscreen change, restored device); deleting
+                    // the record would make an account with an uncopied
+                    // recovery key permanently unrecoverable.
+                    "read" -> try {
+                        result.success(readSecureValue(key))
+                    } catch (error: Exception) {
+                        result.error(
+                            "secure_storage_unavailable",
+                            "Secure storage value could not be read",
+                            error.javaClass.simpleName,
+                        )
+                    }
                     "write" -> {
                         val value = call.argument<String>("value")
                         if (value == null) {
                             result.error("invalid_value", "Secure storage value is required", null)
                         } else {
-                            writeSecureValue(key, value)
-                            result.success(true)
+                            try {
+                                writeSecureValue(key, value)
+                                result.success(true)
+                            } catch (error: Exception) {
+                                // Only a failed write may leave a half-written
+                                // or unreadable entry behind, so this is the
+                                // one path allowed to drop the record.
+                                removeSecureValue(key)
+                                result.error(
+                                    "secure_storage_error",
+                                    "Secure storage write failed",
+                                    error.javaClass.simpleName,
+                                )
+                            }
                         }
                     }
                     "delete" -> {
-                        getSharedPreferences(secureStoragePreferences, Context.MODE_PRIVATE)
-                            .edit()
-                            .remove(key)
-                            .apply()
+                        removeSecureValue(key)
                         result.success(true)
                     }
                     else -> result.notImplemented()
                 }
-            } catch (_: Exception) {
-                getSharedPreferences(secureStoragePreferences, Context.MODE_PRIVATE)
-                    .edit()
-                    .remove(key)
-                    .apply()
-                result.error("secure_storage_error", "Secure storage operation failed", null)
+            } catch (error: Exception) {
+                result.error(
+                    "secure_storage_error",
+                    "Secure storage operation failed",
+                    error.javaClass.simpleName,
+                )
             }
         }
 
@@ -487,6 +509,13 @@ class MainActivity : AudioServiceActivity() {
         getSharedPreferences(secureStoragePreferences, Context.MODE_PRIVATE)
             .edit()
             .putString(key, payload)
+            .apply()
+    }
+
+    private fun removeSecureValue(key: String) {
+        getSharedPreferences(secureStoragePreferences, Context.MODE_PRIVATE)
+            .edit()
+            .remove(key)
             .apply()
     }
 

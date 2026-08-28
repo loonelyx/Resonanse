@@ -19,15 +19,18 @@ Widget _wrap(PerformanceModeService service, Widget child) {
     providers: <ChangeNotifierProvider<PerformanceModeService>>[
       ChangeNotifierProvider<PerformanceModeService>.value(value: service),
     ],
-    child: MaterialApp(home: Scaffold(body: Center(child: child))),
+    child: MaterialApp(
+      home: Scaffold(body: Center(child: child)),
+    ),
   );
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('applies the backdrop blur when heavy effects are allowed',
-      (WidgetTester tester) async {
+  testWidgets('applies the backdrop blur when heavy effects are allowed', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
 
     await tester.pumpWidget(
@@ -44,8 +47,9 @@ void main() {
     expect(find.byType(BackdropFilter), findsOneWidget);
   });
 
-  testWidgets('renders the bare child when light mode is on',
-      (WidgetTester tester) async {
+  testWidgets('renders the bare child when light mode is on', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
 
     await tester.pumpWidget(

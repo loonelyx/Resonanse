@@ -30,11 +30,10 @@ class PerformanceModeService extends ChangeNotifier {
   bool get lightModeEnabled => _lightMode;
 
   /// True when shaders and blurs must be replaced with solid fills.
-  bool get effectsDisabled =>
-      computeEffectsDisabled(
-        lightMode: _lightMode,
-        deviceLowEnd: DevicePerformanceService.isLowEndDevice,
-      );
+  bool get effectsDisabled => computeEffectsDisabled(
+    lightMode: _lightMode,
+    deviceLowEnd: DevicePerformanceService.isLowEndDevice,
+  );
 
   static bool computeEffectsDisabled({
     required bool lightMode,

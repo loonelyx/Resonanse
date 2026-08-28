@@ -220,9 +220,16 @@ class CatalogService {
     return this.getTrack(row.catalog_id);
   }
 
-  async getTrack(catalogId, { req = null } = {}) {
+  // `userId` scopes the lookup to the caller's own library. Without it the
+  // endpoint answered for any catalog id, which told an authenticated account
+  // what other people had imported and let it read a track it never claimed.
+  async getTrack(catalogId, { req = null, userId = null } = {}) {
     const row = await this.db.getCatalogTrack(catalogId);
     if (!row) return null;
+    if (userId && typeof this.db.userOwnsCatalogTrack === "function") {
+      const owned = await this.db.userOwnsCatalogTrack(userId, catalogId);
+      if (!owned) return null;
+    }
     const job = await this.db.getCatalogIngestionJob(catalogId);
     const playbackUrl = row.storage_state === "stored" && req
       ? this.createMediaUrl(req, row)

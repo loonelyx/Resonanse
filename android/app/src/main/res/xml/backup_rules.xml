@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Legacy (Android 11 and below) full-backup rules. Must stay in sync with
+  data_extraction_rules.xml: both files describe the same exclusions, and only
+  the one matching the device's API level is honoured.
+-->
 <full-backup-content>
     <exclude domain="sharedpref" path="resonanse_secure_values.xml" />
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+    <exclude domain="file" path="datastore" />
 </full-backup-content>

@@ -1,4 +1,3 @@
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -38,8 +37,9 @@ Finder _backdropFilter() => find.byType(BackdropFilter);
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('works without a PerformanceModeService provider',
-      (WidgetTester tester) async {
+  testWidgets('works without a PerformanceModeService provider', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       const MaterialApp(
         home: Scaffold(
@@ -58,8 +58,9 @@ void main() {
     expect(find.byType(BackdropFilter), findsOneWidget);
   });
 
-  testWidgets('keeps the backdrop blur when light mode is off',
-      (WidgetTester tester) async {
+  testWidgets('keeps the backdrop blur when light mode is off', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
 
     await tester.pumpWidget(_wrap(service));
@@ -68,8 +69,9 @@ void main() {
     expect(_backdropFilter(), findsOneWidget);
   });
 
-  testWidgets('drops the backdrop filter in light mode',
-      (WidgetTester tester) async {
+  testWidgets('drops the backdrop filter in light mode', (
+    WidgetTester tester,
+  ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
 
     await tester.pumpWidget(_wrap(service));
@@ -80,8 +82,7 @@ void main() {
     expect(find.byType(SizedBox), findsWidgets);
   });
 
-  testWidgets('reacts to the toggle at runtime',
-      (WidgetTester tester) async {
+  testWidgets('reacts to the toggle at runtime', (WidgetTester tester) async {
     final PerformanceModeService service = await _serviceWithMode(false);
     await tester.pumpWidget(_wrap(service));
     await tester.pump();
