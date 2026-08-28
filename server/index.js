@@ -440,6 +440,12 @@ function redactedTrackLabel(trackUrl) {
 }
 
 function safeSend(ws, data) {
+  return safeSendSerialized(ws, JSON.stringify(data));
+}
+
+// Broadcasts hand the same bytes to every socket in a room, so the payload is
+// serialized once by the caller instead of once per recipient.
+function safeSendSerialized(ws, serialized) {
   if (ws.readyState !== WebSocket.OPEN) return false;
   // readyState alone says nothing about whether the peer is reading. A socket
   // that stalls its TCP window keeps accepting send() calls while ws buffers
@@ -454,7 +460,7 @@ function safeSend(ws, data) {
     ws.terminate();
     return false;
   }
-  ws.send(JSON.stringify(data));
+  ws.send(serialized);
   return true;
 }
 
@@ -622,18 +628,20 @@ function sendHeartbeatProbe(ws, state) {
 function broadcastToRoom(roomId, data) {
   const sockets = roomSockets[roomId];
   if (!sockets) return;
+  const serialized = JSON.stringify(data);
   for (const socket of sockets) {
-    safeSend(socket, data);
+    safeSendSerialized(socket, serialized);
   }
 }
 
 function broadcastChatToRoom(roomId, data) {
   const sockets = roomSockets[roomId];
   if (!sockets) return;
+  const serialized = JSON.stringify(data);
   for (const socket of sockets) {
     const blockedUserIds = socketState.get(socket)?.blockedUserIds;
     if (blockedUserIds === null || blockedUserIds?.has(data.userId)) continue;
-    safeSend(socket, data);
+    safeSendSerialized(socket, serialized);
   }
 }
 
@@ -3450,8 +3458,13 @@ async function startServer({
 
     timers.push(
       setInterval(() => {
-        for (const roomId of activeRoomIds())
-          broadcastSyncToRoom(roomId, "periodic");
+        // A paused room's sync payload is identical every tick, so re-sending it
+        // every 2s only burns battery and radio on every listener's phone. The
+        // client still hears from the server through the heartbeat probe, and
+        // any actual state change broadcasts immediately.
+        for (const roomId of activeRoomIds()) {
+          if (rooms[roomId]?.isPlaying) broadcastSyncToRoom(roomId, "periodic");
+        }
       }, SYNC_BROADCAST_INTERVAL_MS),
     );
 

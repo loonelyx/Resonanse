@@ -135,10 +135,23 @@ class _SearchOverlayState extends State<SearchOverlay> {
     super.dispose();
   }
 
+  // Category widths are laid out with a TextPainter, which is not free, and the
+  // inputs only change with the text scale or direction. Recomputing them on
+  // every rebuild meant six TextPainter layouts per keystroke.
+  List<double>? _cachedCategoryWidths;
+  TextScaler? _cachedWidthsTextScaler;
+  TextDirection? _cachedWidthsDirection;
+
   List<double> _categoryWidths(BuildContext context) {
     final TextScaler textScaler = MediaQuery.textScalerOf(context);
     final TextDirection direction = Directionality.of(context);
-    return _categories
+    final List<double>? cached = _cachedCategoryWidths;
+    if (cached != null &&
+        _cachedWidthsTextScaler == textScaler &&
+        _cachedWidthsDirection == direction) {
+      return cached;
+    }
+    final List<double> widths = _categories
         .map((String category) {
           final TextPainter painter = TextPainter(
             text: TextSpan(
@@ -150,9 +163,15 @@ class _SearchOverlayState extends State<SearchOverlay> {
             maxLines: 1,
           )..layout();
           final double width = painter.width + 40;
+          // TextPainter holds native resources until disposed.
+          painter.dispose();
           return width < 72 ? 72.0 : width;
         })
         .toList(growable: false);
+    _cachedCategoryWidths = widths;
+    _cachedWidthsTextScaler = textScaler;
+    _cachedWidthsDirection = direction;
+    return widths;
   }
 
   double _categoryLeft(List<double> widths, int index) {
@@ -654,7 +673,11 @@ class _SearchOverlayState extends State<SearchOverlay> {
       return _buildMessage('Ничего не найдено');
     }
 
-    return ListView(
+    // ListView.builder rather than ListView(children: …): the latter builds and
+    // keeps every result widget alive, including the ones scrolled off screen.
+    // A search can return 50 tracks, each with its own artwork and blur.
+    final int itemCount = _isLoading ? 5 : _tracks.length;
+    return ListView.builder(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(
@@ -665,18 +688,18 @@ class _SearchOverlayState extends State<SearchOverlay> {
             MediaQuery.viewInsetsOf(context).bottom +
             MediaQuery.viewPaddingOf(context).bottom,
       ),
-      children: <Widget>[
-        if (_isLoading)
-          for (int index = 0; index < 5; index += 1)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 8),
-              child: ShimmerLoading(
-                child: ShimmerBox(height: 57, borderRadius: 11),
-              ),
-            )
-        else
-          for (final CatalogTrack track in _tracks) _buildTrackResult(track),
-      ],
+      itemCount: itemCount,
+      itemBuilder: (BuildContext context, int index) {
+        if (_isLoading) {
+          return const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: ShimmerLoading(
+              child: ShimmerBox(height: 57, borderRadius: 11),
+            ),
+          );
+        }
+        return _buildTrackResult(_tracks[index]);
+      },
     );
   }
 

@@ -9,6 +9,7 @@ import '../../core/audio/latest_operation_queue.dart';
 import '../../core/audio/local_player_controller.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/error_log_service.dart';
+import '../../shared/widgets/artwork_image.dart';
 import '../../shared/widgets/blurred_container.dart';
 import '../../shared/widgets/glass_dialog.dart';
 import '../../shared/widgets/shimmer_loading.dart';
@@ -986,9 +987,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           child: track.artworkPath != null
                               ? ClipRRect(
                                   borderRadius: BorderRadius.circular(4),
-                                  child: Image.file(
-                                    File(track.artworkPath!),
-                                    fit: BoxFit.cover,
+                                  child: ArtworkImage.square(
+                                    path: track.artworkPath!,
+                                    dimension: 48,
                                   ),
                                 )
                               : Icon(
@@ -1113,15 +1114,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: playlist.coverPath != null
-                  ? Image.file(
-                      File(playlist.coverPath!),
-                      fit: BoxFit.cover,
-                      errorBuilder:
-                          (
-                            BuildContext context,
-                            Object error,
-                            StackTrace? stackTrace,
-                          ) => _playlistFallback(context),
+                  ? ArtworkImage.square(
+                      path: playlist.coverPath!,
+                      dimension: 140,
+                      fallback: _playlistFallback(context),
                     )
                   : _playlistFallback(context),
             ),
@@ -1378,33 +1374,23 @@ class _LibraryArtwork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Widget fallback = ColoredBox(
+      color: Colors.white.withValues(alpha: 0.09),
+      child: Icon(
+        Icons.music_note_rounded,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    );
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: SizedBox.square(
         dimension: size,
         child: track.artworkPath == null
-            ? ColoredBox(
-                color: Colors.white.withValues(alpha: 0.09),
-                child: Icon(
-                  Icons.music_note_rounded,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              )
-            : Image.file(
-                File(track.artworkPath!),
-                fit: BoxFit.cover,
-                errorBuilder:
-                    (
-                      BuildContext context,
-                      Object error,
-                      StackTrace? stackTrace,
-                    ) => ColoredBox(
-                      color: Colors.white.withValues(alpha: 0.09),
-                      child: Icon(
-                        Icons.music_note_rounded,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
+            ? fallback
+            : ArtworkImage.square(
+                path: track.artworkPath!,
+                dimension: size,
+                fallback: fallback,
               ),
       ),
     );

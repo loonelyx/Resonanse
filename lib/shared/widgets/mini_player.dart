@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +7,7 @@ import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/local_player_controller.dart';
 import '../../core/utils/url_utils.dart';
 import '../../features/rooms/room_controller.dart';
+import 'artwork_image.dart';
 import 'blurred_container.dart';
 
 typedef _MiniPlayerVisualState = ({
@@ -205,19 +204,12 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                           ),
                                         ),
                                         child: visualState.artworkPath != null
-                                            ? Image.file(
-                                                File(visualState.artworkPath!),
-                                                fit: BoxFit.cover,
-                                                width: 50,
-                                                height: 50,
-                                                errorBuilder:
-                                                    (
-                                                      BuildContext context,
-                                                      Object error,
-                                                      StackTrace? stackTrace,
-                                                    ) => _buildArtworkFallback(
-                                                      context,
-                                                    ),
+                                            ? ArtworkImage.square(
+                                                path: visualState.artworkPath!,
+                                                dimension: 50,
+                                                fallback: _buildArtworkFallback(
+                                                  context,
+                                                ),
                                               )
                                             : _buildArtworkFallback(context),
                                       ),

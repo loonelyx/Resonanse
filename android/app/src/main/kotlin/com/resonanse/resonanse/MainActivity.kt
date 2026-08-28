@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
 import android.provider.OpenableColumns
+import android.view.Display
 import android.view.View
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.engine.FlutterEngine
@@ -293,7 +294,7 @@ class MainActivity : AudioServiceActivity() {
                 mapOf(
                     "isLowRamDevice" to activityManager.isLowRamDevice,
                     "memoryClassMb" to activityManager.memoryClass,
-                ),
+                ) + displayProfile(),
             )
         }
     }
@@ -578,6 +579,92 @@ class MainActivity : AudioServiceActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableTransparentSystemBars()
+        applyHighestRefreshRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Several OEM skins (MIUI, One UI, ColorOS) reset a window's preferred
+        // display mode when the activity is re-shown or the power profile
+        // changes, so the request is re-applied rather than made once.
+        applyHighestRefreshRate()
+    }
+
+    /// Asks the compositor for the fastest display mode that keeps the current
+    /// resolution.
+    ///
+    /// Android defaults many apps to 60 Hz on a 90/120 Hz panel unless the
+    /// window states a preference: the OEM's "adaptive" policy only promotes
+    /// apps it recognises. `preferredDisplayModeId` is the documented,
+    /// API 23+ way for an app to opt in.
+    ///
+    /// Modes are filtered to the current physical resolution on purpose. Some
+    /// devices expose a faster mode only at a lower resolution, and silently
+    /// dropping the user's screen resolution to gain frames is not a trade this
+    /// app may make on its own.
+    private fun applyHighestRefreshRate() {
+        // A low-RAM device that cannot sustain 120 fps is better off at a stable
+        // 60: a higher target there just converts into dropped frames and heat.
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        if (activityManager.isLowRamDevice) return
+
+        val display = currentDisplay() ?: return
+        val activeMode = display.mode ?: return
+        val fastest = display.supportedModes
+            ?.filter {
+                it.physicalWidth == activeMode.physicalWidth &&
+                    it.physicalHeight == activeMode.physicalHeight
+            }
+            ?.maxByOrNull { it.refreshRate }
+            ?: return
+        // Treat near-equal rates as equal: refreshRate is a float and a panel
+        // reports e.g. 60.000004.
+        if (fastest.refreshRate <= activeMode.refreshRate + 0.5f) return
+
+        try {
+            val attributes = window.attributes
+            attributes.preferredDisplayModeId = fastest.modeId
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                attributes.preferredRefreshRate = fastest.refreshRate
+            }
+            window.attributes = attributes
+        } catch (_: Exception) {
+            // A refused mode request must never be fatal: the app simply keeps
+            // whatever rate the system chose.
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentDisplay(): Display? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            windowManager.defaultDisplay
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /// Refresh rates this window can actually use, for the Dart performance
+    /// profile. Reports the current rate plus every rate available at the
+    /// current resolution.
+    private fun displayProfile(): Map<String, Any?> {
+        val display = currentDisplay()
+        val activeMode = display?.mode
+        val availableRates = display?.supportedModes
+            ?.filter {
+                activeMode == null ||
+                    (it.physicalWidth == activeMode.physicalWidth &&
+                        it.physicalHeight == activeMode.physicalHeight)
+            }
+            ?.map { it.refreshRate.toDouble() }
+            ?.distinct()
+            ?.sorted()
+            ?: emptyList()
+        return mapOf(
+            "refreshRate" to (activeMode?.refreshRate?.toDouble() ?: display?.refreshRate?.toDouble()),
+            "availableRefreshRates" to availableRates,
+        )
     }
 
     private fun enableTransparentSystemBars() {

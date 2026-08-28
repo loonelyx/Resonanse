@@ -239,9 +239,13 @@ class CatalogService {
 
   async getUserLibrary(userId, { req = null } = {}) {
     const rows = await this.db.getUserCatalogTracks(userId);
+    // Signing a media URL costs an HMAC per stored track. Computing the origin
+    // once per request instead of once per row keeps a 200-track library from
+    // re-deriving the same value 200 times.
+    const origin = req ? this.mediaOrigin(req) : null;
     return rows.map((row) => publicTrack(row, {
-      playbackUrl: row.storage_state === "stored" && req
-        ? this.createMediaUrl(req, row)
+      playbackUrl: row.storage_state === "stored" && origin
+        ? this.createMediaUrl(req, row, { origin })
         : null,
     }));
   }
@@ -605,12 +609,18 @@ class CatalogService {
     }
   }
 
-  createMediaUrl(req, row) {
+  // The canonical media origin for a request. Derived once per request by
+  // callers that sign many URLs (a whole library) instead of once per row.
+  mediaOrigin(req) {
+    return requestMediaOrigin(req, { publicOrigin: this.publicBaseUrl });
+  }
+
+  createMediaUrl(req, row, { origin } = {}) {
     const filename = path.basename(String(row.stored_filename || ""));
     const expires = Math.floor(Date.now() / 1000) + 12 * 60 * 60;
-    const origin = requestMediaOrigin(req, { publicOrigin: this.publicBaseUrl });
-    const signature = this._sign(expires, row.catalog_id, filename, origin);
-    return `${origin}/catalog/media/${expires}/${signature}/${encodeURIComponent(row.catalog_id)}/${filename}`;
+    const resolvedOrigin = origin || this.mediaOrigin(req);
+    const signature = this._sign(expires, row.catalog_id, filename, resolvedOrigin);
+    return `${resolvedOrigin}/catalog/media/${expires}/${signature}/${encodeURIComponent(row.catalog_id)}/${filename}`;
   }
 
   async resolveMediaRequest({ expires, signature, catalogId, filename, origin }) {

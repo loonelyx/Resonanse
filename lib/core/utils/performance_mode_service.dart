@@ -7,9 +7,28 @@ import 'device_performance_service.dart';
 /// True when shaders and blurs must be replaced with solid fills. Safe to
 /// call from widget previews and tests without a [PerformanceModeProvider]:
 /// a missing provider keeps the full-effects appearance.
+///
+/// Uses `select` rather than `watch` on purpose: the flag is read by every
+/// blurred surface on screen, and `watch` rebuilt all of them on any
+/// [PerformanceModeService] notification. `select` rebuilds them only when the
+/// boolean itself flips. `select` is build-only — from
+/// `didChangeDependencies` use [performanceEffectsDisabledDependency].
 bool performanceEffectsDisabled(BuildContext context) {
   try {
-    return context.watch<PerformanceModeService>().effectsDisabled;
+    return context.select<PerformanceModeService, bool>(
+      (PerformanceModeService service) => service.effectsDisabled,
+    );
+  } on ProviderNotFoundException {
+    return false;
+  }
+}
+
+/// [performanceEffectsDisabled] for callers outside `build` — a `State` that
+/// keeps the flag in a field and reads it in `didChangeDependencies`. Registers
+/// a plain dependency, which `select`'s build-phase assertion forbids there.
+bool performanceEffectsDisabledDependency(BuildContext context) {
+  try {
+    return Provider.of<PerformanceModeService>(context).effectsDisabled;
   } on ProviderNotFoundException {
     return false;
   }

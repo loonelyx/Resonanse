@@ -23,6 +23,7 @@ import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
 import '../../features/rooms/room_track_upload_service.dart';
+import 'artwork_image.dart';
 import 'blurred_container.dart';
 
 typedef _FullPlayerVisualState = ({
@@ -286,10 +287,14 @@ class _PlayerBodyState extends State<_PlayerBody> {
                                   borderRadius: BorderRadius.circular(
                                     14,
                                   ), // 🎯 RADIUS: Скругление обложки
-                                  child: Image.file(
-                                    File(artworkPath),
-                                    fit: BoxFit.cover,
-                                    errorBuilder: _buildArtworkFallback,
+                                  child: ArtworkImage.square(
+                                    path: artworkPath,
+                                    dimension: artworkSize,
+                                    fallback: _buildArtworkFallback(
+                                      context,
+                                      null,
+                                      null,
+                                    ),
                                   ),
                                 )
                               : _buildArtworkFallback(context, null, null),
@@ -1369,19 +1374,10 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                   borderRadius: BorderRadius.circular(28),
                   child: _artworkPath == null
                       ? _ArtworkFallback(size: artworkSize * 0.26)
-                      : Image.file(
-                          File(_artworkPath!),
-                          fit: BoxFit.cover,
-                          cacheWidth:
-                              (artworkSize *
-                                      MediaQuery.devicePixelRatioOf(context))
-                                  .round(),
-                          cacheHeight:
-                              (artworkSize *
-                                      MediaQuery.devicePixelRatioOf(context))
-                                  .round(),
-                          errorBuilder: (_, _, _) =>
-                              _ArtworkFallback(size: artworkSize * 0.26),
+                      : ArtworkImage.square(
+                          path: _artworkPath!,
+                          dimension: artworkSize,
+                          fallback: _ArtworkFallback(size: artworkSize * 0.26),
                         ),
                 ),
               ),
@@ -2334,17 +2330,10 @@ class _QueueRow extends StatelessWidget {
                 dimension: 46,
                 child: artworkPath == null
                     ? const _ArtworkFallback(size: 20)
-                    : Image.file(
-                        File(artworkPath!),
-                        fit: BoxFit.cover,
-                        cacheWidth:
-                            (46 * MediaQuery.devicePixelRatioOf(context))
-                                .round(),
-                        cacheHeight:
-                            (46 * MediaQuery.devicePixelRatioOf(context))
-                                .round(),
-                        errorBuilder: (_, _, _) =>
-                            const _ArtworkFallback(size: 20),
+                    : ArtworkImage.square(
+                        path: artworkPath!,
+                        dimension: 46,
+                        fallback: const _ArtworkFallback(size: 20),
                       ),
               ),
             ),

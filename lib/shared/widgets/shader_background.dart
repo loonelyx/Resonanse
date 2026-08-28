@@ -73,25 +73,43 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   Duration _elapsed = Duration.zero;
   Duration _animationOffset = Duration.zero;
   Duration _lastRenderedFrame = Duration.zero;
+  // Driving the painter through a Listenable instead of setState keeps the
+  // per-frame work in the paint phase. setState rebuilt this element — and the
+  // CustomPaint plus its child — 60 times a second purely to change one float,
+  // which on a weak device is the difference between a smooth background and a
+  // janky one.
+  final ValueNotifier<int> _frame = ValueNotifier<int>(0);
 
   @override
   void initState() {
     super.initState();
     _ticker = createTicker((Duration elapsed) {
       if (MediaQuery.disableAnimationsOf(context)) return;
-      final Duration minimumFrameInterval = widget.lowPerformanceMode
-          ? const Duration(milliseconds: 33)
-          : Duration.zero;
+      final Duration minimumFrameInterval = _minimumFrameInterval;
       if (elapsed - _lastRenderedFrame < minimumFrameInterval) return;
       _lastRenderedFrame = elapsed;
-      setState(() => _elapsed = _animationOffset + elapsed);
+      _elapsed = _animationOffset + elapsed;
+      _frame.value++;
     });
   }
+
+  /// Minimum gap between rendered background frames.
+  ///
+  /// The background is a slow ambient gradient: at 120 Hz it would repaint a
+  /// full-screen fragment shader with multi-octave FBM noise twice as often as
+  /// at 60, for an animation nobody can perceive the difference in — while
+  /// stealing the GPU budget that scrolling and gestures need to stay at the
+  /// panel's real rate. So the shader is capped near 60 fps regardless of the
+  /// display, and near 30 on low-end hardware. The UI itself is untouched and
+  /// still runs at the full refresh rate.
+  Duration get _minimumFrameInterval => widget.lowPerformanceMode
+      ? const Duration(milliseconds: 33)
+      : const Duration(milliseconds: 16);
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _effectsDisabled = performanceEffectsDisabled(context);
+    _effectsDisabled = performanceEffectsDisabledDependency(context);
     if (!_effectsDisabled && !_shaderLoadStarted) {
       _loadShader();
     }
@@ -116,6 +134,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
       _animationOffset = _elapsed;
       _ticker.stop();
       _lastRenderedFrame = Duration.zero;
+      // A stopped ticker still needs one repaint so the final frame reflects
+      // the colours the parent settled on.
+      _frame.value++;
     }
   }
 
@@ -142,6 +163,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   @override
   void dispose() {
     _ticker.dispose();
+    _frame.dispose();
     super.dispose();
   }
 
@@ -154,27 +176,33 @@ class _ShaderBackgroundState extends State<ShaderBackground>
       return const SizedBox.expand();
     }
 
-    return CustomPaint(
-      painter: _ShaderPainter(
-        shader: _shader!,
-        time: _elapsed.inMilliseconds / 1000.0,
-        color1: widget.color1,
-        color2: widget.color2,
-        color3: widget.color3,
-        colorMix: widget.colorMix,
-        secondaryInfluence: widget.secondaryInfluence,
-        tertiaryInfluence: widget.tertiaryInfluence,
-        quality: widget.lowPerformanceMode ? 0 : 1,
+    // RepaintBoundary keeps the full-screen shader on its own layer, so its
+    // repaints never dirty the UI painted above it.
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _ShaderPainter(
+          repaint: _frame,
+          shader: _shader!,
+          elapsed: () => _elapsed,
+          color1: widget.color1,
+          color2: widget.color2,
+          color3: widget.color3,
+          colorMix: widget.colorMix,
+          secondaryInfluence: widget.secondaryInfluence,
+          tertiaryInfluence: widget.tertiaryInfluence,
+          quality: widget.lowPerformanceMode ? 0 : 1,
+        ),
+        child: const SizedBox.expand(),
       ),
-      child: const SizedBox.expand(),
     );
   }
 }
 
 class _ShaderPainter extends CustomPainter {
   _ShaderPainter({
+    required Listenable repaint,
     required this.shader,
-    required this.time,
+    required this.elapsed,
     required this.color1,
     required this.color2,
     required this.color3,
@@ -182,10 +210,12 @@ class _ShaderPainter extends CustomPainter {
     required this.secondaryInfluence,
     required this.tertiaryInfluence,
     required this.quality,
-  });
+  }) : super(repaint: repaint);
 
   final ui.FragmentShader shader;
-  final double time;
+  // Read at paint time rather than captured: the ticker advances the clock
+  // without rebuilding this delegate.
+  final Duration Function() elapsed;
   final Color color1;
   final Color color2;
   final Color color3;
@@ -209,7 +239,7 @@ class _ShaderPainter extends CustomPainter {
 
     shader.setFloat(0, size.width); // uSize.x
     shader.setFloat(1, size.height); // uSize.y
-    shader.setFloat(2, time); // uTime
+    shader.setFloat(2, elapsed().inMilliseconds / 1000.0); // uTime
 
     shader.setFloat(3, color1.r); // uColor1.r
     shader.setFloat(4, color1.g); // uColor1.g
@@ -234,8 +264,9 @@ class _ShaderPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ShaderPainter oldDelegate) {
-    return oldDelegate.time != time ||
-        oldDelegate.color1 != color1 ||
+    // Time is not compared here: the ticker's Listenable already schedules
+    // those repaints. This only covers a genuinely new delegate.
+    return oldDelegate.color1 != color1 ||
         oldDelegate.color2 != color2 ||
         oldDelegate.color3 != color3 ||
         oldDelegate.colorMix != colorMix ||

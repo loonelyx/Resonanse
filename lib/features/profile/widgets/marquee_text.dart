@@ -20,6 +20,10 @@ class _MarqueeTextState extends State<MarqueeText> {
   late ScrollController _scrollController;
   bool _needsScrolling = false;
   int _runId = 0;
+  // The scroll loop is an unbounded `while` that keeps animating for as long as
+  // the widget lives. Without this flag it kept running while the profile was
+  // off-screen behind another route, animating text nobody could see.
+  bool _isVisible = true;
 
   @override
   void initState() {
@@ -68,6 +72,12 @@ class _MarqueeTextState extends State<MarqueeText> {
     if (!mounted) return;
 
     while (mounted && _needsScrolling && runId == _runId) {
+      if (!_isVisible) {
+        // Off-screen: idle instead of animating, and pick the loop back up when
+        // the route becomes visible again.
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        continue;
+      }
       await _scrollController.animateTo(
         _scrollController.position.maxScrollExtent,
         duration: Duration(
@@ -118,16 +128,25 @@ class _MarqueeTextState extends State<MarqueeText> {
       );
     }
 
-    // Если длинный - используем прокрутку
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      controller: _scrollController,
-      physics: const NeverScrollableScrollPhysics(),
-      child: Text(
-        widget.text,
-        style: widget.style,
-        maxLines: 1,
-        overflow: TextOverflow.visible,
+    // Если длинный - используем прокрутку. RepaintBoundary keeps the scrolling
+    // text from repainting whatever is composited around it, and TickerMode
+    // reports when this subtree's route is no longer on screen.
+    return RepaintBoundary(
+      child: Builder(
+        builder: (BuildContext context) {
+          _isVisible = TickerMode.valuesOf(context).enabled;
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            controller: _scrollController,
+            physics: const NeverScrollableScrollPhysics(),
+            child: Text(
+              widget.text,
+              style: widget.style,
+              maxLines: 1,
+              overflow: TextOverflow.visible,
+            ),
+          );
+        },
       ),
     );
   }
