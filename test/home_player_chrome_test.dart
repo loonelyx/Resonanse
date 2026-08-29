@@ -257,7 +257,11 @@ Future<void> main() async {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('offline status is centered without a duplicate room error', (
+  // An unreachable backend must not be announced in the search field and must
+  // not re-align it. The hint used to become 'Сервер недоступен', centered and
+  // bolded — which also moved the user's own typed query to the middle of the
+  // field, so collapsing the search overlay visibly shifted the text sideways.
+  testWidgets('an unreachable backend leaves the search field untouched', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(360, 720);
@@ -294,10 +298,10 @@ Future<void> main() async {
     final TextField search = tester.widget<TextField>(
       find.byKey(const ValueKey<String>('home-search-field')),
     );
-    expect(search.decoration?.hintText, 'Сервер недоступен');
-    expect(search.textAlign, TextAlign.center);
-    expect(search.decoration?.hintStyle?.fontWeight, FontWeight.w600);
-    expect(search.decoration?.contentPadding, const EdgeInsets.only(right: 40));
+    expect(search.decoration?.hintText, 'Поиск...');
+    expect(search.textAlign, TextAlign.start);
+    expect(search.decoration?.hintStyle?.fontWeight, FontWeight.w400);
+    expect(search.decoration?.contentPadding, EdgeInsets.zero);
     expect(find.byType(RefreshProgressIndicator), findsNothing);
     expect(find.textContaining('Не удалось загрузить комнаты'), findsNothing);
     expect(

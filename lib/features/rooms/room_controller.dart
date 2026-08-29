@@ -30,6 +30,23 @@ class ChatMessage {
   final String? username;
   final String? nickname;
   final int? messageId;
+
+  /// Stable de-duplication key, computed once per message.
+  ///
+  /// Every incoming chat frame re-sorts, de-duplicates and then diffs the whole
+  /// bounded history, so this value used to be re-derived hundreds of times per
+  /// message — and for a message without a server id that meant a `jsonEncode`
+  /// each time. Caching it on the instance keeps the identity semantics
+  /// identical while making the hot path allocation-free.
+  late final String identity = messageId != null
+      ? 'id:$messageId'
+      : jsonEncode(<Object?>[
+          userId,
+          username,
+          nickname,
+          text,
+          timestamp.toUtc().microsecondsSinceEpoch,
+        ]);
 }
 
 class PendingRoomTrack {
@@ -861,15 +878,7 @@ class RoomController extends ChangeNotifier {
     return true;
   }
 
-  String _messageIdentity(ChatMessage message) => message.messageId != null
-      ? 'id:${message.messageId}'
-      : jsonEncode(<Object?>[
-          message.userId,
-          message.username,
-          message.nickname,
-          message.text,
-          message.timestamp.toUtc().microsecondsSinceEpoch,
-        ]);
+  String _messageIdentity(ChatMessage message) => message.identity;
 
   @visibleForTesting
   Future<void> handleMessageForTesting(

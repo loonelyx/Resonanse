@@ -498,12 +498,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   String _searchPlaceholder(_HomeVisualState state) {
-    if (state.backendInitialCheck) {
-      return 'Проверка сервера...';
-    }
-    if (!state.backendConnected) {
-      return 'Сервер недоступен';
-    }
+    // Connectivity is deliberately absent here. A missing backend resolves
+    // itself on the next successful poll, so announcing it in the search field
+    // asks for attention no action can satisfy — and it used to re-align the
+    // field, which visibly moved the user's own query. Room states stay: those
+    // describe something the user actively started.
     if (state.roomConnecting) {
       return 'Подключение к комнате...';
     }
@@ -623,8 +622,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         }
 
         final String searchPlaceholder = _searchPlaceholder(visualState);
-        final bool isBackendUnavailable =
-            !visualState.backendInitialCheck && !visualState.backendConnected;
         return Stack(
           children: <Widget>[
             // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
@@ -771,10 +768,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                                         color: Colors.white,
                                                         fontSize: 14,
                                                       ),
+                                                      // Always start-aligned:
+                                                      // textAlign moves the
+                                                      // typed query too, not
+                                                      // just the hint.
                                                       textAlign:
-                                                          isBackendUnavailable
-                                                          ? TextAlign.center
-                                                          : TextAlign.start,
+                                                          TextAlign.start,
                                                       decoration: InputDecoration(
                                                         hintText:
                                                             searchPlaceholder,
@@ -784,9 +783,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                                           ),
                                                           fontSize: 14,
                                                           fontWeight:
-                                                              isBackendUnavailable
-                                                              ? FontWeight.w600
-                                                              : FontWeight.w400,
+                                                              FontWeight.w400,
                                                         ),
                                                         border:
                                                             InputBorder.none,
@@ -802,11 +799,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                                             InputBorder.none,
                                                         isDense: true,
                                                         contentPadding:
-                                                            isBackendUnavailable
-                                                            ? const EdgeInsets.only(
-                                                                right: 40,
-                                                              )
-                                                            : EdgeInsets.zero,
+                                                            EdgeInsets.zero,
                                                         filled: false,
                                                       ),
                                                     ),

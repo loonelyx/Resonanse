@@ -71,20 +71,25 @@ class RoomsScreenState extends State<RoomsScreen> {
   Widget _buildEmptyStateLogo() {
     final ValueListenable<Color>? accent = widget.emptyStateAccent;
     if (accent == null) {
-      return _buildEmptyStateLogoWithAccent(UiColorUtils.neutralTopBarAccent);
+      return _buildEmptyStateLogoWithAccent(
+        context,
+        UiColorUtils.neutralTopBarAccent,
+      );
     }
     return ValueListenableBuilder<Color>(
       valueListenable: accent,
       builder: (BuildContext context, Color color, Widget? child) {
-        return _buildEmptyStateLogoWithAccent(color);
+        return _buildEmptyStateLogoWithAccent(context, color);
       },
     );
   }
 
-  Widget _buildEmptyStateLogoWithAccent(Color accent) {
+  Widget _buildEmptyStateLogoWithAccent(BuildContext context, Color accent) {
     // Preserve the crystal highlights while letting the dominant shader accent
     // remain visibly present. A mostly-white tint looked neutral in practice.
     final Color tint = Color.lerp(Colors.white, accent, 0.62)!;
+    final int decodeExtent =
+        (200 * 1.55 * MediaQuery.devicePixelRatioOf(context)).round();
     return SizedBox(
       width: 200,
       height: 200,
@@ -97,6 +102,11 @@ class RoomsScreenState extends State<RoomsScreen> {
             key: const ValueKey<String>('rooms-empty-state-logo'),
             fit: BoxFit.contain,
             filterQuality: FilterQuality.high,
+            // The asset is 1000x1000 but draws into 200x200 scaled by 1.55.
+            // Decoding it at full size costs ~4 MB of raster cache for a
+            // decorative logo; cap the decode at the pixels actually painted.
+            cacheWidth: decodeExtent,
+            cacheHeight: decodeExtent,
             color: tint,
             colorBlendMode: BlendMode.modulate,
             excludeFromSemantics: true,
@@ -319,15 +329,18 @@ class RoomsScreenState extends State<RoomsScreen> {
     }
   }
 
+  /// Loading placeholder for the rooms list.
+  ///
+  /// One neutral panel, not a stack of fake room cards. The request may return
+  /// no rooms at all, and four card-shaped rows dissolving into "нет комнат"
+  /// promised content that never existed. The panel says only "a list is being
+  /// fetched", which is the one thing that is actually known.
   Widget _buildRoomsLoadingSkeleton() {
-    return ListView.separated(
+    return ListView(
       key: const ValueKey<String>('rooms-loading-skeleton'),
       physics: const NeverScrollableScrollPhysics(),
-      itemCount: 4,
-      separatorBuilder: (BuildContext context, int index) =>
-          const SizedBox(height: 12),
-      itemBuilder: (BuildContext context, int index) {
-        return Container(
+      children: <Widget>[
+        Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.035),
@@ -337,35 +350,9 @@ class RoomsScreenState extends State<RoomsScreen> {
               width: UIConstants.borderWidth,
             ),
           ),
-          child: const Row(
-            children: <Widget>[
-              ShimmerBox(width: 48, height: 48, borderRadius: 12),
-              SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    FractionallySizedBox(
-                      widthFactor: 0.58,
-                      child: ShimmerBox(height: 16, borderRadius: 6),
-                    ),
-                    SizedBox(height: 10),
-                    FractionallySizedBox(
-                      widthFactor: 0.78,
-                      child: ShimmerBox(height: 11, borderRadius: 5),
-                    ),
-                    SizedBox(height: 8),
-                    FractionallySizedBox(
-                      widthFactor: 0.38,
-                      child: ShimmerBox(height: 10, borderRadius: 5),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
+          child: const ShimmerBox(height: 62, borderRadius: 8),
+        ),
+      ],
     );
   }
 
@@ -820,153 +807,197 @@ class RoomsScreenState extends State<RoomsScreen> {
                                           onRefresh: _loadRooms,
                                           child: ShimmerLoading(
                                             enabled: _isRefreshing,
-                                            child: ListView.builder(
-                                              physics:
-                                                  const AlwaysScrollableScrollPhysics(
-                                                    parent:
-                                                        BouncingScrollPhysics(),
-                                                  ), // 🎯 PHYSICS: iOS-стиль отскока для вертикального скролла
-                                              itemCount: visibleRooms.length,
-                                              itemBuilder: (BuildContext context, int index) {
-                                                final RoomSummary room =
-                                                    visibleRooms[index];
-                                                final bool isActive =
-                                                    roomController
-                                                        .activeRoomId ==
-                                                    room.id;
+                                            // Every room card is a glass panel.
+                                            // Without a shared backdrop each
+                                            // visible card costs its own
+                                            // full blur pass per frame; grouped
+                                            // filters are blurred once by the
+                                            // engine with an identical result.
+                                            // Safe here because list rows never
+                                            // overlap each other.
+                                            child: BackdropGroup(
+                                              child: ListView.builder(
+                                                physics: const AlwaysScrollableScrollPhysics(
+                                                  parent:
+                                                      BouncingScrollPhysics(),
+                                                ), // 🎯 PHYSICS: iOS-стиль отскока для вертикального скролла
+                                                itemCount: visibleRooms.length,
+                                                itemBuilder: (BuildContext context, int index) {
+                                                  final RoomSummary room =
+                                                      visibleRooms[index];
+                                                  final bool isActive =
+                                                      roomController
+                                                          .activeRoomId ==
+                                                      room.id;
 
-                                                // Если это активная комната, используем метаданные из RoomController
-                                                final String displayTrackLabel =
-                                                    isActive &&
-                                                        roomController
-                                                                .currentTrackTitle !=
-                                                            null
-                                                    ? '${roomController.currentTrackArtist ?? ''} ${roomController.currentTrackArtist != null ? '- ' : ''}${roomController.currentTrackTitle}'
-                                                          .trim()
-                                                    : room.trackLabel;
+                                                  // Если это активная комната, используем метаданные из RoomController
+                                                  final String
+                                                  displayTrackLabel =
+                                                      isActive &&
+                                                          roomController
+                                                                  .currentTrackTitle !=
+                                                              null
+                                                      ? '${roomController.currentTrackArtist ?? ''} ${roomController.currentTrackArtist != null ? '- ' : ''}${roomController.currentTrackTitle}'
+                                                            .trim()
+                                                      : room.trackLabel;
 
-                                                return Padding(
-                                                  padding: const EdgeInsets.only(
-                                                    bottom: 12,
-                                                  ), // 🎯 SPACING: Отступ снизу карточки комнаты
-                                                  child: BlurredContainer(
-                                                    sigma:
-                                                        UIConstants.blurSigma,
-                                                    opacity: isActive
-                                                        ? UIConstants
-                                                                  .blurOpacity *
-                                                              2
-                                                        : UIConstants
-                                                              .blurOpacity,
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          UIConstants
-                                                              .borderRadiusMedium,
-                                                        ),
-                                                    border: isActive
-                                                        ? Border.all(
-                                                            color: Colors.white
-                                                                .withValues(
-                                                                  alpha: UIConstants
-                                                                      .borderOpacity,
-                                                                ),
-                                                            width: UIConstants
-                                                                .borderWidth,
-                                                          )
-                                                        : Border.all(
-                                                            color: Colors.white
-                                                                .withValues(
-                                                                  alpha: UIConstants
-                                                                      .borderOpacity,
-                                                                ),
-                                                            width: UIConstants
-                                                                .borderWidth,
-                                                          ),
-                                                    child: InkWell(
-                                                      onTap: () =>
-                                                          _openRoom(room),
+                                                  return Padding(
+                                                    padding: const EdgeInsets.only(
+                                                      bottom: 12,
+                                                    ), // 🎯 SPACING: Отступ снизу карточки комнаты
+                                                    child: BlurredContainer(
+                                                      grouped: true,
+                                                      sigma:
+                                                          UIConstants.blurSigma,
+                                                      opacity: isActive
+                                                          ? UIConstants
+                                                                    .blurOpacity *
+                                                                2
+                                                          : UIConstants
+                                                                .blurOpacity,
                                                       borderRadius:
                                                           BorderRadius.circular(
                                                             UIConstants
                                                                 .borderRadiusMedium,
                                                           ),
-                                                      child: Padding(
-                                                        padding:
-                                                            const EdgeInsets.all(
-                                                              18,
-                                                            ), // 🎯 PADDING: Внутренний отступ карточки комнаты
-                                                        child: Row(
-                                                          children: <Widget>[
-                                                            Container(
-                                                              width: 48,
-                                                              height: 48,
-                                                              decoration: BoxDecoration(
-                                                                color: Colors
-                                                                    .white
-                                                                    .withValues(
-                                                                      alpha:
-                                                                          0.1,
-                                                                    ),
-                                                                borderRadius:
-                                                                    BorderRadius.circular(
-                                                                      12,
-                                                                    ),
-                                                              ),
-                                                              child: Icon(
-                                                                room.isPrivate
-                                                                    ? Icons
-                                                                          .lock_rounded
-                                                                    : Icons
-                                                                          .public_rounded,
-                                                                color: Theme.of(context)
-                                                                    .colorScheme
-                                                                    .onSurfaceVariant,
-                                                                size: 24,
-                                                              ),
-                                                            ),
-                                                            const SizedBox(
-                                                              width: 16,
-                                                            ),
-                                                            Expanded(
-                                                              child: Column(
-                                                                crossAxisAlignment:
-                                                                    CrossAxisAlignment
-                                                                        .start,
-                                                                mainAxisSize:
-                                                                    MainAxisSize
-                                                                        .min,
-                                                                children: <Widget>[
-                                                                  Text(
-                                                                    room.name,
-                                                                    style: Theme.of(
-                                                                      context,
-                                                                    ).textTheme.titleMedium,
+                                                      border: isActive
+                                                          ? Border.all(
+                                                              color: Colors
+                                                                  .white
+                                                                  .withValues(
+                                                                    alpha: UIConstants
+                                                                        .borderOpacity,
                                                                   ),
-                                                                  const SizedBox(
-                                                                    height: 6,
+                                                              width: UIConstants
+                                                                  .borderWidth,
+                                                            )
+                                                          : Border.all(
+                                                              color: Colors
+                                                                  .white
+                                                                  .withValues(
+                                                                    alpha: UIConstants
+                                                                        .borderOpacity,
                                                                   ),
-                                                                  Row(
-                                                                    children: <Widget>[
-                                                                      Icon(
-                                                                        Icons
-                                                                            .music_note_rounded,
-                                                                        size:
-                                                                            16,
-                                                                        color: Theme.of(
-                                                                          context,
-                                                                        ).colorScheme.onSurfaceVariant,
+                                                              width: UIConstants
+                                                                  .borderWidth,
+                                                            ),
+                                                      child: InkWell(
+                                                        onTap: () =>
+                                                            _openRoom(room),
+                                                        borderRadius:
+                                                            BorderRadius.circular(
+                                                              UIConstants
+                                                                  .borderRadiusMedium,
+                                                            ),
+                                                        child: Padding(
+                                                          padding:
+                                                              const EdgeInsets.all(
+                                                                18,
+                                                              ), // 🎯 PADDING: Внутренний отступ карточки комнаты
+                                                          child: Row(
+                                                            children: <Widget>[
+                                                              Container(
+                                                                width: 48,
+                                                                height: 48,
+                                                                decoration: BoxDecoration(
+                                                                  color: Colors
+                                                                      .white
+                                                                      .withValues(
+                                                                        alpha:
+                                                                            0.1,
                                                                       ),
-                                                                      const SizedBox(
-                                                                        width:
-                                                                            6,
+                                                                  borderRadius:
+                                                                      BorderRadius.circular(
+                                                                        12,
                                                                       ),
-                                                                      Expanded(
-                                                                        child: Text(
-                                                                          displayTrackLabel,
-                                                                          maxLines:
-                                                                              1,
-                                                                          overflow:
-                                                                              TextOverflow.ellipsis,
+                                                                ),
+                                                                child: Icon(
+                                                                  room.isPrivate
+                                                                      ? Icons
+                                                                            .lock_rounded
+                                                                      : Icons
+                                                                            .public_rounded,
+                                                                  color: Theme.of(
+                                                                    context,
+                                                                  ).colorScheme.onSurfaceVariant,
+                                                                  size: 24,
+                                                                ),
+                                                              ),
+                                                              const SizedBox(
+                                                                width: 16,
+                                                              ),
+                                                              Expanded(
+                                                                child: Column(
+                                                                  crossAxisAlignment:
+                                                                      CrossAxisAlignment
+                                                                          .start,
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
+                                                                  children: <Widget>[
+                                                                    Text(
+                                                                      room.name,
+                                                                      style: Theme.of(
+                                                                        context,
+                                                                      ).textTheme.titleMedium,
+                                                                    ),
+                                                                    const SizedBox(
+                                                                      height: 6,
+                                                                    ),
+                                                                    Row(
+                                                                      children: <Widget>[
+                                                                        Icon(
+                                                                          Icons
+                                                                              .music_note_rounded,
+                                                                          size:
+                                                                              16,
+                                                                          color: Theme.of(
+                                                                            context,
+                                                                          ).colorScheme.onSurfaceVariant,
+                                                                        ),
+                                                                        const SizedBox(
+                                                                          width:
+                                                                              6,
+                                                                        ),
+                                                                        Expanded(
+                                                                          child: Text(
+                                                                            displayTrackLabel,
+                                                                            maxLines:
+                                                                                1,
+                                                                            overflow:
+                                                                                TextOverflow.ellipsis,
+                                                                            style:
+                                                                                Theme.of(
+                                                                                  context,
+                                                                                ).textTheme.bodySmall?.copyWith(
+                                                                                  color: Theme.of(
+                                                                                    context,
+                                                                                  ).colorScheme.onSurfaceVariant,
+                                                                                ),
+                                                                          ),
+                                                                        ),
+                                                                      ],
+                                                                    ),
+                                                                    const SizedBox(
+                                                                      height: 4,
+                                                                    ),
+                                                                    Row(
+                                                                      children: <Widget>[
+                                                                        Icon(
+                                                                          Icons
+                                                                              .person_rounded,
+                                                                          size:
+                                                                              16,
+                                                                          color: Theme.of(
+                                                                            context,
+                                                                          ).colorScheme.onSurfaceVariant,
+                                                                        ),
+                                                                        const SizedBox(
+                                                                          width:
+                                                                              6,
+                                                                        ),
+                                                                        Text(
+                                                                          '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
                                                                           style:
                                                                               Theme.of(
                                                                                 context,
@@ -976,57 +1007,26 @@ class RoomsScreenState extends State<RoomsScreen> {
                                                                                 ).colorScheme.onSurfaceVariant,
                                                                               ),
                                                                         ),
-                                                                      ),
-                                                                    ],
-                                                                  ),
-                                                                  const SizedBox(
-                                                                    height: 4,
-                                                                  ),
-                                                                  Row(
-                                                                    children: <Widget>[
-                                                                      Icon(
-                                                                        Icons
-                                                                            .person_rounded,
-                                                                        size:
-                                                                            16,
-                                                                        color: Theme.of(
-                                                                          context,
-                                                                        ).colorScheme.onSurfaceVariant,
-                                                                      ),
-                                                                      const SizedBox(
-                                                                        width:
-                                                                            6,
-                                                                      ),
-                                                                      Text(
-                                                                        '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
-                                                                        style:
-                                                                            Theme.of(
-                                                                              context,
-                                                                            ).textTheme.bodySmall?.copyWith(
-                                                                              color: Theme.of(
-                                                                                context,
-                                                                              ).colorScheme.onSurfaceVariant,
-                                                                            ),
-                                                                      ),
-                                                                    ],
-                                                                  ),
-                                                                ],
+                                                                      ],
+                                                                    ),
+                                                                  ],
+                                                                ),
                                                               ),
-                                                            ),
-                                                            Icon(
-                                                              Icons
-                                                                  .chevron_right_rounded,
-                                                              color: Theme.of(context)
-                                                                  .colorScheme
-                                                                  .onSurfaceVariant,
-                                                            ),
-                                                          ],
+                                                              Icon(
+                                                                Icons
+                                                                    .chevron_right_rounded,
+                                                                color: Theme.of(context)
+                                                                    .colorScheme
+                                                                    .onSurfaceVariant,
+                                                              ),
+                                                            ],
+                                                          ),
                                                         ),
                                                       ),
                                                     ),
-                                                  ),
-                                                );
-                                              },
+                                                  );
+                                                },
+                                              ),
                                             ),
                                           ),
                                         ),

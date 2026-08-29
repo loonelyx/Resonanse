@@ -1701,6 +1701,10 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                 physics: playlist.length <= 5
                     ? const NeverScrollableScrollPhysics()
                     : const BouncingScrollPhysics(),
+                // The enclosing SizedBox already sizes the viewport at 62px per
+                // row, so the extent is known. Declaring it lets the sliver skip
+                // per-child layout probing while scrolling a long queue.
+                itemExtent: 62,
                 itemCount: playlist.length,
                 itemBuilder: (BuildContext context, int index) {
                   final Track track = playlist[index];

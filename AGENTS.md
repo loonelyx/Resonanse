@@ -5,7 +5,7 @@
 ```bash
 # Flutter
 flutter analyze          # Проверка кода
-flutter test             # Запуск всех тестов (295 тестов, 49 файлов на 2026-08-29)
+flutter test             # Запуск всех тестов (304 теста, 51 файл на 2026-08-29)
 flutter test --coverage  # Полный Flutter coverage
 
 # Server
@@ -104,6 +104,14 @@ server/
 - Не копировать live `.db` обычным copy: использовать SQLite backup CLI. Полный
   SQLite + media bundle требует остановленного server и `--include-media`
 - Не удалять/обходить `<DB>.lock`; второй process с общей SQLite не поддержан
+- R8/minify включён для release. Локально проверено: `assembleRelease` проходит,
+  `build/app/outputs/mapping/release/mapping.txt` появляется, `apksigner`
+  подтверждает pinned fingerprint. **Зелёный Gradle не доказывает работу R8** —
+  reflection ломается в рантайме, поэтому каждый release-APK обязан быть
+  запущен на реальном устройстве до раздачи
+- Скелетоны загрузки не имеют права обещать количество элементов, которого
+  загрузчик ещё не видел (треки в секции, комнаты, результаты поиска). Нейтральный
+  блок на панель — можно; N фейковых строк, растворяющихся в «ничего нет», — нет
 - 68/70 пунктов `AUDIT.md` технически исправлены. Риски P2-27/P2-28 приняты
   владельцем, но не имеют статуса legal/governance `APPROVED`
 - Strict release gate намеренно падает при `PENDING`; owner-risk mode допустим

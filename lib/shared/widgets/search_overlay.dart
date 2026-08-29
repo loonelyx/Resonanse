@@ -490,11 +490,12 @@ class _SearchOverlayState extends State<SearchOverlay> {
           children: <Widget>[
             // Размытие всего экрана КРОМЕ поля поиска
             Positioned.fill(
-              child: AnimatedBuilder(
-                animation: widget.animation,
-                builder: (BuildContext context, Widget? child) {
-                  return Opacity(opacity: widget.animation.value, child: child);
-                },
+              // FadeTransition instead of AnimatedBuilder + Opacity: the
+              // transition drives opacity in the paint phase, while rebuilding
+              // an Opacity widget every frame re-creates the whole subtree's
+              // element and forces a new composited layer each time.
+              child: FadeTransition(
+                opacity: widget.animation,
                 child: ClipPath(
                   clipper: SearchFieldClipper(
                     searchFieldTop: searchFieldTop,
@@ -536,26 +537,14 @@ class _SearchOverlayState extends State<SearchOverlay> {
                 // Пустое место под AppBar (он остаётся на месте с полем поиска)
                 SizedBox(height: appBarHeight),
                 // Сегментированный контроль (категории)
-                AnimatedBuilder(
-                  animation: widget.animation,
-                  builder: (BuildContext context, Widget? child) {
-                    return Opacity(
-                      opacity: widget.animation.value,
-                      child: child,
-                    );
-                  },
+                FadeTransition(
+                  opacity: widget.animation,
                   child: _buildCategoryBar(context),
                 ),
                 // Результаты поиска
                 Expanded(
-                  child: AnimatedBuilder(
-                    animation: widget.animation,
-                    builder: (BuildContext context, Widget? child) {
-                      return Opacity(
-                        opacity: widget.animation.value,
-                        child: child,
-                      );
-                    },
+                  child: FadeTransition(
+                    opacity: widget.animation,
                     child: GestureDetector(
                       key: const ValueKey<String>(
                         'search-results-dismiss-area',
@@ -575,14 +564,8 @@ class _SearchOverlayState extends State<SearchOverlay> {
               height:
                   _bottomFadeHeight + MediaQuery.viewPaddingOf(context).bottom,
               child: IgnorePointer(
-                child: AnimatedBuilder(
-                  animation: widget.animation,
-                  builder: (BuildContext context, Widget? child) {
-                    return Opacity(
-                      opacity: widget.animation.value,
-                      child: child,
-                    );
-                  },
+                child: FadeTransition(
+                  opacity: widget.animation,
                   child: const DecoratedBox(
                     key: ValueKey<String>('search-bottom-navigation-fade'),
                     decoration: BoxDecoration(
@@ -673,31 +656,37 @@ class _SearchOverlayState extends State<SearchOverlay> {
       return _buildMessage('Ничего не найдено');
     }
 
+    final EdgeInsets listPadding = EdgeInsets.fromLTRB(
+      16,
+      16,
+      16,
+      16 +
+          MediaQuery.viewInsetsOf(context).bottom +
+          MediaQuery.viewPaddingOf(context).bottom,
+    );
+
+    // A pending query has no known result count — it may return nothing at all.
+    // Five row-shaped placeholders promised five tracks and then dissolved into
+    // "Ничего не найдено", so loading shows one neutral block instead.
+    if (_isLoading && _tracks.isEmpty) {
+      return ListView(
+        padding: listPadding,
+        physics: const NeverScrollableScrollPhysics(),
+        children: const <Widget>[
+          ShimmerLoading(child: ShimmerBox(height: 57, borderRadius: 11)),
+        ],
+      );
+    }
+
     // ListView.builder rather than ListView(children: …): the latter builds and
     // keeps every result widget alive, including the ones scrolled off screen.
     // A search can return 50 tracks, each with its own artwork and blur.
-    final int itemCount = _isLoading ? 5 : _tracks.length;
     return ListView.builder(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.fromLTRB(
-        16,
-        16,
-        16,
-        16 +
-            MediaQuery.viewInsetsOf(context).bottom +
-            MediaQuery.viewPaddingOf(context).bottom,
-      ),
-      itemCount: itemCount,
+      padding: listPadding,
+      itemCount: _tracks.length,
       itemBuilder: (BuildContext context, int index) {
-        if (_isLoading) {
-          return const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: ShimmerLoading(
-              child: ShimmerBox(height: 57, borderRadius: 11),
-            ),
-          );
-        }
         return _buildTrackResult(_tracks[index]);
       },
     );
@@ -739,6 +728,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
       },
     );
   }
+
+  /// Physical pixels to decode the 43px result thumbnail at.
+  int _artworkDecodeExtent(BuildContext context) =>
+      (43 * MediaQuery.devicePixelRatioOf(context)).round();
 
   Widget _buildTrackResult(CatalogTrack track) {
     final int? playbackCount = track.playbackCount;
@@ -783,6 +776,11 @@ class _SearchOverlayState extends State<SearchOverlay> {
                   : Image.network(
                       track.artworkUrl!,
                       fit: BoxFit.cover,
+                      // Provider artwork arrives far larger than this 43px
+                      // thumbnail. Without a decode cap every search result
+                      // holds a full-resolution bitmap in the raster cache.
+                      cacheWidth: _artworkDecodeExtent(context),
+                      cacheHeight: _artworkDecodeExtent(context),
                       errorBuilder: (context, error, stackTrace) =>
                           const ColoredBox(
                             color: Color(0x18FFFFFF),

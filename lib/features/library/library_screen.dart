@@ -115,104 +115,114 @@ class _LibraryScreenState extends State<LibraryScreen> {
                           physics: const AlwaysScrollableScrollPhysics(
                             parent: BouncingScrollPhysics(),
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              _buildLibrarySummary(context, library),
-                              const SizedBox(height: 16),
-                              _buildSection(
-                                context,
-                                title: 'Избранное',
-                                onTap: likedTracks.isEmpty
-                                    ? null
-                                    : () => _openTrackOverlay(
-                                        context,
-                                        'Избранное',
-                                        likedTracks,
-                                      ),
-                                child: likedTracks.isEmpty
-                                    ? _buildEmptyMessage('Нет избранных треков')
-                                    : _buildTrackPreview(
-                                        context,
-                                        likedTracks.take(9).toList(),
-                                        queue: likedTracks,
-                                      ),
-                              ),
-                              const SizedBox(height: 14),
-                              _buildSection(
-                                context,
-                                title: 'Недавно слушали',
-                                onTap: recentlyPlayed.isEmpty
-                                    ? null
-                                    : () => _openTrackOverlay(
-                                        context,
-                                        'Недавно слушали',
-                                        recentlyPlayed,
-                                      ),
-                                child: recentlyPlayed.isEmpty
-                                    ? _buildEmptyMessage(
-                                        'Нет недавно прослушанных',
-                                      )
-                                    : _buildTrackPreview(
-                                        context,
-                                        recentlyPlayed.take(9).toList(),
-                                        queue: recentlyPlayed,
-                                      ),
-                              ),
-                              const SizedBox(height: 14),
-                              _buildSection(
-                                context,
-                                title: 'Плейлисты',
-                                child: library.playlists.isEmpty
-                                    ? _buildEmptyMessage('Нет плейлистов')
-                                    : _buildPlaylistRow(context, library),
-                              ),
-                              const SizedBox(height: 14),
-                              _buildSection(
-                                context,
-                                title: 'На устройстве',
-                                onTap: deviceTracks.isEmpty
-                                    ? null
-                                    : () => _openTrackOverlay(
-                                        context,
-                                        'На устройстве',
-                                        deviceTracks,
-                                      ),
-                                child: library.isLoading
-                                    ? _buildScanProgress(library)
-                                    : deviceTracks.isEmpty
-                                    ? _buildDeviceEmpty(library)
-                                    : _buildTrackPreview(
-                                        context,
-                                        deviceTracks.take(9).toList(),
-                                        queue: deviceTracks,
-                                      ),
-                              ),
-                              const SizedBox(height: 14),
-                              _buildSection(
-                                context,
-                                title: 'Загруженные',
-                                onTap: downloadedTracks.isEmpty
-                                    ? null
-                                    : () => _openTrackOverlay(
-                                        context,
-                                        'Загруженные',
-                                        downloadedTracks,
-                                      ),
-                                child: downloadedTracks.isEmpty
-                                    ? _buildEmptyMessage(
-                                        'Нет загруженных треков',
-                                      )
-                                    : _buildTrackPreview(
-                                        context,
-                                        downloadedTracks.take(9).toList(),
-                                        queue: downloadedTracks,
-                                      ),
-                              ),
-                              const SizedBox(height: 18),
-                              _buildImportButton(context),
-                              const SizedBox(height: 4),
-                            ],
+                          child: BackdropGroup(
+                            // Summary, every section and the import button are
+                            // separate glass panels stacked in one column. Each
+                            // BackdropFilter would otherwise sample and blur
+                            // the backdrop on its own — seven full blur passes
+                            // per frame on this screen. They never overlap, so
+                            // one shared backdrop is visually identical.
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _buildLibrarySummary(context, library),
+                                const SizedBox(height: 16),
+                                _buildSection(
+                                  context,
+                                  title: 'Избранное',
+                                  onTap: likedTracks.isEmpty
+                                      ? null
+                                      : () => _openTrackOverlay(
+                                          context,
+                                          'Избранное',
+                                          likedTracks,
+                                        ),
+                                  child: likedTracks.isEmpty
+                                      ? _buildEmptyMessage(
+                                          'Нет избранных треков',
+                                        )
+                                      : _buildTrackPreview(
+                                          context,
+                                          likedTracks.take(9).toList(),
+                                          queue: likedTracks,
+                                        ),
+                                ),
+                                const SizedBox(height: 14),
+                                _buildSection(
+                                  context,
+                                  title: 'Недавно слушали',
+                                  onTap: recentlyPlayed.isEmpty
+                                      ? null
+                                      : () => _openTrackOverlay(
+                                          context,
+                                          'Недавно слушали',
+                                          recentlyPlayed,
+                                        ),
+                                  child: recentlyPlayed.isEmpty
+                                      ? _buildEmptyMessage(
+                                          'Нет недавно прослушанных',
+                                        )
+                                      : _buildTrackPreview(
+                                          context,
+                                          recentlyPlayed.take(9).toList(),
+                                          queue: recentlyPlayed,
+                                        ),
+                                ),
+                                const SizedBox(height: 14),
+                                _buildSection(
+                                  context,
+                                  title: 'Плейлисты',
+                                  child: library.playlists.isEmpty
+                                      ? _buildEmptyMessage('Нет плейлистов')
+                                      : _buildPlaylistRow(context, library),
+                                ),
+                                const SizedBox(height: 14),
+                                _buildSection(
+                                  context,
+                                  title: 'На устройстве',
+                                  onTap: deviceTracks.isEmpty
+                                      ? null
+                                      : () => _openTrackOverlay(
+                                          context,
+                                          'На устройстве',
+                                          deviceTracks,
+                                        ),
+                                  child: library.isLoading
+                                      ? _buildScanProgress(library)
+                                      : deviceTracks.isEmpty
+                                      ? _buildDeviceEmpty(library)
+                                      : _buildTrackPreview(
+                                          context,
+                                          deviceTracks.take(9).toList(),
+                                          queue: deviceTracks,
+                                        ),
+                                ),
+                                const SizedBox(height: 14),
+                                _buildSection(
+                                  context,
+                                  title: 'Загруженные',
+                                  onTap: downloadedTracks.isEmpty
+                                      ? null
+                                      : () => _openTrackOverlay(
+                                          context,
+                                          'Загруженные',
+                                          downloadedTracks,
+                                        ),
+                                  child: downloadedTracks.isEmpty
+                                      ? _buildEmptyMessage(
+                                          'Нет загруженных треков',
+                                        )
+                                      : _buildTrackPreview(
+                                          context,
+                                          downloadedTracks.take(9).toList(),
+                                          queue: downloadedTracks,
+                                        ),
+                                ),
+                                const SizedBox(height: 18),
+                                _buildImportButton(context),
+                                const SizedBox(height: 4),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -222,6 +232,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
+  /// Loading placeholder for the library.
+  ///
+  /// The skeleton only claims what the loaded screen is guaranteed to contain:
+  /// the summary strip, the five sections that always exist, and the import
+  /// button. It deliberately does NOT invent row counts. Earlier revisions drew
+  /// three track rows per section and three playlist cards, so a user whose
+  /// "Избранное" turned out empty watched three tracks dissolve into "Нет
+  /// избранных треков" — the skeleton had promised content that never existed.
+  /// One neutral block per section promises a panel, which is always true.
   Widget _buildLibraryLoadingSkeleton({required double bottomPadding}) {
     return SingleChildScrollView(
       key: const ValueKey<String>('library-loading-skeleton'),
@@ -241,18 +260,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            _buildLibrarySectionSkeleton(rows: 3),
-            const SizedBox(height: 14),
-            _buildLibrarySectionSkeleton(rows: 3),
-            const SizedBox(height: 14),
-            _buildPlaylistSectionSkeleton(),
-            const SizedBox(height: 14),
-            _buildLibrarySectionSkeleton(rows: 3),
+            for (
+              int index = 0;
+              index < _librarySectionCount;
+              index++
+            ) ...<Widget>[
+              _buildLibrarySectionSkeleton(),
+              if (index < _librarySectionCount - 1) const SizedBox(height: 14),
+            ],
+            const SizedBox(height: 18),
+            _buildSkeletonSurface(
+              child: const Center(
+                child: ShimmerBox(width: 168, height: 20, borderRadius: 7),
+              ),
+            ),
+            const SizedBox(height: 4),
           ],
         ),
       ),
     );
   }
+
+  /// Sections rendered by [build]: favourites, recents, playlists, on-device and
+  /// downloaded. They are structural, so the skeleton can mirror them exactly.
+  static const int _librarySectionCount = 5;
 
   Widget _buildSkeletonSurface({required Widget child}) {
     return Container(
@@ -269,59 +300,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _buildLibrarySectionSkeleton({required int rows}) {
-    return _buildSkeletonSurface(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          const ShimmerBox(width: 142, height: 20, borderRadius: 7),
-          const SizedBox(height: 18),
-          for (int index = 0; index < rows; index++) ...<Widget>[
-            const Row(
-              children: <Widget>[
-                ShimmerBox(width: 48, height: 48, borderRadius: 6),
-                SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      FractionallySizedBox(
-                        widthFactor: 0.72,
-                        child: ShimmerBox(height: 13, borderRadius: 5),
-                      ),
-                      SizedBox(height: 9),
-                      FractionallySizedBox(
-                        widthFactor: 0.46,
-                        child: ShimmerBox(height: 10, borderRadius: 5),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            if (index < rows - 1) const SizedBox(height: 10),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPlaylistSectionSkeleton() {
+  Widget _buildLibrarySectionSkeleton() {
     return _buildSkeletonSurface(
       child: const Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          ShimmerBox(width: 110, height: 20, borderRadius: 7),
-          SizedBox(height: 18),
-          Row(
-            children: <Widget>[
-              Expanded(child: ShimmerBox(height: 122, borderRadius: 12)),
-              SizedBox(width: 12),
-              Expanded(child: ShimmerBox(height: 122, borderRadius: 12)),
-              SizedBox(width: 12),
-              Expanded(child: ShimmerBox(height: 122, borderRadius: 12)),
-            ],
+          // A title always follows, so a title-shaped bar is honest.
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ShimmerBox(width: 142, height: 20, borderRadius: 7),
           ),
+          SizedBox(height: 16),
+          // One neutral block: the panel exists, its contents are unknown.
+          ShimmerBox(height: 62, borderRadius: 8),
         ],
       ),
     );
@@ -329,6 +320,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Widget _buildLibrarySummary(BuildContext context, LibraryController library) {
     return BlurredContainer(
+      grouped: true,
       sigma: UIConstants.blurSigma,
       opacity: UIConstants.blurOpacity,
       borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
@@ -361,6 +353,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   Widget _buildImportButton(BuildContext context) {
     return BlurredContainer(
+      grouped: true,
       sigma: UIConstants.blurSigma,
       opacity: UIConstants.blurOpacity,
       borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
@@ -419,37 +412,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 18),
       child: Column(
         children: <Widget>[
-          ShimmerLoading(
-            child: Column(
-              children: <Widget>[
-                for (int index = 0; index < 3; index++) ...<Widget>[
-                  const Row(
-                    children: <Widget>[
-                      ShimmerBox(width: 48, height: 48, borderRadius: 6),
-                      SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            FractionallySizedBox(
-                              widthFactor: 0.74,
-                              child: ShimmerBox(height: 13, borderRadius: 5),
-                            ),
-                            SizedBox(height: 9),
-                            FractionallySizedBox(
-                              widthFactor: 0.44,
-                              child: ShimmerBox(height: 10, borderRadius: 5),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (index < 2) const SizedBox(height: 10),
-                ],
-              ],
-            ),
-          ),
+          // A scan does not know how many tracks it will find — it may find
+          // none. Three track-shaped rows would promise three tracks, so this
+          // is one neutral block: work is happening, the outcome is open.
+          const ShimmerLoading(child: ShimmerBox(height: 62, borderRadius: 8)),
           const SizedBox(height: 16),
           Text(
             library.scanProgressMessage ?? 'Сканирование устройства...',
@@ -552,6 +518,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     VoidCallback? onTap,
   }) {
     return BlurredContainer(
+      grouped: true,
       sigma: UIConstants.blurSigma,
       opacity: UIConstants.blurOpacity,
       borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),

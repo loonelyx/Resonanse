@@ -460,302 +460,322 @@ class _ProfilePageState extends State<ProfilePage> {
         physics: const AlwaysScrollableScrollPhysics(
           parent: BouncingScrollPhysics(),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const _AccountSyncBanner(),
-            if (!_showSettings) ...<Widget>[
-              BlurredContainer(
-                sigma: UIConstants.blurSigma,
-                opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(
-                  UIConstants.borderRadiusMedium,
-                ),
-                border: Border.all(
-                  color: Colors.white.withValues(
-                    alpha: UIConstants.borderOpacity,
+        child: BackdropGroup(
+          // The profile card, the stats card and the settings card are separate
+          // glass panels in one column. A shared backdrop turns three per-frame
+          // blur passes into one; they never overlap, so the result is
+          // visually identical.
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const _AccountSyncBanner(),
+              if (!_showSettings) ...<Widget>[
+                BlurredContainer(
+                  grouped: true,
+                  sigma: UIConstants.blurSigma,
+                  opacity: UIConstants.blurOpacity,
+                  borderRadius: BorderRadius.circular(
+                    UIConstants.borderRadiusMedium,
                   ),
-                  width: UIConstants.borderWidth,
+                  border: Border.all(
+                    color: Colors.white.withValues(
+                      alpha: UIConstants.borderOpacity,
+                    ),
+                    width: UIConstants.borderWidth,
+                  ),
+                  padding: const EdgeInsets.all(
+                    18,
+                  ), // 🎯 PADDING: Внутренний отступ карточки профиля
+                  child: Column(
+                    children: <Widget>[
+                      LayoutBuilder(
+                        builder:
+                            (BuildContext context, BoxConstraints constraints) {
+                              final bool largeText =
+                                  MediaQuery.textScalerOf(context).scale(16) >=
+                                  32;
+                              final Widget identity = Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: <Widget>[
+                                    if (_currentNickname
+                                        .isNotEmpty) ...<Widget>[
+                                      MarqueeText(
+                                        text: _currentNickname,
+                                        style: const TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(
+                                        height: 4,
+                                      ), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
+                                      Text(
+                                        formatUsername(_currentUsername),
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.primary,
+                                        ),
+                                      ),
+                                    ] else ...<Widget>[
+                                      MarqueeText(
+                                        text: formatUsername(_currentUsername),
+                                        style: TextStyle(
+                                          fontSize: 18,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.primary,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              );
+                              final Widget avatar = Container(
+                                width: largeText ? 56 : 80,
+                                height: largeText ? 56 : 80,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.1),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.person,
+                                  size: largeText ? 30 : 40,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              );
+                              final Widget logout = IconButton(
+                                tooltip: 'Выйти',
+                                onPressed: _logout,
+                                icon: SvgPicture.asset(
+                                  'assets/icon/LogOut.svg',
+                                  width: 28,
+                                  height: 28,
+                                  colorFilter: ColorFilter.mode(
+                                    Colors.red.shade400,
+                                    BlendMode.srcIn,
+                                  ),
+                                ),
+                              );
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: <Widget>[
+                                  avatar,
+                                  const SizedBox(width: 12),
+                                  identity,
+                                  logout,
+                                ],
+                              );
+                            },
+                      ),
+                    ],
+                  ),
                 ),
-                padding: const EdgeInsets.all(
-                  18,
-                ), // 🎯 PADDING: Внутренний отступ карточки профиля
-                child: Column(
-                  children: <Widget>[
-                    LayoutBuilder(
-                      builder: (BuildContext context, BoxConstraints constraints) {
-                        final bool largeText =
-                            MediaQuery.textScalerOf(context).scale(16) >= 32;
-                        final Widget identity = Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: <Widget>[
-                              if (_currentNickname.isNotEmpty) ...<Widget>[
-                                MarqueeText(
-                                  text: _currentNickname,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(
-                                  height: 4,
-                                ), // 🎯 SPACING: Отступ между никнеймом и юзернеймом
-                                Text(
-                                  formatUsername(_currentUsername),
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  ),
-                                ),
-                              ] else ...<Widget>[
-                                MarqueeText(
-                                  text: formatUsername(_currentUsername),
-                                  style: TextStyle(
-                                    fontSize: 18,
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.primary,
-                                  ),
-                                ),
-                              ],
-                            ],
+                const SizedBox(
+                  height: 14,
+                ), // 🎯 SPACING: Отступ между карточкой профиля и статистикой
+                BlurredContainer(
+                  grouped: true,
+                  sigma: UIConstants.blurSigma,
+                  opacity: UIConstants.blurOpacity,
+                  borderRadius: BorderRadius.circular(
+                    UIConstants.borderRadiusMedium,
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(
+                      alpha: UIConstants.borderOpacity,
+                    ),
+                    width: UIConstants.borderWidth,
+                  ),
+                  padding: const EdgeInsets.all(
+                    18,
+                  ), // 🎯 PADDING: Внутренний отступ карточки статистики
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              'Информация',
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
-                        );
-                        final Widget avatar = Container(
-                          width: largeText ? 56 : 80,
-                          height: largeText ? 56 : 80,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.1),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            Icons.person,
-                            size: largeText ? 30 : 40,
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.onSurfaceVariant,
-                          ),
-                        );
-                        final Widget logout = IconButton(
-                          tooltip: 'Выйти',
-                          onPressed: _logout,
-                          icon: SvgPicture.asset(
-                            'assets/icon/LogOut.svg',
-                            width: 28,
-                            height: 28,
+                          const SizedBox(width: 8),
+                          SvgPicture.asset(
+                            'assets/icon/Info.svg',
+                            width: 20,
+                            height: 20,
                             colorFilter: ColorFilter.mode(
-                              Colors.red.shade400,
+                              Theme.of(context).colorScheme.onSurfaceVariant,
                               BlendMode.srcIn,
                             ),
                           ),
-                        );
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: <Widget>[
-                            avatar,
-                            const SizedBox(width: 12),
-                            identity,
-                            logout,
-                          ],
-                        );
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(
-                height: 14,
-              ), // 🎯 SPACING: Отступ между карточкой профиля и статистикой
-              BlurredContainer(
-                sigma: UIConstants.blurSigma,
-                opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(
-                  UIConstants.borderRadiusMedium,
-                ),
-                border: Border.all(
-                  color: Colors.white.withValues(
-                    alpha: UIConstants.borderOpacity,
-                  ),
-                  width: UIConstants.borderWidth,
-                ),
-                padding: const EdgeInsets.all(
-                  18,
-                ), // 🎯 PADDING: Внутренний отступ карточки статистики
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            'Информация',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        ],
+                      ),
+                      const SizedBox(
+                        height: 14,
+                      ), // 🎯 SPACING: Отступ между заголовком и статистикой
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        runSpacing: 6,
+                        spacing: 12,
+                        children: <Widget>[
+                          Text(
+                            'Дата регистрации',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        SvgPicture.asset(
-                          'assets/icon/Info.svg',
-                          width: 20,
-                          height: 20,
-                          colorFilter: ColorFilter.mode(
-                            Theme.of(context).colorScheme.onSurfaceVariant,
-                            BlendMode.srcIn,
+                          Text(
+                            _formatDate(_registrationDate!),
+                            style: Theme.of(context).textTheme.bodyMedium,
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(
-                      height: 14,
-                    ), // 🎯 SPACING: Отступ между заголовком и статистикой
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      runSpacing: 6,
-                      spacing: 12,
-                      children: <Widget>[
-                        Text(
-                          'Дата регистрации',
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
-                        ),
-                        Text(
-                          _formatDate(_registrationDate!),
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    LayoutBuilder(
-                      builder:
-                          (BuildContext context, BoxConstraints constraints) {
-                            final bool stackActions =
-                                MediaQuery.textScalerOf(context).scale(14) >=
-                                28;
-                            final Widget copy = OutlinedButton.icon(
-                              onPressed: _shareErrorReport,
-                              icon: const Icon(Icons.preview_rounded, size: 18),
-                              label: const Text('Просмотреть отчёт'),
-                            );
-                            final Widget clear = IconButton(
-                              tooltip: 'Очистить журнал ошибок',
-                              onPressed: _clearErrorReport,
-                              icon: const Icon(Icons.delete_outline_rounded),
-                            );
-                            if (stackActions) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: <Widget>[copy, clear],
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      LayoutBuilder(
+                        builder:
+                            (BuildContext context, BoxConstraints constraints) {
+                              final bool stackActions =
+                                  MediaQuery.textScalerOf(context).scale(14) >=
+                                  28;
+                              final Widget copy = OutlinedButton.icon(
+                                onPressed: _shareErrorReport,
+                                icon: const Icon(
+                                  Icons.preview_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('Просмотреть отчёт'),
                               );
-                            }
-                            return Row(
-                              children: <Widget>[
-                                Expanded(child: copy),
-                                const SizedBox(width: 10),
-                                clear,
-                              ],
-                            );
-                          },
-                    ),
-                  ],
-                ),
-              ),
-            ] else ...<Widget>[
-              BlurredContainer(
-                sigma: UIConstants.blurSigma,
-                opacity: UIConstants.blurOpacity,
-                borderRadius: BorderRadius.circular(
-                  UIConstants.borderRadiusMedium,
-                ),
-                border: Border.all(
-                  color: Colors.white.withValues(
-                    alpha: UIConstants.borderOpacity,
+                              final Widget clear = IconButton(
+                                tooltip: 'Очистить журнал ошибок',
+                                onPressed: _clearErrorReport,
+                                icon: const Icon(Icons.delete_outline_rounded),
+                              );
+                              if (stackActions) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[copy, clear],
+                                );
+                              }
+                              return Row(
+                                children: <Widget>[
+                                  Expanded(child: copy),
+                                  const SizedBox(width: 10),
+                                  clear,
+                                ],
+                              );
+                            },
+                      ),
+                    ],
                   ),
-                  width: UIConstants.borderWidth,
                 ),
-                padding: const EdgeInsets.all(
-                  18,
-                ), // 🎯 PADDING: Внутренний отступ формы редактирования
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'Редактирование',
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w600,
-                      ),
+              ] else ...<Widget>[
+                BlurredContainer(
+                  grouped: true,
+                  sigma: UIConstants.blurSigma,
+                  opacity: UIConstants.blurOpacity,
+                  borderRadius: BorderRadius.circular(
+                    UIConstants.borderRadiusMedium,
+                  ),
+                  border: Border.all(
+                    color: Colors.white.withValues(
+                      alpha: UIConstants.borderOpacity,
                     ),
-                    const SizedBox(height: 20),
-                    TextField(
-                      controller: _nicknameController,
-                      maxLength: 30,
-                      decoration: const InputDecoration(
-                        labelText: 'Никнейм',
-                        hintText: 'Введите никнейм',
-                        counterText: '',
+                    width: UIConstants.borderWidth,
+                  ),
+                  padding: const EdgeInsets.all(
+                    18,
+                  ), // 🎯 PADDING: Внутренний отступ формы редактирования
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Редактирование',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: _usernameController,
-                      maxLength: UsernameValidator.maxLength,
-                      onChanged: _validateUsername,
-                      decoration: InputDecoration(
-                        labelText: 'Юзернейм',
-                        hintText: 'Введите юзернейм',
-                        prefixText: _usernameController.text.isEmpty
-                            ? null
-                            : '@',
-                        errorText: _usernameError,
-                        counterText: '',
+                      const SizedBox(height: 20),
+                      TextField(
+                        controller: _nicknameController,
+                        maxLength: 30,
+                        decoration: const InputDecoration(
+                          labelText: 'Никнейм',
+                          hintText: 'Введите никнейм',
+                          counterText: '',
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 20),
-                    FilledButton(
-                      onPressed: _usernameError != null ? null : _saveProfile,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(double.infinity, 52),
+                      const SizedBox(height: 16),
+                      TextField(
+                        controller: _usernameController,
+                        maxLength: UsernameValidator.maxLength,
+                        onChanged: _validateUsername,
+                        decoration: InputDecoration(
+                          labelText: 'Юзернейм',
+                          hintText: 'Введите юзернейм',
+                          prefixText: _usernameController.text.isEmpty
+                              ? null
+                              : '@',
+                          errorText: _usernameError,
+                          counterText: '',
+                        ),
                       ),
-                      child: const Text('Сохранить'),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      key: const Key('profile_export_account_data'),
-                      onPressed: _isExporting ? null : _exportAccountData,
-                      icon: _isExporting
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.download_rounded),
-                      label: Text(
-                        _isExporting ? 'Подготовка…' : 'Экспортировать данные',
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: _usernameError != null ? null : _saveProfile,
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(double.infinity, 52),
+                        ),
+                        child: const Text('Сохранить'),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    OutlinedButton.icon(
-                      onPressed: _deleteAccount,
-                      icon: const Icon(Icons.delete_forever_rounded),
-                      label: const Text('Удалить аккаунт'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.red.shade300,
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        key: const Key('profile_export_account_data'),
+                        onPressed: _isExporting ? null : _exportAccountData,
+                        icon: _isExporting
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.download_rounded),
+                        label: Text(
+                          _isExporting
+                              ? 'Подготовка…'
+                              : 'Экспортировать данные',
+                        ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _deleteAccount,
+                        icon: const Icon(Icons.delete_forever_rounded),
+                        label: const Text('Удалить аккаунт'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.red.shade300,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

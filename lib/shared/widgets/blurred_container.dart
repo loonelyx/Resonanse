@@ -14,6 +14,7 @@ class BlurredContainer extends StatelessWidget {
     this.borderRadius,
     this.border,
     this.padding,
+    this.grouped = false,
     super.key,
   });
 
@@ -23,6 +24,18 @@ class BlurredContainer extends StatelessWidget {
   final BorderRadius? borderRadius;
   final Border? border;
   final EdgeInsetsGeometry? padding;
+
+  /// Share the backdrop input with the nearest enclosing [BackdropGroup].
+  ///
+  /// Each [BackdropFilter] normally samples and blurs the backdrop on its own,
+  /// so a list of ten glass cards costs ten full blur passes per frame. Cards
+  /// that share a backdrop key are blurred once by the engine, with a visually
+  /// identical result.
+  ///
+  /// Only set this for siblings that do NOT overlap each other — list rows,
+  /// separate sections. Overlapping filters sharing one key render as if only
+  /// one of them applied.
+  final bool grouped;
 
   @override
   Widget build(BuildContext context) {
@@ -37,18 +50,23 @@ class BlurredContainer extends StatelessWidget {
     );
 
     final bool blurAllowed = sigma > 0 && !performanceEffectsDisabled(context);
+    if (!blurAllowed) {
+      return ClipRRect(
+        borderRadius: borderRadius ?? BorderRadius.zero,
+        child: content,
+      );
+    }
+
+    final ImageFilter filter = ImageFilter.blur(
+      sigmaX: sigma,
+      sigmaY: sigma,
+      tileMode: TileMode.clamp,
+    );
     return ClipRRect(
       borderRadius: borderRadius ?? BorderRadius.zero,
-      child: blurAllowed
-          ? BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: sigma,
-                sigmaY: sigma,
-                tileMode: TileMode.clamp,
-              ),
-              child: content,
-            )
-          : content,
+      child: grouped
+          ? BackdropFilter.grouped(filter: filter, child: content)
+          : BackdropFilter(filter: filter, child: content),
     );
   }
 }
