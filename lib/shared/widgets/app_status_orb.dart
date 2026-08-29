@@ -206,78 +206,85 @@ class _StatusOrbVisualState extends State<_StatusOrbVisual>
   Widget build(BuildContext context) {
     final Color color = widget.colorOverride ?? _kindColor(widget.kind);
     final Color glowColor = widget.glowColorOverride ?? color;
-    return AnimatedBuilder(
-      animation: _pulseController,
-      builder: (BuildContext context, Widget? child) {
-        final double pulse = _pulseController.value;
-        return Transform.scale(
-          scale: 1 + pulse * 0.07,
-          child: SizedBox(
-            width: 32,
-            height: 32,
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: <Widget>[
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 450),
-                  curve: Curves.easeOutCubic,
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      center: const Alignment(-0.38, -0.42),
-                      radius: 0.92,
-                      colors: <Color>[
-                        Color.lerp(
+    // The orb pulses continuously while the connection is anything but stable,
+    // and it lives inside the blurred app bar. Its own layer keeps that pulse
+    // from repainting the search pill and the bar's glass beside it.
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _pulseController,
+        builder: (BuildContext context, Widget? child) {
+          final double pulse = _pulseController.value;
+          return Transform.scale(
+            scale: 1 + pulse * 0.07,
+            child: SizedBox(
+              width: 32,
+              height: 32,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: <Widget>[
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 450),
+                    curve: Curves.easeOutCubic,
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.38, -0.42),
+                        radius: 0.92,
+                        colors: <Color>[
+                          Color.lerp(
+                            color,
+                            Colors.white,
+                            widget.highlightStrength,
+                          )!,
                           color,
-                          Colors.white,
-                          widget.highlightStrength,
-                        )!,
-                        color,
-                        Color.lerp(color, Colors.black, 0.32)!,
-                      ],
-                      stops: const <double>[0, 0.45, 1],
-                    ),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.24),
-                      width: 0.7,
-                    ),
-                    boxShadow: <BoxShadow>[
-                      BoxShadow(
-                        color: glowColor.withValues(alpha: 0.24 + pulse * 0.16),
-                        blurRadius: 8 + pulse * 5,
-                        spreadRadius: pulse * 1.2,
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.updateAvailable)
-                  Positioned(
-                    right: 0,
-                    top: 0,
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xFFB8A4E8),
-                        border: Border.all(
-                          color: const Color(0xFF17171C),
-                          width: 1.2,
-                        ),
-                        boxShadow: const <BoxShadow>[
-                          BoxShadow(color: Color(0x668B6FD1), blurRadius: 5),
+                          Color.lerp(color, Colors.black, 0.32)!,
                         ],
+                        stops: const <double>[0, 0.45, 1],
                       ),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.24),
+                        width: 0.7,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: glowColor.withValues(
+                            alpha: 0.24 + pulse * 0.16,
+                          ),
+                          blurRadius: 8 + pulse * 5,
+                          spreadRadius: pulse * 1.2,
+                        ),
+                      ],
                     ),
                   ),
-              ],
+                  if (widget.updateAvailable)
+                    Positioned(
+                      right: 0,
+                      top: 0,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: const Color(0xFFB8A4E8),
+                          border: Border.all(
+                            color: const Color(0xFF17171C),
+                            width: 1.2,
+                          ),
+                          boxShadow: const <BoxShadow>[
+                            BoxShadow(color: Color(0x668B6FD1), blurRadius: 5),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

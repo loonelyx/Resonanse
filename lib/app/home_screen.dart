@@ -893,44 +893,52 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                           }
                                         },
                                         child: Center(
-                                          child: ValueListenableBuilder<int>(
-                                            valueListenable: _colorFrame,
-                                            builder:
-                                                (
-                                                  BuildContext context,
-                                                  int frame,
-                                                  Widget? child,
-                                                ) {
-                                                  if (isRoomsTab) {
-                                                    return SvgPicture.asset(
-                                                      'assets/icon/Plus.svg',
-                                                      width: 36,
-                                                      height: 36,
-                                                      colorFilter:
-                                                          ColorFilter.mode(
-                                                            _lerpTopBarAccent,
-                                                            BlendMode.srcIn,
-                                                          ),
+                                          // The accent colour is interpolated
+                                          // per frame while a palette
+                                          // crossfades, so this icon repaints
+                                          // continuously inside the blurred app
+                                          // bar. Its own layer keeps that off
+                                          // the bar's glass.
+                                          child: RepaintBoundary(
+                                            child: ValueListenableBuilder<int>(
+                                              valueListenable: _colorFrame,
+                                              builder:
+                                                  (
+                                                    BuildContext context,
+                                                    int frame,
+                                                    Widget? child,
+                                                  ) {
+                                                    if (isRoomsTab) {
+                                                      return SvgPicture.asset(
+                                                        'assets/icon/Plus.svg',
+                                                        width: 36,
+                                                        height: 36,
+                                                        colorFilter:
+                                                            ColorFilter.mode(
+                                                              _lerpTopBarAccent,
+                                                              BlendMode.srcIn,
+                                                            ),
+                                                      );
+                                                    }
+                                                    if (isProfileTab) {
+                                                      return SvgPicture.asset(
+                                                        'assets/icon/Edit.svg',
+                                                        width: 24,
+                                                        height: 24,
+                                                        colorFilter:
+                                                            ColorFilter.mode(
+                                                              _lerpTopBarAccent,
+                                                              BlendMode.srcIn,
+                                                            ),
+                                                      );
+                                                    }
+                                                    return Icon(
+                                                      Icons.settings_outlined,
+                                                      size: 24,
+                                                      color: _lerpTopBarAccent,
                                                     );
-                                                  }
-                                                  if (isProfileTab) {
-                                                    return SvgPicture.asset(
-                                                      'assets/icon/Edit.svg',
-                                                      width: 24,
-                                                      height: 24,
-                                                      colorFilter:
-                                                          ColorFilter.mode(
-                                                            _lerpTopBarAccent,
-                                                            BlendMode.srcIn,
-                                                          ),
-                                                    );
-                                                  }
-                                                  return Icon(
-                                                    Icons.settings_outlined,
-                                                    size: 24,
-                                                    color: _lerpTopBarAccent,
-                                                  );
-                                                },
+                                                  },
+                                            ),
                                           ),
                                         ),
                                       ),
