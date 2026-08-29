@@ -735,9 +735,26 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                                         absorbing: !_isSearchOverlayOpen,
                                         child: Row(
                                           children: <Widget>[
-                                            Padding(
-                                              padding: const EdgeInsets.only(
-                                                left: 12,
+                                            // The pill's `left` animates 57→60
+                                            // while collapsing, so a fixed
+                                            // padding dragged the icon and the
+                                            // query 3px sideways. This padding
+                                            // animates 12→9 with the same
+                                            // duration and curve, so
+                                            // `left + padding` is 69 at every
+                                            // point of the curve and the
+                                            // content stays anchored while the
+                                            // pill itself still grows and
+                                            // shrinks exactly as designed.
+                                            AnimatedPadding(
+                                              duration: const Duration(
+                                                milliseconds: 250,
+                                              ),
+                                              curve: Curves.easeInOut,
+                                              padding: EdgeInsets.only(
+                                                left: _isSearchOverlayOpen
+                                                    ? 12
+                                                    : 9,
                                               ),
                                               child: Icon(
                                                 Icons.search,

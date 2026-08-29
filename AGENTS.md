@@ -5,7 +5,7 @@
 ```bash
 # Flutter
 flutter analyze          # Проверка кода
-flutter test             # Запуск всех тестов (304 теста, 51 файл на 2026-08-29)
+flutter test             # Запуск всех тестов (307 тестов, 52 файла на 2026-08-29)
 flutter test --coverage  # Полный Flutter coverage
 
 # Server

@@ -601,7 +601,11 @@ class _SearchOverlayState extends State<SearchOverlay> {
               ),
             ),
             Positioned(
-              left: searchFieldLeft + 40,
+              // The home pill draws a UIConstants.borderWidth hairline that this
+              // absolutely positioned editable does not sit behind. Without it
+              // the query shifts by that fraction of a pixel at the hand-off
+              // between the two routes.
+              left: searchFieldLeft + 40 + UIConstants.borderWidth,
               right: searchFieldRight,
               top: searchFieldTop,
               height: searchFieldHeight,
