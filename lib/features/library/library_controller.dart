@@ -301,19 +301,47 @@ class LibraryController extends ChangeNotifier {
   bool get hasNext => _currentTrackIndex < _currentPlaylist.length - 1;
   bool get hasPrevious => _currentTrackIndex > 0;
 
-  List<Track> get likedTracks =>
-      _uniqueTracks(_tracks.where((Track track) => track.isLiked));
+  // Derived collections, memoised until the next notification.
+  //
+  // Each of these filters the whole track list and builds a de-duplication map;
+  // `recentlyPlayed` also sorts. The library screen reads four of them on every
+  // build, so a single frame walked the list four times and allocated four maps
+  // — for values that cannot change without a notification.
+  //
+  // The cache is cleared in [notifyListeners], which makes it impossible to
+  // forget: any mutation that the UI can observe already notifies, and a
+  // mutation that does not notify is invisible to the UI regardless of caching.
+  List<Track>? _likedTracksCache;
+  List<Track>? _deviceTracksCache;
+  List<Track>? _downloadedTracksCache;
+  List<Track>? _recentlyPlayedCache;
+  int? _uniqueLibraryTrackCountCache;
+
+  @override
+  void notifyListeners() {
+    _likedTracksCache = null;
+    _deviceTracksCache = null;
+    _downloadedTracksCache = null;
+    _recentlyPlayedCache = null;
+    _uniqueLibraryTrackCountCache = null;
+    super.notifyListeners();
+  }
+
+  List<Track> get likedTracks => _likedTracksCache ??= _uniqueTracks(
+    _tracks.where((Track track) => track.isLiked),
+  );
 
   /// Tracks discovered on the device. This deliberately ignores the search
   /// query so a preview section cannot disappear because another screen's
   /// filter is active.
-  List<Track> get deviceTracks =>
-      _uniqueTracks(_tracks.where((Track track) => track.isLocal));
+  List<Track> get deviceTracks => _deviceTracksCache ??= _uniqueTracks(
+    _tracks.where((Track track) => track.isLocal),
+  );
 
   /// The number shown by the library is the unique union of its durable user
   /// collections. A liked local track is counted once, while a remote track
   /// that only appears in listening history is deliberately excluded.
-  int get uniqueLibraryTrackCount =>
+  int get uniqueLibraryTrackCount => _uniqueLibraryTrackCountCache ??=
       _uniqueTracks(<Track>[...deviceTracks, ...likedTracks]).length;
 
   static String _trackIdentity(Track track) {
@@ -334,8 +362,9 @@ class LibraryController extends ChangeNotifier {
   /// Server-catalog tracks explicitly cached for offline playback. Legacy
   /// snapshots have no cache marker and therefore safely produce an empty
   /// section until the download flow sets [Track.isDownloaded].
-  List<Track> get downloadedTracks =>
-      _tracks.where((Track track) => track.isDownloaded).toList();
+  List<Track> get downloadedTracks => _downloadedTracksCache ??= _tracks
+      .where((Track track) => track.isDownloaded)
+      .toList();
 
   Future<void> rememberCatalogTrack(
     CatalogTrack track, {
@@ -515,6 +544,8 @@ class LibraryController extends ChangeNotifier {
   }
 
   List<Track> get recentlyPlayed {
+    final List<Track>? cached = _recentlyPlayedCache;
+    if (cached != null) return cached;
     final List<Track> recent = _uniqueTracks(
       _tracks.where((Track track) => track.lastPlayed != null),
     );
@@ -524,7 +555,7 @@ class LibraryController extends ChangeNotifier {
       if (aTime == null || bTime == null) return 0;
       return bTime.compareTo(aTime);
     });
-    return recent.take(20).toList();
+    return _recentlyPlayedCache = recent.take(20).toList();
   }
 
   List<Track> tracksForPlaylist(Playlist playlist) {

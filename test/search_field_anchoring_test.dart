@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:resonanse/app/constants.dart';
@@ -64,6 +65,27 @@ Future<void> main() async {
     );
     await tester.pump();
   }
+
+  testWidgets('the navigation bar and mini-player share one backdrop', (
+    WidgetTester tester,
+  ) async {
+    await pumpHome(tester);
+
+    // Both bottom chrome filters opt into the enclosing BackdropGroup, so the
+    // engine blurs the shader background once for the pair instead of twice per
+    // frame. They are stacked and never overlap, which is what makes sharing a
+    // key sound.
+    final List<RenderBackdropFilter> grouped = tester
+        .renderObjectList<RenderBackdropFilter>(find.byType(BackdropFilter))
+        .where((RenderBackdropFilter filter) => filter.backdropKey != null)
+        .toList();
+
+    expect(grouped, isNotEmpty);
+    final Set<BackdropKey?> keys = grouped
+        .map((RenderBackdropFilter filter) => filter.backdropKey)
+        .toSet();
+    expect(keys, hasLength(1));
+  });
 
   testWidgets('the collapsed query starts where the overlay editable does', (
     WidgetTester tester,

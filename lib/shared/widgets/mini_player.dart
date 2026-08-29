@@ -135,6 +135,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                         UIConstants.borderRadiusMedium,
                       ),
                       child: BlurredContainer(
+                        grouped: true,
                         sigma: UIConstants.blurSigma,
                         opacity: UIConstants.blurOpacity,
                         borderRadius: BorderRadius.circular(
@@ -174,11 +175,19 @@ class _MiniPlayerState extends State<MiniPlayer> {
                               Positioned.fill(
                                 child: ClipRRect(
                                   borderRadius: BorderRadius.circular(12),
-                                  child: _SmoothProgressBackground(
-                                    showRoomPlayer: visualState.showRoomPlayer,
-                                    sourceKey: visualState.progressSourceKey,
-                                    roomController: roomController,
-                                    localPlayer: localPlayer,
+                                  // The progress background repaints on every
+                                  // position event (several times a second).
+                                  // Its own layer keeps that repaint from
+                                  // dragging the artwork, the marquee title and
+                                  // the buttons along with it.
+                                  child: RepaintBoundary(
+                                    child: _SmoothProgressBackground(
+                                      showRoomPlayer:
+                                          visualState.showRoomPlayer,
+                                      sourceKey: visualState.progressSourceKey,
+                                      roomController: roomController,
+                                      localPlayer: localPlayer,
+                                    ),
                                   ),
                                 ),
                               ),

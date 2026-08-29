@@ -12,11 +12,20 @@ class OptionalBlur extends StatelessWidget {
     required this.sigma,
     required this.child,
     this.tileMode = TileMode.clamp,
+    this.grouped = false,
     super.key,
   });
 
   final double sigma;
   final TileMode tileMode;
+
+  /// Share the backdrop input with the nearest enclosing [BackdropGroup].
+  ///
+  /// Only safe for panels that do not overlap another grouped filter: filters
+  /// sharing a backdrop key paint as if a single filter were applied inside the
+  /// overlapping region.
+  final bool grouped;
+
   final Widget child;
 
   @override
@@ -24,13 +33,14 @@ class OptionalBlur extends StatelessWidget {
     if (performanceEffectsDisabled(context)) {
       return child;
     }
-    return BackdropFilter(
-      filter: ImageFilter.blur(
-        sigmaX: sigma,
-        sigmaY: sigma,
-        tileMode: tileMode,
-      ),
-      child: child,
+    final ImageFilter filter = ImageFilter.blur(
+      sigmaX: sigma,
+      sigmaY: sigma,
+      tileMode: tileMode,
     );
+    if (grouped) {
+      return BackdropFilter.grouped(filter: filter, child: child);
+    }
+    return BackdropFilter(filter: filter, child: child);
   }
 }

@@ -1,9 +1,7 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../../app/constants.dart';
-import '../../core/utils/performance_mode_service.dart';
+import 'optional_blur.dart';
 
 class CustomNavigationBar extends StatefulWidget {
   const CustomNavigationBar({
@@ -47,7 +45,6 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
   Widget build(BuildContext context) {
     // Получаем высоту системной навигации для Edge-to-Edge
     final double bottomPadding = MediaQuery.viewPaddingOf(context).bottom;
-    final bool blurAllowed = !performanceEffectsDisabled(context);
 
     final Widget content = GestureDetector(
       onHorizontalDragUpdate: (DragUpdateDetails details) {
@@ -199,15 +196,15 @@ class _CustomNavigationBarState extends State<CustomNavigationBar> {
     );
 
     return ClipRect(
-      child: blurAllowed
-          ? BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: UIConstants.blurSigma,
-                sigmaY: UIConstants.blurSigma,
-              ),
-              child: content,
-            )
-          : content,
+      // Grouped: the navigation bar and the mini-player sit above it are
+      // separate filters over the same shader background. Sharing one backdrop
+      // makes the engine blur it once instead of twice per frame — and they
+      // never overlap, so the result is identical.
+      child: OptionalBlur(
+        sigma: UIConstants.blurSigma,
+        grouped: true,
+        child: content,
+      ),
     );
   }
 }

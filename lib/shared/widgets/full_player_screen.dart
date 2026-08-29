@@ -1426,15 +1426,20 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     final Duration? initialDuration = widget.isRoomMode
         ? widget.roomController.currentDuration
         : widget.localPlayer.duration;
-    return StreamBuilder<Duration?>(
-      key: ValueKey<String>('duration:$_currentTrackKey'),
-      stream: AudioPlayerService.instance.player.durationStream,
-      initialData: initialDuration,
-      builder: (BuildContext context, AsyncSnapshot<Duration?> snapshot) {
-        final Duration duration =
-            snapshot.data ?? initialDuration ?? Duration.zero;
-        return _buildProgressWithDuration(duration);
-      },
+    // The progress row rebuilds on every position event, several times a second,
+    // while sitting on a full-screen blurred surface. Its own layer keeps that
+    // repaint off the artwork and controls around it.
+    return RepaintBoundary(
+      child: StreamBuilder<Duration?>(
+        key: ValueKey<String>('duration:$_currentTrackKey'),
+        stream: AudioPlayerService.instance.player.durationStream,
+        initialData: initialDuration,
+        builder: (BuildContext context, AsyncSnapshot<Duration?> snapshot) {
+          final Duration duration =
+              snapshot.data ?? initialDuration ?? Duration.zero;
+          return _buildProgressWithDuration(duration);
+        },
+      ),
     );
   }
 

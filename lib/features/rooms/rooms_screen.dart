@@ -740,322 +740,317 @@ class RoomsScreenState extends State<RoomsScreen> {
     final double emptyStateBottom =
         _bottomNavigationBarHeight + viewPadding.bottom - _pagePadding;
 
-    return Consumer2<RoomController, LocalPlayerController>(
-      builder:
-          (
-            BuildContext context,
-            RoomController roomController,
-            LocalPlayerController localPlayer,
-            Widget? child,
-          ) {
-            final bool hasMiniPlayer =
-                roomController.hasActiveRoom || localPlayer.hasTrack;
-            final bool shouldApplyPadding =
-                visibleRooms.isNotEmpty && hasMiniPlayer;
+    // Not Consumer2. RoomController notifies from ~38 places — every chat
+    // message and participant update included — and this screen only needs the
+    // active room's track label plus the mini-player bit. Selecting those
+    // fields keeps a busy chat from rebuilding the whole room list.
+    final ({String? activeRoomId, String? trackTitle, String? trackArtist})
+    roomBits = context
+        .select<
+          RoomController,
+          ({String? activeRoomId, String? trackTitle, String? trackArtist})
+        >(
+          (RoomController room) => (
+            activeRoomId: room.activeRoomId,
+            trackTitle: room.currentTrackTitle,
+            trackArtist: room.currentTrackArtist,
+          ),
+        );
+    final bool hasMiniPlayer =
+        roomBits.activeRoomId != null ||
+        context.select<LocalPlayerController, bool>(
+          (LocalPlayerController player) => player.hasTrack,
+        );
+    final bool shouldApplyPadding = visibleRooms.isNotEmpty && hasMiniPlayer;
 
-            return Padding(
-              padding: EdgeInsets.only(
-                left: _pagePadding,
-                right: _pagePadding,
-                top: _pagePadding,
-                bottom: shouldApplyPadding ? 78 : _pagePadding,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  const SizedBox(height: _contentTopGap),
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 400),
-                      reverseDuration: const Duration(milliseconds: 260),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      transitionBuilder:
-                          (Widget child, Animation<double> animation) {
-                            return FadeTransition(
-                              opacity: animation,
-                              child: SlideTransition(
-                                position: Tween<Offset>(
-                                  begin: const Offset(0, 0.018),
-                                  end: Offset.zero,
-                                ).animate(animation),
-                                child: child,
-                              ),
-                            );
-                          },
-                      child: _isInitialLoading
-                          ? ShimmerLoading(
-                              key: const ValueKey<String>(
-                                'rooms-loading-content',
-                              ),
-                              child: _buildRoomsLoadingSkeleton(),
-                            )
-                          : _roomsError != null && visibleRooms.isEmpty
-                          ? _buildRoomsErrorState(_roomsError!)
-                          : Column(
-                              key: const ValueKey<String>(
-                                'rooms-content-ready',
-                              ),
-                              children: <Widget>[
-                                if (_roomsError != null)
-                                  _buildRoomsErrorBanner(_roomsError!),
-                                Expanded(
-                                  child: Stack(
-                                    children: <Widget>[
-                                      Positioned.fill(
-                                        child: RefreshIndicator.noSpinner(
-                                          onRefresh: _loadRooms,
-                                          child: ShimmerLoading(
-                                            enabled: _isRefreshing,
-                                            // Every room card is a glass panel.
-                                            // Without a shared backdrop each
-                                            // visible card costs its own
-                                            // full blur pass per frame; grouped
-                                            // filters are blurred once by the
-                                            // engine with an identical result.
-                                            // Safe here because list rows never
-                                            // overlap each other.
-                                            child: BackdropGroup(
-                                              child: ListView.builder(
-                                                physics: const AlwaysScrollableScrollPhysics(
+    return Builder(
+      builder: (BuildContext context) {
+        return Padding(
+          padding: EdgeInsets.only(
+            left: _pagePadding,
+            right: _pagePadding,
+            top: _pagePadding,
+            bottom: shouldApplyPadding ? 78 : _pagePadding,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SizedBox(height: _contentTopGap),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 400),
+                  reverseDuration: const Duration(milliseconds: 260),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder:
+                      (Widget child, Animation<double> animation) {
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.018),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        );
+                      },
+                  child: _isInitialLoading
+                      ? ShimmerLoading(
+                          key: const ValueKey<String>('rooms-loading-content'),
+                          child: _buildRoomsLoadingSkeleton(),
+                        )
+                      : _roomsError != null && visibleRooms.isEmpty
+                      ? _buildRoomsErrorState(_roomsError!)
+                      : Column(
+                          key: const ValueKey<String>('rooms-content-ready'),
+                          children: <Widget>[
+                            if (_roomsError != null)
+                              _buildRoomsErrorBanner(_roomsError!),
+                            Expanded(
+                              child: Stack(
+                                children: <Widget>[
+                                  Positioned.fill(
+                                    child: RefreshIndicator.noSpinner(
+                                      onRefresh: _loadRooms,
+                                      child: ShimmerLoading(
+                                        enabled: _isRefreshing,
+                                        // Every room card is a glass panel.
+                                        // Without a shared backdrop each
+                                        // visible card costs its own
+                                        // full blur pass per frame; grouped
+                                        // filters are blurred once by the
+                                        // engine with an identical result.
+                                        // Safe here because list rows never
+                                        // overlap each other.
+                                        child: BackdropGroup(
+                                          child: ListView.builder(
+                                            physics:
+                                                const AlwaysScrollableScrollPhysics(
                                                   parent:
                                                       BouncingScrollPhysics(),
                                                 ), // 🎯 PHYSICS: iOS-стиль отскока для вертикального скролла
-                                                itemCount: visibleRooms.length,
-                                                itemBuilder: (BuildContext context, int index) {
-                                                  final RoomSummary room =
-                                                      visibleRooms[index];
-                                                  final bool isActive =
-                                                      roomController
-                                                          .activeRoomId ==
-                                                      room.id;
+                                            itemCount: visibleRooms.length,
+                                            itemBuilder: (BuildContext context, int index) {
+                                              final RoomSummary room =
+                                                  visibleRooms[index];
+                                              final bool isActive =
+                                                  roomBits.activeRoomId ==
+                                                  room.id;
 
-                                                  // Если это активная комната, используем метаданные из RoomController
-                                                  final String
-                                                  displayTrackLabel =
-                                                      isActive &&
-                                                          roomController
-                                                                  .currentTrackTitle !=
-                                                              null
-                                                      ? '${roomController.currentTrackArtist ?? ''} ${roomController.currentTrackArtist != null ? '- ' : ''}${roomController.currentTrackTitle}'
-                                                            .trim()
-                                                      : room.trackLabel;
+                                              // Если это активная комната, используем метаданные из RoomController
+                                              final String displayTrackLabel =
+                                                  isActive &&
+                                                      roomBits.trackTitle !=
+                                                          null
+                                                  ? '${roomBits.trackArtist ?? ''} ${roomBits.trackArtist != null ? '- ' : ''}${roomBits.trackTitle}'
+                                                        .trim()
+                                                  : room.trackLabel;
 
-                                                  return Padding(
-                                                    padding: const EdgeInsets.only(
-                                                      bottom: 12,
-                                                    ), // 🎯 SPACING: Отступ снизу карточки комнаты
-                                                    child: BlurredContainer(
-                                                      grouped: true,
-                                                      sigma:
-                                                          UIConstants.blurSigma,
-                                                      opacity: isActive
-                                                          ? UIConstants
-                                                                    .blurOpacity *
-                                                                2
-                                                          : UIConstants
-                                                                .blurOpacity,
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                            UIConstants
-                                                                .borderRadiusMedium,
+                                              return Padding(
+                                                padding: const EdgeInsets.only(
+                                                  bottom: 12,
+                                                ), // 🎯 SPACING: Отступ снизу карточки комнаты
+                                                child: BlurredContainer(
+                                                  grouped: true,
+                                                  sigma: UIConstants.blurSigma,
+                                                  opacity: isActive
+                                                      ? UIConstants
+                                                                .blurOpacity *
+                                                            2
+                                                      : UIConstants.blurOpacity,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                        UIConstants
+                                                            .borderRadiusMedium,
+                                                      ),
+                                                  border: isActive
+                                                      ? Border.all(
+                                                          color: Colors.white
+                                                              .withValues(
+                                                                alpha: UIConstants
+                                                                    .borderOpacity,
+                                                              ),
+                                                          width: UIConstants
+                                                              .borderWidth,
+                                                        )
+                                                      : Border.all(
+                                                          color: Colors.white
+                                                              .withValues(
+                                                                alpha: UIConstants
+                                                                    .borderOpacity,
+                                                              ),
+                                                          width: UIConstants
+                                                              .borderWidth,
+                                                        ),
+                                                  child: InkWell(
+                                                    onTap: () =>
+                                                        _openRoom(room),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          UIConstants
+                                                              .borderRadiusMedium,
+                                                        ),
+                                                    child: Padding(
+                                                      padding: const EdgeInsets.all(
+                                                        18,
+                                                      ), // 🎯 PADDING: Внутренний отступ карточки комнаты
+                                                      child: Row(
+                                                        children: <Widget>[
+                                                          Container(
+                                                            width: 48,
+                                                            height: 48,
+                                                            decoration: BoxDecoration(
+                                                              color: Colors
+                                                                  .white
+                                                                  .withValues(
+                                                                    alpha: 0.1,
+                                                                  ),
+                                                              borderRadius:
+                                                                  BorderRadius.circular(
+                                                                    12,
+                                                                  ),
+                                                            ),
+                                                            child: Icon(
+                                                              room.isPrivate
+                                                                  ? Icons
+                                                                        .lock_rounded
+                                                                  : Icons
+                                                                        .public_rounded,
+                                                              color: Theme.of(context)
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
+                                                              size: 24,
+                                                            ),
                                                           ),
-                                                      border: isActive
-                                                          ? Border.all(
-                                                              color: Colors
-                                                                  .white
-                                                                  .withValues(
-                                                                    alpha: UIConstants
-                                                                        .borderOpacity,
-                                                                  ),
-                                                              width: UIConstants
-                                                                  .borderWidth,
-                                                            )
-                                                          : Border.all(
-                                                              color: Colors
-                                                                  .white
-                                                                  .withValues(
-                                                                    alpha: UIConstants
-                                                                        .borderOpacity,
-                                                                  ),
-                                                              width: UIConstants
-                                                                  .borderWidth,
-                                                            ),
-                                                      child: InkWell(
-                                                        onTap: () =>
-                                                            _openRoom(room),
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              UIConstants
-                                                                  .borderRadiusMedium,
-                                                            ),
-                                                        child: Padding(
-                                                          padding:
-                                                              const EdgeInsets.all(
-                                                                18,
-                                                              ), // 🎯 PADDING: Внутренний отступ карточки комнаты
-                                                          child: Row(
-                                                            children: <Widget>[
-                                                              Container(
-                                                                width: 48,
-                                                                height: 48,
-                                                                decoration: BoxDecoration(
-                                                                  color: Colors
-                                                                      .white
-                                                                      .withValues(
-                                                                        alpha:
-                                                                            0.1,
-                                                                      ),
-                                                                  borderRadius:
-                                                                      BorderRadius.circular(
-                                                                        12,
-                                                                      ),
-                                                                ),
-                                                                child: Icon(
-                                                                  room.isPrivate
-                                                                      ? Icons
-                                                                            .lock_rounded
-                                                                      : Icons
-                                                                            .public_rounded,
-                                                                  color: Theme.of(
+                                                          const SizedBox(
+                                                            width: 16,
+                                                          ),
+                                                          Expanded(
+                                                            child: Column(
+                                                              crossAxisAlignment:
+                                                                  CrossAxisAlignment
+                                                                      .start,
+                                                              mainAxisSize:
+                                                                  MainAxisSize
+                                                                      .min,
+                                                              children: <Widget>[
+                                                                Text(
+                                                                  room.name,
+                                                                  style: Theme.of(
                                                                     context,
-                                                                  ).colorScheme.onSurfaceVariant,
-                                                                  size: 24,
+                                                                  ).textTheme.titleMedium,
                                                                 ),
-                                                              ),
-                                                              const SizedBox(
-                                                                width: 16,
-                                                              ),
-                                                              Expanded(
-                                                                child: Column(
-                                                                  crossAxisAlignment:
-                                                                      CrossAxisAlignment
-                                                                          .start,
-                                                                  mainAxisSize:
-                                                                      MainAxisSize
-                                                                          .min,
+                                                                const SizedBox(
+                                                                  height: 6,
+                                                                ),
+                                                                Row(
                                                                   children: <Widget>[
-                                                                    Text(
-                                                                      room.name,
-                                                                      style: Theme.of(
+                                                                    Icon(
+                                                                      Icons
+                                                                          .music_note_rounded,
+                                                                      size: 16,
+                                                                      color: Theme.of(
                                                                         context,
-                                                                      ).textTheme.titleMedium,
+                                                                      ).colorScheme.onSurfaceVariant,
                                                                     ),
                                                                     const SizedBox(
-                                                                      height: 6,
+                                                                      width: 6,
                                                                     ),
-                                                                    Row(
-                                                                      children: <Widget>[
-                                                                        Icon(
-                                                                          Icons
-                                                                              .music_note_rounded,
-                                                                          size:
-                                                                              16,
-                                                                          color: Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.onSurfaceVariant,
-                                                                        ),
-                                                                        const SizedBox(
-                                                                          width:
-                                                                              6,
-                                                                        ),
-                                                                        Expanded(
-                                                                          child: Text(
-                                                                            displayTrackLabel,
-                                                                            maxLines:
-                                                                                1,
-                                                                            overflow:
-                                                                                TextOverflow.ellipsis,
-                                                                            style:
-                                                                                Theme.of(
-                                                                                  context,
-                                                                                ).textTheme.bodySmall?.copyWith(
-                                                                                  color: Theme.of(
-                                                                                    context,
-                                                                                  ).colorScheme.onSurfaceVariant,
-                                                                                ),
-                                                                          ),
-                                                                        ),
-                                                                      ],
-                                                                    ),
-                                                                    const SizedBox(
-                                                                      height: 4,
-                                                                    ),
-                                                                    Row(
-                                                                      children: <Widget>[
-                                                                        Icon(
-                                                                          Icons
-                                                                              .person_rounded,
-                                                                          size:
-                                                                              16,
-                                                                          color: Theme.of(
-                                                                            context,
-                                                                          ).colorScheme.onSurfaceVariant,
-                                                                        ),
-                                                                        const SizedBox(
-                                                                          width:
-                                                                              6,
-                                                                        ),
-                                                                        Text(
-                                                                          '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
-                                                                          style:
-                                                                              Theme.of(
+                                                                    Expanded(
+                                                                      child: Text(
+                                                                        displayTrackLabel,
+                                                                        maxLines:
+                                                                            1,
+                                                                        overflow:
+                                                                            TextOverflow.ellipsis,
+                                                                        style:
+                                                                            Theme.of(
+                                                                              context,
+                                                                            ).textTheme.bodySmall?.copyWith(
+                                                                              color: Theme.of(
                                                                                 context,
-                                                                              ).textTheme.bodySmall?.copyWith(
-                                                                                color: Theme.of(
-                                                                                  context,
-                                                                                ).colorScheme.onSurfaceVariant,
-                                                                              ),
-                                                                        ),
-                                                                      ],
+                                                                              ).colorScheme.onSurfaceVariant,
+                                                                            ),
+                                                                      ),
                                                                     ),
                                                                   ],
                                                                 ),
-                                                              ),
-                                                              Icon(
-                                                                Icons
-                                                                    .chevron_right_rounded,
-                                                                color: Theme.of(context)
-                                                                    .colorScheme
-                                                                    .onSurfaceVariant,
-                                                              ),
-                                                            ],
+                                                                const SizedBox(
+                                                                  height: 4,
+                                                                ),
+                                                                Row(
+                                                                  children: <Widget>[
+                                                                    Icon(
+                                                                      Icons
+                                                                          .person_rounded,
+                                                                      size: 16,
+                                                                      color: Theme.of(
+                                                                        context,
+                                                                      ).colorScheme.onSurfaceVariant,
+                                                                    ),
+                                                                    const SizedBox(
+                                                                      width: 6,
+                                                                    ),
+                                                                    Text(
+                                                                      '${room.participantsCount} ${_participantsLabel(room.participantsCount)}',
+                                                                      style: Theme.of(context)
+                                                                          .textTheme
+                                                                          .bodySmall
+                                                                          ?.copyWith(
+                                                                            color: Theme.of(
+                                                                              context,
+                                                                            ).colorScheme.onSurfaceVariant,
+                                                                          ),
+                                                                    ),
+                                                                  ],
+                                                                ),
+                                                              ],
+                                                            ),
                                                           ),
-                                                        ),
+                                                          Icon(
+                                                            Icons
+                                                                .chevron_right_rounded,
+                                                            color: Theme.of(context)
+                                                                .colorScheme
+                                                                .onSurfaceVariant,
+                                                          ),
+                                                        ],
                                                       ),
                                                     ),
-                                                  );
-                                                },
-                                              ),
-                                            ),
+                                                  ),
+                                                ),
+                                              );
+                                            },
                                           ),
                                         ),
                                       ),
-                                      if (visibleRooms.isEmpty)
-                                        Positioned(
-                                          top: emptyStateTop,
-                                          bottom: emptyStateBottom,
-                                          left: 0,
-                                          right: 0,
-                                          child: Center(
-                                            key: const ValueKey<String>(
-                                              'rooms-empty-state-center',
-                                            ),
-                                            child:
-                                                _buildInteractiveEmptyState(),
-                                          ),
-                                        ),
-                                    ],
+                                    ),
                                   ),
-                                ),
-                              ],
+                                  if (visibleRooms.isEmpty)
+                                    Positioned(
+                                      top: emptyStateTop,
+                                      bottom: emptyStateBottom,
+                                      left: 0,
+                                      right: 0,
+                                      child: Center(
+                                        key: const ValueKey<String>(
+                                          'rooms-empty-state-center',
+                                        ),
+                                        child: _buildInteractiveEmptyState(),
+                                      ),
+                                    ),
+                                ],
+                              ),
                             ),
-                    ),
-                  ),
-                ],
+                          ],
+                        ),
+                ),
               ),
-            );
-          },
+            ],
+          ),
+        );
+      },
     );
   }
 }

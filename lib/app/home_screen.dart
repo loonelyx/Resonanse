@@ -622,415 +622,424 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         }
 
         final String searchPlaceholder = _searchPlaceholder(visualState);
-        return Stack(
-          children: <Widget>[
-            // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
-            Positioned.fill(
-              child: ValueListenableBuilder<int>(
-                valueListenable: _colorFrame,
-                builder: (BuildContext context, int frame, Widget? child) {
-                  assert(() {
-                    if (frame % 60 == 0) {
-                      debugPrint(
-                        '[Shader] mix=${_lerpColorMix.toStringAsFixed(3)} '
-                        'ready=$isPaletteReady fallback=$_paletteReadyIsFallback '
-                        'c1=#${_lerpColor1.toARGB32().toRadixString(16).padLeft(8, '0')} '
-                        'secondary=${_lerpSecondaryInfluence.toStringAsFixed(3)} '
-                        'tertiary=${_lerpTertiaryInfluence.toStringAsFixed(3)}',
-                      );
-                    }
-                    return true;
-                  }());
-                  return ShaderBackground(
-                    color1: _lerpColor1,
-                    color2: _lerpColor2,
-                    color3: _lerpColor3,
-                    colorMix: _lerpColorMix,
-                    secondaryInfluence: _lerpSecondaryInfluence,
-                    tertiaryInfluence: _lerpTertiaryInfluence,
-                    lowPerformanceMode: DevicePerformanceService.isLowEndDevice,
-                  );
-                },
-              ),
-            ),
-            Scaffold(
-              backgroundColor: Colors.transparent,
-              // Search lives in the fixed app bar. Keeping the home viewport
-              // unchanged prevents page content (especially empty states)
-              // from jumping upward when the Android keyboard appears.
-              resizeToAvoidBottomInset: false,
-              extendBodyBehindAppBar: true,
-              extendBody: true,
-              appBar: PreferredSize(
-                preferredSize: Size.fromHeight(
-                  64 + MediaQuery.of(context).padding.top,
-                ),
-                child: Container(
-                  height: 64 + MediaQuery.of(context).padding.top,
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: Colors.white.withValues(
-                          alpha: UIConstants.borderOpacity,
-                        ),
-                        width: UIConstants.borderWidth,
-                      ),
-                    ),
-                  ),
-                  child: ClipRect(
-                    child: OptionalBlur(
-                      sigma: UIConstants.blurSigma,
-                      child: Container(
-                        color: Colors.black.withValues(
-                          alpha: UIConstants.blurOpacity,
-                        ),
-                        padding: EdgeInsets.only(
-                          top: MediaQuery.of(context).padding.top,
-                          left: 16,
-                          right: 16,
-                        ),
-                        child: Stack(
-                          children: <Widget>[
-                            // Поле поиска с фиксированными отступами
-                            AnimatedPositioned(
-                              duration: const Duration(milliseconds: 250),
-                              curve: Curves.easeInOut,
-                              left: _isSearchOverlayOpen ? 57 : 60,
-                              right: _isSearchOverlayOpen ? 57 : 60,
-                              top: _isSearchOverlayOpen ? 9 : 12,
-                              child: Transform.translate(
-                                offset: const Offset(0, -6),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 250),
-                                  curve: Curves.easeInOut,
-                                  height: _isSearchOverlayOpen
-                                      ? searchFieldExpandedHeight
-                                      : searchFieldCollapsedHeight,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(
-                                      alpha: UIConstants.navBarSelectedOpacity,
-                                    ),
-                                    borderRadius: BorderRadius.circular(
-                                      _isSearchOverlayOpen ? 23 : 20,
-                                    ),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(
-                                        alpha: UIConstants.borderOpacity,
-                                      ),
-                                      width: UIConstants.borderWidth,
-                                    ),
-                                  ),
-                                  child: Semantics(
-                                    button: !_isSearchOverlayOpen,
-                                    textField: _isSearchOverlayOpen,
-                                    label: 'Поиск музыки',
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        if (!_isSearchOverlayOpen) {
-                                          _openSearchOverlay();
-                                        }
-                                      },
-                                      child: AbsorbPointer(
-                                        absorbing: !_isSearchOverlayOpen,
-                                        child: Row(
-                                          children: <Widget>[
-                                            // The pill's `left` animates 57→60
-                                            // while collapsing, so a fixed
-                                            // padding dragged the icon and the
-                                            // query 3px sideways. This padding
-                                            // animates 12→9 with the same
-                                            // duration and curve, so
-                                            // `left + padding` is 69 at every
-                                            // point of the curve and the
-                                            // content stays anchored while the
-                                            // pill itself still grows and
-                                            // shrinks exactly as designed.
-                                            AnimatedPadding(
-                                              duration: const Duration(
-                                                milliseconds: 250,
-                                              ),
-                                              curve: Curves.easeInOut,
-                                              padding: EdgeInsets.only(
-                                                left: _isSearchOverlayOpen
-                                                    ? 12
-                                                    : 9,
-                                              ),
-                                              child: Icon(
-                                                Icons.search,
-                                                color: Colors.white.withValues(
-                                                  alpha: 0.6,
-                                                ),
-                                                size: 20,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Expanded(
-                                              child: _isSearchOverlayOpen
-                                                  ? const SizedBox.expand()
-                                                  : TextField(
-                                                      key:
-                                                          const ValueKey<
-                                                            String
-                                                          >(
-                                                            'home-search-field',
-                                                          ),
-                                                      controller:
-                                                          _searchController,
-                                                      readOnly: true,
-                                                      enableInteractiveSelection:
-                                                          false,
-                                                      showCursor: false,
-                                                      style: const TextStyle(
-                                                        color: Colors.white,
-                                                        fontSize: 14,
-                                                      ),
-                                                      // Always start-aligned:
-                                                      // textAlign moves the
-                                                      // typed query too, not
-                                                      // just the hint.
-                                                      textAlign:
-                                                          TextAlign.start,
-                                                      decoration: InputDecoration(
-                                                        hintText:
-                                                            searchPlaceholder,
-                                                        hintStyle: TextStyle(
-                                                          color: const Color(
-                                                            0x80FFFFFF,
-                                                          ),
-                                                          fontSize: 14,
-                                                          fontWeight:
-                                                              FontWeight.w400,
-                                                        ),
-                                                        border:
-                                                            InputBorder.none,
-                                                        enabledBorder:
-                                                            InputBorder.none,
-                                                        focusedBorder:
-                                                            InputBorder.none,
-                                                        disabledBorder:
-                                                            InputBorder.none,
-                                                        errorBorder:
-                                                            InputBorder.none,
-                                                        focusedErrorBorder:
-                                                            InputBorder.none,
-                                                        isDense: true,
-                                                        contentPadding:
-                                                            EdgeInsets.zero,
-                                                        filled: false,
-                                                      ),
-                                                    ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: Transform.translate(
-                                offset: const Offset(0, -6),
-                                child: ValueListenableBuilder<int>(
-                                  valueListenable: _colorFrame,
-                                  builder:
-                                      (
-                                        BuildContext context,
-                                        int frame,
-                                        Widget? child,
-                                      ) {
-                                        return AppStatusOrb(
-                                          accentColor: _lerpTopBarAccent,
-                                          onDetailsVisibilityChanged:
-                                              _onStatusCenterVisibilityChanged,
-                                        );
-                                      },
-                                ),
-                              ),
-                            ),
-                            // Одинаковый центр по вертикали у сферы, поиска и
-                            // правой кнопки. SizedBox сохраняет удобную область
-                            // нажатия независимо от размера самой иконки.
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: Transform.translate(
-                                offset: const Offset(0, -6),
-                                child: SizedBox(
-                                  width: 48,
-                                  height: 48,
-                                  child: Semantics(
-                                    button: true,
-                                    label: isRoomsTab
-                                        ? 'Создать комнату'
-                                        : isProfileTab
-                                        ? 'Редактировать профиль'
-                                        : 'Открыть настройки',
-                                    child: GestureDetector(
-                                      behavior: HitTestBehavior.opaque,
-                                      onTap: () {
-                                        if (isRoomsTab) {
-                                          _roomsKey.currentState
-                                              ?.showCreateRoomDialog();
-                                        } else if (isProfileTab) {
-                                          _profileKey.currentState
-                                              ?.toggleSettings();
-                                        } else {
-                                          unawaited(
-                                            showPerformanceSettingsSheet(
-                                              context,
-                                            ),
-                                          );
-                                        }
-                                      },
-                                      child: Center(
-                                        child: ValueListenableBuilder<int>(
-                                          valueListenable: _colorFrame,
-                                          builder:
-                                              (
-                                                BuildContext context,
-                                                int frame,
-                                                Widget? child,
-                                              ) {
-                                                if (isRoomsTab) {
-                                                  return SvgPicture.asset(
-                                                    'assets/icon/Plus.svg',
-                                                    width: 36,
-                                                    height: 36,
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                          _lerpTopBarAccent,
-                                                          BlendMode.srcIn,
-                                                        ),
-                                                  );
-                                                }
-                                                if (isProfileTab) {
-                                                  return SvgPicture.asset(
-                                                    'assets/icon/Edit.svg',
-                                                    width: 24,
-                                                    height: 24,
-                                                    colorFilter:
-                                                        ColorFilter.mode(
-                                                          _lerpTopBarAccent,
-                                                          BlendMode.srcIn,
-                                                        ),
-                                                  );
-                                                }
-                                                return Icon(
-                                                  Icons.settings_outlined,
-                                                  size: 24,
-                                                  color: _lerpTopBarAccent,
-                                                );
-                                              },
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+        // The bottom navigation bar and the mini-player above it are separate
+        // BackdropFilters over the same shader background. Wrapping both in one
+        // group makes the engine blur that backdrop once per frame instead of
+        // twice; they are stacked, never overlapping, so the result is identical.
+        // The app bar is deliberately left out — it is far from them and sharing
+        // a key across a screen-wide gap buys nothing.
+        return BackdropGroup(
+          child: Stack(
+            children: <Widget>[
+              // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
+              Positioned.fill(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _colorFrame,
+                  builder: (BuildContext context, int frame, Widget? child) {
+                    assert(() {
+                      if (frame % 60 == 0) {
+                        debugPrint(
+                          '[Shader] mix=${_lerpColorMix.toStringAsFixed(3)} '
+                          'ready=$isPaletteReady fallback=$_paletteReadyIsFallback '
+                          'c1=#${_lerpColor1.toARGB32().toRadixString(16).padLeft(8, '0')} '
+                          'secondary=${_lerpSecondaryInfluence.toStringAsFixed(3)} '
+                          'tertiary=${_lerpTertiaryInfluence.toStringAsFixed(3)}',
+                        );
+                      }
+                      return true;
+                    }());
+                    return ShaderBackground(
+                      color1: _lerpColor1,
+                      color2: _lerpColor2,
+                      color3: _lerpColor3,
+                      colorMix: _lerpColorMix,
+                      secondaryInfluence: _lerpSecondaryInfluence,
+                      tertiaryInfluence: _lerpTertiaryInfluence,
+                      lowPerformanceMode:
+                          DevicePerformanceService.isLowEndDevice,
+                    );
+                  },
                 ),
               ),
-              body: AnimatedOpacity(
-                key: const ValueKey<String>('home-page-content-opacity'),
-                opacity: _isFullPlayerOpen ? 0 : 1,
-                duration: const Duration(milliseconds: 320),
-                curve: Curves.easeOutCubic,
-                child: IgnorePointer(
-                  ignoring: _isFullPlayerOpen,
-                  child: Column(
-                    children: <Widget>[
-                      Expanded(
-                        child: ScrollConfiguration(
-                          behavior: ScrollConfiguration.of(context).copyWith(
-                            physics: const BouncingScrollPhysics(),
-                            // Bounce comes from the physics; disable the Android
-                            // stretch indicator so blurred layers are not
-                            // re-rasterised during the gesture.
-                            overscroll: false,
+              Scaffold(
+                backgroundColor: Colors.transparent,
+                // Search lives in the fixed app bar. Keeping the home viewport
+                // unchanged prevents page content (especially empty states)
+                // from jumping upward when the Android keyboard appears.
+                resizeToAvoidBottomInset: false,
+                extendBodyBehindAppBar: true,
+                extendBody: true,
+                appBar: PreferredSize(
+                  preferredSize: Size.fromHeight(
+                    64 + MediaQuery.of(context).padding.top,
+                  ),
+                  child: Container(
+                    height: 64 + MediaQuery.of(context).padding.top,
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: Colors.white.withValues(
+                            alpha: UIConstants.borderOpacity,
                           ),
-                          child: PageView(
-                            controller: _pageController,
-                            onPageChanged: _onPageChanged,
-                            physics: const BouncingScrollPhysics(),
+                          width: UIConstants.borderWidth,
+                        ),
+                      ),
+                    ),
+                    child: ClipRect(
+                      child: OptionalBlur(
+                        sigma: UIConstants.blurSigma,
+                        child: Container(
+                          color: Colors.black.withValues(
+                            alpha: UIConstants.blurOpacity,
+                          ),
+                          padding: EdgeInsets.only(
+                            top: MediaQuery.of(context).padding.top,
+                            left: 16,
+                            right: 16,
+                          ),
+                          child: Stack(
                             children: <Widget>[
-                              ProfileScreen(key: _profileKey),
-                              RoomsScreen(
-                                key: _roomsKey,
-                                onOpenFullPlayer: _openFullPlayer,
-                                emptyStateAccent: _topBarAccentFrame,
+                              // Поле поиска с фиксированными отступами
+                              AnimatedPositioned(
+                                duration: const Duration(milliseconds: 250),
+                                curve: Curves.easeInOut,
+                                left: _isSearchOverlayOpen ? 57 : 60,
+                                right: _isSearchOverlayOpen ? 57 : 60,
+                                top: _isSearchOverlayOpen ? 9 : 12,
+                                child: Transform.translate(
+                                  offset: const Offset(0, -6),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 250),
+                                    curve: Curves.easeInOut,
+                                    height: _isSearchOverlayOpen
+                                        ? searchFieldExpandedHeight
+                                        : searchFieldCollapsedHeight,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(
+                                        alpha:
+                                            UIConstants.navBarSelectedOpacity,
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        _isSearchOverlayOpen ? 23 : 20,
+                                      ),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                          alpha: UIConstants.borderOpacity,
+                                        ),
+                                        width: UIConstants.borderWidth,
+                                      ),
+                                    ),
+                                    child: Semantics(
+                                      button: !_isSearchOverlayOpen,
+                                      textField: _isSearchOverlayOpen,
+                                      label: 'Поиск музыки',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          if (!_isSearchOverlayOpen) {
+                                            _openSearchOverlay();
+                                          }
+                                        },
+                                        child: AbsorbPointer(
+                                          absorbing: !_isSearchOverlayOpen,
+                                          child: Row(
+                                            children: <Widget>[
+                                              // The pill's `left` animates 57→60
+                                              // while collapsing, so a fixed
+                                              // padding dragged the icon and the
+                                              // query 3px sideways. This padding
+                                              // animates 12→9 with the same
+                                              // duration and curve, so
+                                              // `left + padding` is 69 at every
+                                              // point of the curve and the
+                                              // content stays anchored while the
+                                              // pill itself still grows and
+                                              // shrinks exactly as designed.
+                                              AnimatedPadding(
+                                                duration: const Duration(
+                                                  milliseconds: 250,
+                                                ),
+                                                curve: Curves.easeInOut,
+                                                padding: EdgeInsets.only(
+                                                  left: _isSearchOverlayOpen
+                                                      ? 12
+                                                      : 9,
+                                                ),
+                                                child: Icon(
+                                                  Icons.search,
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.6),
+                                                  size: 20,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: _isSearchOverlayOpen
+                                                    ? const SizedBox.expand()
+                                                    : TextField(
+                                                        key:
+                                                            const ValueKey<
+                                                              String
+                                                            >(
+                                                              'home-search-field',
+                                                            ),
+                                                        controller:
+                                                            _searchController,
+                                                        readOnly: true,
+                                                        enableInteractiveSelection:
+                                                            false,
+                                                        showCursor: false,
+                                                        style: const TextStyle(
+                                                          color: Colors.white,
+                                                          fontSize: 14,
+                                                        ),
+                                                        // Always start-aligned:
+                                                        // textAlign moves the
+                                                        // typed query too, not
+                                                        // just the hint.
+                                                        textAlign:
+                                                            TextAlign.start,
+                                                        decoration: InputDecoration(
+                                                          hintText:
+                                                              searchPlaceholder,
+                                                          hintStyle: TextStyle(
+                                                            color: const Color(
+                                                              0x80FFFFFF,
+                                                            ),
+                                                            fontSize: 14,
+                                                            fontWeight:
+                                                                FontWeight.w400,
+                                                          ),
+                                                          border:
+                                                              InputBorder.none,
+                                                          enabledBorder:
+                                                              InputBorder.none,
+                                                          focusedBorder:
+                                                              InputBorder.none,
+                                                          disabledBorder:
+                                                              InputBorder.none,
+                                                          errorBorder:
+                                                              InputBorder.none,
+                                                          focusedErrorBorder:
+                                                              InputBorder.none,
+                                                          isDense: true,
+                                                          contentPadding:
+                                                              EdgeInsets.zero,
+                                                          filled: false,
+                                                        ),
+                                                      ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
-                              const LibraryScreen(),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: Transform.translate(
+                                  offset: const Offset(0, -6),
+                                  child: ValueListenableBuilder<int>(
+                                    valueListenable: _colorFrame,
+                                    builder:
+                                        (
+                                          BuildContext context,
+                                          int frame,
+                                          Widget? child,
+                                        ) {
+                                          return AppStatusOrb(
+                                            accentColor: _lerpTopBarAccent,
+                                            onDetailsVisibilityChanged:
+                                                _onStatusCenterVisibilityChanged,
+                                          );
+                                        },
+                                  ),
+                                ),
+                              ),
+                              // Одинаковый центр по вертикали у сферы, поиска и
+                              // правой кнопки. SizedBox сохраняет удобную область
+                              // нажатия независимо от размера самой иконки.
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: Transform.translate(
+                                  offset: const Offset(0, -6),
+                                  child: SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: Semantics(
+                                      button: true,
+                                      label: isRoomsTab
+                                          ? 'Создать комнату'
+                                          : isProfileTab
+                                          ? 'Редактировать профиль'
+                                          : 'Открыть настройки',
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () {
+                                          if (isRoomsTab) {
+                                            _roomsKey.currentState
+                                                ?.showCreateRoomDialog();
+                                          } else if (isProfileTab) {
+                                            _profileKey.currentState
+                                                ?.toggleSettings();
+                                          } else {
+                                            unawaited(
+                                              showPerformanceSettingsSheet(
+                                                context,
+                                              ),
+                                            );
+                                          }
+                                        },
+                                        child: Center(
+                                          child: ValueListenableBuilder<int>(
+                                            valueListenable: _colorFrame,
+                                            builder:
+                                                (
+                                                  BuildContext context,
+                                                  int frame,
+                                                  Widget? child,
+                                                ) {
+                                                  if (isRoomsTab) {
+                                                    return SvgPicture.asset(
+                                                      'assets/icon/Plus.svg',
+                                                      width: 36,
+                                                      height: 36,
+                                                      colorFilter:
+                                                          ColorFilter.mode(
+                                                            _lerpTopBarAccent,
+                                                            BlendMode.srcIn,
+                                                          ),
+                                                    );
+                                                  }
+                                                  if (isProfileTab) {
+                                                    return SvgPicture.asset(
+                                                      'assets/icon/Edit.svg',
+                                                      width: 24,
+                                                      height: 24,
+                                                      colorFilter:
+                                                          ColorFilter.mode(
+                                                            _lerpTopBarAccent,
+                                                            BlendMode.srcIn,
+                                                          ),
+                                                    );
+                                                  }
+                                                  return Icon(
+                                                    Icons.settings_outlined,
+                                                    size: 24,
+                                                    color: _lerpTopBarAccent,
+                                                  );
+                                                },
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
                             ],
                           ),
                         ),
+                      ),
+                    ),
+                  ),
+                ),
+                body: AnimatedOpacity(
+                  key: const ValueKey<String>('home-page-content-opacity'),
+                  opacity: _isFullPlayerOpen ? 0 : 1,
+                  duration: const Duration(milliseconds: 320),
+                  curve: Curves.easeOutCubic,
+                  child: IgnorePointer(
+                    ignoring: _isFullPlayerOpen,
+                    child: Column(
+                      children: <Widget>[
+                        Expanded(
+                          child: ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(context).copyWith(
+                              physics: const BouncingScrollPhysics(),
+                              // Bounce comes from the physics; disable the Android
+                              // stretch indicator so blurred layers are not
+                              // re-rasterised during the gesture.
+                              overscroll: false,
+                            ),
+                            child: PageView(
+                              controller: _pageController,
+                              onPageChanged: _onPageChanged,
+                              physics: const BouncingScrollPhysics(),
+                              children: <Widget>[
+                                ProfileScreen(key: _profileKey),
+                                RoomsScreen(
+                                  key: _roomsKey,
+                                  onOpenFullPlayer: _openFullPlayer,
+                                  emptyStateAccent: _topBarAccentFrame,
+                                ),
+                                const LibraryScreen(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                bottomNavigationBar: _slidePlayerChrome(
+                  keyName: 'bottom-navigation-slide',
+                  child: CustomNavigationBar(
+                    selectedIndex: _selectedTabIndex,
+                    onDestinationSelected: _onTabSelected,
+                    destinations: <CustomNavigationDestination>[
+                      CustomNavigationDestination(
+                        icon: _buildNavIcon(
+                          'assets/icon/Profile.svg',
+                          selected: false,
+                        ),
+                        selectedIcon: _buildNavIcon(
+                          'assets/icon/Profile.svg',
+                          selected: true,
+                        ),
+                        label: 'Профиль',
+                      ),
+                      CustomNavigationDestination(
+                        icon: _buildNavIcon(
+                          'assets/icon/Rooms.svg',
+                          selected: false,
+                        ),
+                        selectedIcon: _buildNavIcon(
+                          'assets/icon/Rooms.svg',
+                          selected: true,
+                        ),
+                        label: 'Комнаты',
+                      ),
+                      CustomNavigationDestination(
+                        icon: _buildNavIcon(
+                          'assets/icon/Library.svg',
+                          selected: false,
+                        ),
+                        selectedIcon: _buildNavIcon(
+                          'assets/icon/Library.svg',
+                          selected: true,
+                        ),
+                        label: 'Библиотека',
                       ),
                     ],
                   ),
                 ),
               ),
-              bottomNavigationBar: _slidePlayerChrome(
-                keyName: 'bottom-navigation-slide',
-                child: CustomNavigationBar(
-                  selectedIndex: _selectedTabIndex,
-                  onDestinationSelected: _onTabSelected,
-                  destinations: <CustomNavigationDestination>[
-                    CustomNavigationDestination(
-                      icon: _buildNavIcon(
-                        'assets/icon/Profile.svg',
-                        selected: false,
-                      ),
-                      selectedIcon: _buildNavIcon(
-                        'assets/icon/Profile.svg',
-                        selected: true,
-                      ),
-                      label: 'Профиль',
-                    ),
-                    CustomNavigationDestination(
-                      icon: _buildNavIcon(
-                        'assets/icon/Rooms.svg',
-                        selected: false,
-                      ),
-                      selectedIcon: _buildNavIcon(
-                        'assets/icon/Rooms.svg',
-                        selected: true,
-                      ),
-                      label: 'Комнаты',
-                    ),
-                    CustomNavigationDestination(
-                      icon: _buildNavIcon(
-                        'assets/icon/Library.svg',
-                        selected: false,
-                      ),
-                      selectedIcon: _buildNavIcon(
-                        'assets/icon/Library.svg',
-                        selected: true,
-                      ),
-                      label: 'Библиотека',
-                    ),
-                  ],
+              // Mini-player внизу
+              Positioned(
+                bottom: 92 + MediaQuery.viewPaddingOf(context).bottom,
+                left: 0,
+                right: 0,
+                child: _slidePlayerChrome(
+                  keyName: 'mini-player-slide',
+                  child: MiniPlayer(
+                    onOpenFullPlayer: () => unawaited(_openFullPlayer()),
+                  ),
                 ),
               ),
-            ),
-            // Mini-player внизу
-            Positioned(
-              bottom: 92 + MediaQuery.viewPaddingOf(context).bottom,
-              left: 0,
-              right: 0,
-              child: _slidePlayerChrome(
-                keyName: 'mini-player-slide',
-                child: MiniPlayer(
-                  onOpenFullPlayer: () => unawaited(_openFullPlayer()),
-                ),
-              ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );

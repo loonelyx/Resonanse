@@ -39,24 +39,35 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Consumer3<LibraryController, RoomController, LocalPlayerController>(
-      builder:
-          (
-            BuildContext context,
-            LibraryController library,
-            RoomController roomController,
-            LocalPlayerController localPlayer,
-            Widget? child,
-          ) {
-            final bool hasMiniPlayer =
-                roomController.hasActiveRoom || localPlayer.hasTrack;
+    // Deliberately not Consumer3. This screen reads exactly one bit from each
+    // playback controller — whether a mini-player is on screen — but
+    // RoomController alone calls notifyListeners from ~38 places: every chat
+    // message, every participant update, every sync tick. A Consumer rebuilt
+    // the entire library (seven glass panels and every visible track row) on
+    // each of them. `select` rebuilds only when the bit itself flips.
+    final bool hasMiniPlayer =
+        context.select<RoomController, bool>(
+          (RoomController room) => room.hasActiveRoom,
+        ) ||
+        context.select<LocalPlayerController, bool>(
+          (LocalPlayerController player) => player.hasTrack,
+        );
 
+    return Consumer<LibraryController>(
+      builder:
+          (BuildContext context, LibraryController library, Widget? child) {
             return Padding(
               padding: EdgeInsets.only(bottom: hasMiniPlayer ? 18 : 0),
               child: Column(
                 children: <Widget>[
                   // Контент
-                  Expanded(child: _buildLibraryContent(context, library)),
+                  Expanded(
+                    child: _buildLibraryContent(
+                      context,
+                      library,
+                      hasMiniPlayer: hasMiniPlayer,
+                    ),
+                  ),
                 ],
               ),
             );
@@ -64,171 +75,156 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _buildLibraryContent(BuildContext context, LibraryController library) {
-    return Consumer2<RoomController, LocalPlayerController>(
-      builder:
-          (
-            BuildContext context,
-            RoomController roomController,
-            LocalPlayerController localPlayer,
-            Widget? child,
-          ) {
-            final bool hasMiniPlayer =
-                roomController.hasActiveRoom || localPlayer.hasTrack;
+  Widget _buildLibraryContent(
+    BuildContext context,
+    LibraryController library, {
+    required bool hasMiniPlayer,
+  }) {
+    final List<Track> likedTracks = library.likedTracks;
+    final List<Track> recentlyPlayed = library.recentlyPlayed;
+    final List<Track> deviceTracks = library.deviceTracks;
+    final List<Track> downloadedTracks = library.downloadedTracks;
 
-            final List<Track> likedTracks = library.likedTracks;
-            final List<Track> recentlyPlayed = library.recentlyPlayed;
-            final List<Track> deviceTracks = library.deviceTracks;
-            final List<Track> downloadedTracks = library.downloadedTracks;
-
-            return SafeArea(
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 420),
-                reverseDuration: const Duration(milliseconds: 260),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (Widget child, Animation<double> animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0, 0.018),
-                        end: Offset.zero,
-                      ).animate(animation),
-                      child: child,
-                    ),
-                  );
-                },
-                child: !library.isInitialized
-                    ? _buildLibraryLoadingSkeleton(
-                        bottomPadding: hasMiniPlayer ? 90 : 18,
-                      )
-                    : ClipRect(
-                        key: const ValueKey<String>('library-content-ready'),
-                        child: SingleChildScrollView(
-                          padding: EdgeInsets.only(
-                            left: 18,
-                            right: 18,
-                            top: 18,
-                            bottom: hasMiniPlayer ? 90 : 18,
-                          ),
-                          physics: const AlwaysScrollableScrollPhysics(
-                            parent: BouncingScrollPhysics(),
-                          ),
-                          child: BackdropGroup(
-                            // Summary, every section and the import button are
-                            // separate glass panels stacked in one column. Each
-                            // BackdropFilter would otherwise sample and blur
-                            // the backdrop on its own — seven full blur passes
-                            // per frame on this screen. They never overlap, so
-                            // one shared backdrop is visually identical.
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                _buildLibrarySummary(context, library),
-                                const SizedBox(height: 16),
-                                _buildSection(
+    return SafeArea(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 420),
+        reverseDuration: const Duration(milliseconds: 260),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (Widget child, Animation<double> animation) {
+          return FadeTransition(
+            opacity: animation,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.018),
+                end: Offset.zero,
+              ).animate(animation),
+              child: child,
+            ),
+          );
+        },
+        child: !library.isInitialized
+            ? _buildLibraryLoadingSkeleton(
+                bottomPadding: hasMiniPlayer ? 90 : 18,
+              )
+            : ClipRect(
+                key: const ValueKey<String>('library-content-ready'),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.only(
+                    left: 18,
+                    right: 18,
+                    top: 18,
+                    bottom: hasMiniPlayer ? 90 : 18,
+                  ),
+                  physics: const AlwaysScrollableScrollPhysics(
+                    parent: BouncingScrollPhysics(),
+                  ),
+                  child: BackdropGroup(
+                    // Summary, every section and the import button are
+                    // separate glass panels stacked in one column. Each
+                    // BackdropFilter would otherwise sample and blur
+                    // the backdrop on its own — seven full blur passes
+                    // per frame on this screen. They never overlap, so
+                    // one shared backdrop is visually identical.
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        _buildLibrarySummary(context, library),
+                        const SizedBox(height: 16),
+                        _buildSection(
+                          context,
+                          title: 'Избранное',
+                          onTap: likedTracks.isEmpty
+                              ? null
+                              : () => _openTrackOverlay(
                                   context,
-                                  title: 'Избранное',
-                                  onTap: likedTracks.isEmpty
-                                      ? null
-                                      : () => _openTrackOverlay(
-                                          context,
-                                          'Избранное',
-                                          likedTracks,
-                                        ),
-                                  child: likedTracks.isEmpty
-                                      ? _buildEmptyMessage(
-                                          'Нет избранных треков',
-                                        )
-                                      : _buildTrackPreview(
-                                          context,
-                                          likedTracks.take(9).toList(),
-                                          queue: likedTracks,
-                                        ),
+                                  'Избранное',
+                                  likedTracks,
                                 ),
-                                const SizedBox(height: 14),
-                                _buildSection(
+                          child: likedTracks.isEmpty
+                              ? _buildEmptyMessage('Нет избранных треков')
+                              : _buildTrackPreview(
                                   context,
-                                  title: 'Недавно слушали',
-                                  onTap: recentlyPlayed.isEmpty
-                                      ? null
-                                      : () => _openTrackOverlay(
-                                          context,
-                                          'Недавно слушали',
-                                          recentlyPlayed,
-                                        ),
-                                  child: recentlyPlayed.isEmpty
-                                      ? _buildEmptyMessage(
-                                          'Нет недавно прослушанных',
-                                        )
-                                      : _buildTrackPreview(
-                                          context,
-                                          recentlyPlayed.take(9).toList(),
-                                          queue: recentlyPlayed,
-                                        ),
+                                  likedTracks.take(9).toList(),
+                                  queue: likedTracks,
                                 ),
-                                const SizedBox(height: 14),
-                                _buildSection(
-                                  context,
-                                  title: 'Плейлисты',
-                                  child: library.playlists.isEmpty
-                                      ? _buildEmptyMessage('Нет плейлистов')
-                                      : _buildPlaylistRow(context, library),
-                                ),
-                                const SizedBox(height: 14),
-                                _buildSection(
-                                  context,
-                                  title: 'На устройстве',
-                                  onTap: deviceTracks.isEmpty
-                                      ? null
-                                      : () => _openTrackOverlay(
-                                          context,
-                                          'На устройстве',
-                                          deviceTracks,
-                                        ),
-                                  child: library.isLoading
-                                      ? _buildScanProgress(library)
-                                      : deviceTracks.isEmpty
-                                      ? _buildDeviceEmpty(library)
-                                      : _buildTrackPreview(
-                                          context,
-                                          deviceTracks.take(9).toList(),
-                                          queue: deviceTracks,
-                                        ),
-                                ),
-                                const SizedBox(height: 14),
-                                _buildSection(
-                                  context,
-                                  title: 'Загруженные',
-                                  onTap: downloadedTracks.isEmpty
-                                      ? null
-                                      : () => _openTrackOverlay(
-                                          context,
-                                          'Загруженные',
-                                          downloadedTracks,
-                                        ),
-                                  child: downloadedTracks.isEmpty
-                                      ? _buildEmptyMessage(
-                                          'Нет загруженных треков',
-                                        )
-                                      : _buildTrackPreview(
-                                          context,
-                                          downloadedTracks.take(9).toList(),
-                                          queue: downloadedTracks,
-                                        ),
-                                ),
-                                const SizedBox(height: 18),
-                                _buildImportButton(context),
-                                const SizedBox(height: 4),
-                              ],
-                            ),
-                          ),
                         ),
-                      ),
+                        const SizedBox(height: 14),
+                        _buildSection(
+                          context,
+                          title: 'Недавно слушали',
+                          onTap: recentlyPlayed.isEmpty
+                              ? null
+                              : () => _openTrackOverlay(
+                                  context,
+                                  'Недавно слушали',
+                                  recentlyPlayed,
+                                ),
+                          child: recentlyPlayed.isEmpty
+                              ? _buildEmptyMessage('Нет недавно прослушанных')
+                              : _buildTrackPreview(
+                                  context,
+                                  recentlyPlayed.take(9).toList(),
+                                  queue: recentlyPlayed,
+                                ),
+                        ),
+                        const SizedBox(height: 14),
+                        _buildSection(
+                          context,
+                          title: 'Плейлисты',
+                          child: library.playlists.isEmpty
+                              ? _buildEmptyMessage('Нет плейлистов')
+                              : _buildPlaylistRow(context, library),
+                        ),
+                        const SizedBox(height: 14),
+                        _buildSection(
+                          context,
+                          title: 'На устройстве',
+                          onTap: deviceTracks.isEmpty
+                              ? null
+                              : () => _openTrackOverlay(
+                                  context,
+                                  'На устройстве',
+                                  deviceTracks,
+                                ),
+                          child: library.isLoading
+                              ? _buildScanProgress(library)
+                              : deviceTracks.isEmpty
+                              ? _buildDeviceEmpty(library)
+                              : _buildTrackPreview(
+                                  context,
+                                  deviceTracks.take(9).toList(),
+                                  queue: deviceTracks,
+                                ),
+                        ),
+                        const SizedBox(height: 14),
+                        _buildSection(
+                          context,
+                          title: 'Загруженные',
+                          onTap: downloadedTracks.isEmpty
+                              ? null
+                              : () => _openTrackOverlay(
+                                  context,
+                                  'Загруженные',
+                                  downloadedTracks,
+                                ),
+                          child: downloadedTracks.isEmpty
+                              ? _buildEmptyMessage('Нет загруженных треков')
+                              : _buildTrackPreview(
+                                  context,
+                                  downloadedTracks.take(9).toList(),
+                                  queue: downloadedTracks,
+                                ),
+                        ),
+                        const SizedBox(height: 18),
+                        _buildImportButton(context),
+                        const SizedBox(height: 4),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            );
-          },
+      ),
     );
   }
 

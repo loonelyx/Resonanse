@@ -24,7 +24,7 @@ Resonanse — Android-first приложение для личной музык�
 | Проверка | Результат |
 |---|---:|
 | `flutter analyze` | 0 проблем |
-| Flutter tests | 307/307, 52 test-файла |
+| Flutter tests | 314/314, 54 test-файла |
 | Flutter line coverage | 5137/8567 = 59,96% (замер 4 августа) |
 | `npm run lint` | успешно |
 | Jest | 222/222, 26 suites |
@@ -186,8 +186,8 @@ docs/                           дополнительные техническ�
 AUDIT.md                        полный аудит и remediation roadmap
 ```
 
-Размер среза: 64 runtime Dart-файла (23 194 строки), 52 Flutter test-файла
-(8 527 строк), 31 runtime/ops JS-файл (11 840 строк) и 26 Jest-файлов
+Размер среза: 64 runtime Dart-файла (23 246 строк), 54 Flutter test-файла
+(8 758 строк), 31 runtime/ops JS-файл (11 840 строк) и 26 Jest-файлов
 (6 289 строк).
 
 ## Требования
