@@ -30,9 +30,11 @@ one SQLite file are not supported.
    executable compatibility, not upstream reachability. This is not provider or
    legal approval.
 7. The reference owner-risk env publishes the draft governance documents but
-   keeps signup `disabled`. Do not switch signup to `invite` until a moderation
-   owner has custody of the independent `RESONANSE_MODERATION_TOKEN`; never use
-   public signup in production.
+   keeps signup `disabled`. Signup invites were removed from the product, so the
+   only modes are `disabled` and `public`: do not open public signup until a
+   moderation owner has custody of the independent `RESONANSE_MODERATION_TOKEN`,
+   and understand that persistent rate limits are then the only barrier to mass
+   registration.
 8. Before deployment, preserve the license inventory and require the release
    gate to pass:
 

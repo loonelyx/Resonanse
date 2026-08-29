@@ -108,3 +108,8 @@ ios_old/
 
 # Vendored example app build output (was committed by accident)
 third_party/**/example/**/build/
+
+# Local agent scratch space (plans, notes) — not part of the product
+.hermes/
+.agents/
+

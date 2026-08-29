@@ -24,10 +24,10 @@ Resonanse — Android-first приложение для личной музык�
 | Проверка | Результат |
 |---|---:|
 | `flutter analyze` | 0 проблем |
-| Flutter tests | 304/304, 49 test-файлов |
+| Flutter tests | 295/295, 49 test-файлов |
 | Flutter line coverage | 5137/8567 = 59,96% (замер 4 августа) |
 | `npm run lint` | успешно |
-| Jest | 203/203, 26 suites |
+| Jest | 221/221, 26 suites |
 | Server line / branch / function coverage | 81,14% / 65,83% / 85,89% (замер 4 августа) |
 | `npm audit --omit=dev` | 0 известных уязвимостей |
 | License inventory | 557 Node package records; 2 требуют ручного уточнения metadata |
@@ -41,7 +41,7 @@ production operations, governance и независимый security review.
 
 ### Клиент
 
-- регистрация, вход, восстановление с одноразовой ротацией recovery key, подтверждённая паролем ручная ротация, смена пароля, выход и удаление аккаунта;
+- регистрация, вход, смена пароля, выход и удаление аккаунта;
 - локальная музыкальная библиотека Android с разрешениями для старых и новых версий ОС, bounded-concurrency обработкой, отменой и fingerprint-переиспользованием метаданных неизменённых файлов;
 - чтение метаданных и обложек через Android platform channel;
 - account-scoped SQLite-библиотека с транзакционной миграцией старых
@@ -66,7 +66,7 @@ production operations, governance и независимый security review.
 
 - Express HTTP API и `ws` WebSocket на одном порту, с опциональным legacy WS-портом;
 - HMAC-SHA256 access tokens с отдельным секретом пользователя, TTL 30 дней и отзывом через ротацию секрета;
-- bcrypt для паролей и recovery key; пароль аккаунта предварительно проходит domain-separated SHA-256, поэтому не зависит от 72-байтной границы bcrypt;
+- bcrypt для паролей; пароль аккаунта предварительно проходит domain-separated SHA-256, поэтому не зависит от 72-байтной границы bcrypt;
 - одноразовые 256-битные WS tickets с TTL 60 секунд — access token не попадает в WebSocket URL;
 - SQLite schema v6: аккаунты, профили, комнаты, участие, чат, каталог,
   ingest-задачи, блокировки, abuse reports, policy acceptance и suspension;
@@ -114,7 +114,7 @@ production operations, governance и независимый security review.
 Android Flutter client
 ├─ account-scoped SQLite: библиотека, likes, history, playlists
 ├─ SharedPreferences: небольшие несекретные настройки
-├─ Android Keystore bridge: access token / recovery key, fail closed
+├─ Android Keystore bridge: access token / user id, fail closed
 ├─ just_audio + audio_service: локальное/комнатное воспроизведение
 ├─ HTTP API ──────────────────────────────────────────────────────┐
 └─ WebSocket после получения одноразового ticket ────────────────┤
@@ -131,7 +131,7 @@ Android Flutter client
 
 ### Основные потоки
 
-1. **Auth:** при signup клиент создаёт recovery key, а сервер хранит только bcrypt-хеш; production signup закрыт или требует одноразовый invite, successful recovery атомарно выдаёт новый key, меняет пароль/token secret и отзывает старые токены и WS-сессии.
+1. **Auth:** signup создаёт username/password-аккаунт; сервер хранит только bcrypt-хеш пароля. Коды восстановления и приглашений удалены из продукта, поэтому единственный способ восстановить доступ — пароль. Смена пароля атомарно меняет token secret и отзывает старые токены и WS-сессии, а сессия имеет абсолютный предел 90 дней от первичного входа.
 2. **WebSocket:** клиент вызывает `POST /auth/ws-ticket`, затем открывает WS без access token в URL и отправляет `join`.
 3. **Room upload:** лидер запрашивает upload token по WS, загружает файл через multipart и передаёт выданный managed URL в room state.
 4. **Каталог:** поиск возвращает remote metadata; play может сразу использовать временный URL провайдера и ставит deduplicated ingest в очередь; worker сохраняет MP3-копию и далее выдаёт подписанный URL.
@@ -160,7 +160,7 @@ lib/
 │  ├─ audio/                    AudioPlayerService и локальный контроллер
 │  └─ utils/                    API, auth, Keystore bridge, catalog, metadata
 ├─ features/
-│  ├─ auth/                     onboarding/login/recovery
+│  ├─ auth/                     onboarding/login
 │  ├─ library/                  локальная библиотека и плейлисты
 │  ├─ profile/                  профиль, настройки, logout/delete
 │  └─ rooms/                    комнаты, WS controller, uploads
@@ -186,9 +186,9 @@ docs/                           дополнительные техническ�
 AUDIT.md                        полный аудит и remediation roadmap
 ```
 
-Размер среза: 56 runtime Dart-файлов (19 679 строк), 38 Flutter test-файлов
-(5 637 строк), 24 runtime/ops JS-файла (9 729 строк) и 22 Jest-файла
-(4 628 строк).
+Размер среза: 64 runtime Dart-файла (23 164 строки), 49 Flutter test-файлов
+(8 122 строки), 28 runtime/ops JS-файлов (11 515 строк) и 26 Jest-файлов
+(6 260 строк).
 
 ## Требования
 
@@ -329,13 +329,11 @@ Release fail-fast требует `https://` и `wss://`. Для подписи �
 | `RESONANSE_ALLOWED_ORIGINS` | CORS origins через запятую | пусто; обязательно production |
 | `RESONANSE_EDGE_SECRET` | shared secret, который добавляет edge proxy | пусто; production минимум 32 random bytes |
 | `RESONANSE_PUBLIC_BASE_URL` | pure canonical HTTPS origin без path/query/hash | пусто; обязательно production |
-| `RESONANSE_AUTH_ABUSE_SECRET` | HMAC key для rate-limit/invite digests | dev встроенный; production минимум 32 random bytes |
+| `RESONANSE_AUTH_ABUSE_SECRET` | HMAC key для rate-limit digests | dev встроенный; production минимум 32 random bytes |
 | `RESONANSE_MODERATION_TOKEN` | отдельный operator token moderation API | пусто; production минимум 32 символа |
 | `RESONANSE_POLICY_VERSION` | версия consent/privacy/terms | `2026-08-03`; обязательна production |
 | `RESONANSE_GOVERNANCE_PUBLISHED` | открыть signup и governance documents | dev `true`; production `false` до APPROVED record |
-| `RESONANSE_SIGNUP_MODE` | `public`, `invite` или `disabled` | dev `public`; production `disabled`; production `public` запрещён |
-| `RESONANSE_SIGNUP_INVITES` | одноразовые invite-коды через запятую | пусто; обязательно в `invite` mode |
-| `RESONANSE_SIGNUP_INVITE_TTL_DAYS` | срок импортируемых invite-кодов | `30` |
+| `RESONANSE_SIGNUP_MODE` | `public` или `disabled` | dev `public`; production `disabled` |
 | `SYNC_BROADCAST_INTERVAL_MS` | период room sync broadcast | `2000` |
 | `MAX_WS_CLIENTS` | общий лимит WS connections | `1000` |
 | `MIN_SUPPORTED_PROTOCOL_VERSION` | минимальный клиентский протокол | `1` |
@@ -452,15 +450,13 @@ x-resonanse-protocol: 1
 | `GET` | `/health/live`, `/health/ready` | нет | раздельные infrastructure probes |
 | `GET` | `/status` | optional token | protocol/build, usage и состояние каталога |
 | `GET` | `/governance`, `/governance/privacy`, `/governance/terms` | нет | versioned policy metadata/documents |
-| `POST` | `/auth/signup` | invite в production | создать password account и recovery hash |
+| `POST` | `/auth/signup` | зависит от signup mode | создать username/password account |
 | `POST` | `/auth/login` | нет | войти по username/password |
-| `POST` | `/auth/recover` | recovery key | атомарно сменить пароль/key/token secret и вернуть новый key один раз |
 | `POST` | `/auth/refresh` | token в body header | обновить токен в последние 7 дней TTL |
 | `PUT` | `/auth/password` | да | сменить пароль, token secret и WS sessions |
-| `PUT` | `/auth/recovery-key` | да + текущий пароль | отозвать старый и один раз вернуть новый recovery key |
 | `POST` | `/auth/ws-ticket` | да | получить одноразовый 60-секундный ticket |
 | `POST` | `/auth/logout` | да | глобально отозвать токены/WS пользователя |
-| `DELETE` | `/account` | да + пароль/recovery | удалить аккаунт и часть связанных данных |
+| `DELETE` | `/account` | да + пароль | удалить аккаунт и часть связанных данных |
 | `GET` | `/account/export` | да | bounded JSON export без credential hashes/secrets |
 | `GET` | `/profile` | да | получить профиль |
 | `PUT` | `/profile` | да | изменить username/nickname |
@@ -570,8 +566,9 @@ flutter build apk --profile \
 - access token не передаётся в WS URL;
 - одноразовый WS ticket содержит 256 бит случайности и живёт 60 секунд;
 - account passwords: 8–128 символов, local common-password denylist и SHA-256 prehash + bcrypt;
-- signup/login/recovery имеют persistent HMAC-keyed SQLite buckets без raw username/IP;
-- production signup fail closed: только `disabled` или атомарный one-time `invite`;
+- signup/login имеют persistent HMAC-keyed SQLite buckets без raw username/IP;
+- production signup по умолчанию `disabled`; открытая регистрация — осознанный выбор оператора;
+- refresh-цепочка ограничена 90 днями от первичного входа, а не продлевается бесконечно;
 - SQL values параметризованы;
 - server-authoritative user ID берётся из проверенного токена/ticket;
 - CORS allowlist, edge header и production startup guard;
@@ -588,7 +585,7 @@ flutter build apk --profile \
 Все 22 P1 и 46 из 48 P2 закрыты. Помимо room/auth/media/SQLite hardening,
 закрыты structured logging, protocol contracts, production deployment baseline,
 русский-only product policy, SQLite local library, Android privacy defaults,
-secure recovery-key clipboard, ticket-only WS handshake, opaque MediaItem IDs,
+ticket-only WS handshake, opaque MediaItem IDs,
 lifecycle-aware status polling, bounded LAN discovery/provider HTTP, selective
 player ticks, async room shutdown и typed rooms errors. Полная матрица с
 доказательствами по каждому пункту — в [AUDIT.md](./AUDIT.md).

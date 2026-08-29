@@ -59,7 +59,10 @@ function readLockMetadata(lockPath) {
   }
 }
 
-function inspectDatabaseLock(lockPath, { processAlive = isProcessAlive } = {}) {
+function inspectDatabaseLock(lockPath, {
+  processAlive = isProcessAlive,
+  hostname = os.hostname(),
+} = {}) {
   const resolvedPath = path.resolve(lockPath);
   let stat;
   try {
@@ -78,11 +81,21 @@ function inspectDatabaseLock(lockPath, { processAlive = isProcessAlive } = {}) {
     metadata?.version === LOCK_VERSION &&
     Number.isSafeInteger(metadata?.pid) &&
     typeof metadata?.instanceId === "string";
+  // A pid is only meaningful on the host that produced it. On a shared volume
+  // (NFS/SMB) another machine's live lock carries a pid that means nothing
+  // locally — `processAlive` would call it stale and delete it, putting two
+  // processes on one SQLite file. A foreign hostname is therefore treated as
+  // live regardless of pid: refusing to start is recoverable, sharing the
+  // database is not.
+  const foreignHost = typeof metadata?.hostname === "string" &&
+    metadata.hostname !== "" &&
+    metadata.hostname !== hostname;
   return {
     exists: true,
     // An unreadable/foreign lock is treated as live. Silently deleting it
     // would make a malformed file a process-lock bypass.
-    live: valid ? processAlive(metadata.pid) : true,
+    live: valid ? (foreignHost || processAlive(metadata.pid)) : true,
+    foreignHost,
     lockPath: resolvedPath,
     metadata,
   };
@@ -156,7 +169,7 @@ function acquireDatabaseLock(lockPath, {
       if (error.code !== "EEXIST") throw error;
     }
 
-    const state = inspectDatabaseLock(resolvedPath, { processAlive });
+    const state = inspectDatabaseLock(resolvedPath, { processAlive, hostname });
     if (!state.exists) continue;
     if (state.live) throw new DatabaseLockedError(resolvedPath, state.metadata);
 

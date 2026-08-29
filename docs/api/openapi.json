@@ -129,14 +129,6 @@
         "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
       }
     },
-    "/auth/recover": {
-      "post": {
-        "operationId": "recoverAccount",
-        "security": [{ "clientName": [], "protocolVersion": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/Recover" },
-        "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
-      }
-    },
     "/auth/refresh": {
       "post": {
         "operationId": "refreshSession",
@@ -148,13 +140,6 @@
     "/auth/password": {
       "put": {
         "operationId": "updatePassword",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
-      }
-    },
-    "/auth/recovery-key": {
-      "put": {
-        "operationId": "rotateRecoveryKey",
         "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
         "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
       }
@@ -363,16 +348,15 @@
       "ReadyHealth": { "type": "object", "required": ["ready"], "properties": { "ready": { "type": "boolean" } }, "additionalProperties": false },
       "Error": { "type": "object", "properties": { "code": { "type": "string" }, "error": { "type": "string" }, "message": { "type": "string" }, "retryAfterSeconds": { "type": "integer" } }, "additionalProperties": true },
       "Status": { "type": "object", "required": ["ok", "protocolVersion", "minSupportedProtocolVersion", "latestAppBuild", "minimumAppBuild", "serverTime"], "properties": { "ok": { "const": true }, "protocolVersion": { "type": "integer" }, "minSupportedProtocolVersion": { "type": "integer" }, "latestAppBuild": { "type": "string" }, "minimumAppBuild": { "type": "string" }, "updateUrl": { "type": ["string", "null"] }, "updateMessage": { "type": ["string", "null"] }, "serverTime": { "type": "integer" }, "activeUsers": { "type": "integer", "minimum": 0 }, "activeRooms": { "type": "integer", "minimum": 0 }, "roomParticipants": { "type": "integer", "minimum": 0 }, "roomListeners": { "type": "integer", "minimum": 0 } }, "additionalProperties": true },
-      "AuthSession": { "type": "object", "required": ["userId", "accessToken", "refreshToken"], "properties": { "userId": { "type": "string" }, "accessToken": { "type": "string" }, "refreshToken": { "type": "string" }, "expiresIn": { "type": "integer" }, "ownershipKey": { "type": "string" }, "username": { "type": "string" }, "nickname": { "type": "string" } }, "additionalProperties": true },
+      "AuthSession": { "type": "object", "required": ["userId", "accessToken", "refreshToken"], "properties": { "userId": { "type": "string" }, "accessToken": { "type": "string" }, "refreshToken": { "type": "string" }, "expiresIn": { "type": "integer" }, "username": { "type": "string" }, "nickname": { "type": "string" } }, "additionalProperties": true },
       "Profile": { "type": "object", "required": ["userId", "username"], "properties": { "userId": { "type": "string" }, "username": { "type": "string" }, "nickname": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" }, "hasPassword": { "type": "boolean" } }, "additionalProperties": false },
       "RoomSummary": { "type": "object", "required": ["id", "name", "participantsCount", "maxParticipants", "isPrivate"], "properties": { "id": { "type": "string", "minLength": 1 }, "name": { "type": "string", "minLength": 1 }, "participantsCount": { "type": "integer", "minimum": 0 }, "maxParticipants": { "type": "integer", "minimum": 1 }, "isPrivate": { "type": "boolean" }, "hasCurrentTrack": { "type": "boolean" }, "artist": { "type": ["string", "null"] }, "trackTitle": { "type": ["string", "null"] }, "nowPlaying": { "type": "string" }, "currentTrackTitle": { "type": ["string", "null"] } }, "additionalProperties": false },
       "CatalogTrack": { "type": "object", "required": ["id", "provider", "title", "artist", "storageState", "stored"], "properties": { "id": { "type": "string" }, "provider": { "type": "string" }, "providerTrackId": { "type": "string" }, "title": { "type": "string" }, "artist": { "type": "string" }, "artworkUrl": { "type": ["string", "null"], "format": "uri" }, "durationMs": { "type": ["integer", "null"], "minimum": 0 }, "playbackCount": { "type": ["integer", "null"], "minimum": 0 }, "sourceUrl": { "type": ["string", "null"], "format": "uri" }, "storageState": { "type": "string" }, "stored": { "type": "boolean" }, "playbackUrl": { "type": ["string", "null"], "format": "uri" } }, "additionalProperties": true }
     },
     "requestBodies": {
       "JsonObject": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
-      "Signup": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "nickname", "password", "ownershipKey", "policyAccepted", "acceptedPolicyVersion"], "properties": { "username": { "type": "string" }, "nickname": { "type": "string" }, "password": { "type": "string" }, "ownershipKey": { "type": "string" }, "inviteCode": { "type": "string" }, "policyAccepted": { "const": true }, "acceptedPolicyVersion": { "type": "string" } }, "additionalProperties": false } } } },
+      "Signup": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "nickname", "password", "policyAccepted", "acceptedPolicyVersion"], "properties": { "username": { "type": "string" }, "nickname": { "type": "string" }, "password": { "type": "string" }, "policyAccepted": { "const": true }, "acceptedPolicyVersion": { "type": "string" } }, "additionalProperties": false } } } },
       "Login": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "password"], "properties": { "username": { "type": "string" }, "password": { "type": "string" } }, "additionalProperties": false } } } },
-      "Recover": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "ownershipKey", "password", "newOwnershipKey"], "properties": { "username": { "type": "string" }, "ownershipKey": { "type": "string" }, "password": { "type": "string" }, "newOwnershipKey": { "type": "string" } }, "additionalProperties": false } } } },
       "Refresh": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["refreshToken"], "properties": { "refreshToken": { "type": "string" } }, "additionalProperties": false } } } },
       "ProfileUpdate": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "nickname"], "properties": { "username": { "type": "string" }, "nickname": { "type": "string" } }, "additionalProperties": false } } } },
       "CatalogUrl": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["url"], "properties": { "url": { "type": "string", "format": "uri", "pattern": "^https://" } }, "additionalProperties": false } } } },

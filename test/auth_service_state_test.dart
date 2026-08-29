@@ -96,22 +96,6 @@ void main() {
     },
   );
 
-  test('never writes a recovery key to plaintext fallback', () async {
-    await setUsername('account_a');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (MethodCall call) async {
-          throw PlatformException(code: 'keystore_unavailable');
-        });
-
-    await expectLater(
-      AuthService.instance.importRecoveryKey('a' * 43),
-      throwsA(isA<PlatformException>()),
-    );
-
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('auth_ownership_key/account_a'), isNull);
-  });
-
   test('refresh scheduling follows the signed token expiry field', () {
     String tokenExpiringAt(DateTime expiry) {
       return base64UrlEncode(
@@ -140,7 +124,7 @@ void main() {
     );
   });
 
-  test('sends a trimmed optional invite during signup', () async {
+  test('signs up without invite or recovery fields in the payload', () async {
     ResonanseApiClient.debugPostJsonHandler =
         (
           String path,
@@ -150,8 +134,11 @@ void main() {
           required String method,
         }) async {
           expect(path, '/auth/signup');
-          expect(body['username'], 'invited_user');
-          expect(body['inviteCode'], 'one-time-invite-code');
+          expect(body['username'], 'plain_user');
+          // Invites and recovery keys were removed from the product; the client
+          // must not keep sending fields the server no longer accepts.
+          expect(body.containsKey('inviteCode'), isFalse);
+          expect(body.containsKey('ownershipKey'), isFalse);
           expect(body['policyAccepted'], isTrue);
           expect(
             body['acceptedPolicyVersion'],
@@ -162,8 +149,8 @@ void main() {
             jsonEncode(<String, dynamic>{
               'token': 'signup-token',
               'userId': 'signup-user',
-              'username': 'invited_user',
-              'nickname': 'Invited',
+              'username': 'plain_user',
+              'nickname': 'Plain',
             }),
             201,
           );
@@ -171,11 +158,10 @@ void main() {
 
     AuthService.instance.updateServerConnection(true);
     final AuthenticationResult result = await AuthService.instance.signUp(
-      'Invited_User',
-      'Invited',
+      'Plain_User',
+      'Plain',
       'correct horse battery staple',
       policyAccepted: true,
-      inviteCode: '  one-time-invite-code  ',
     );
     await AuthService.instance.synchronizePendingAccount();
 
@@ -441,126 +427,4 @@ void main() {
       AuthenticationResult.success,
     );
   });
-
-  test('validates and stores an imported recovery key securely', () async {
-    expect(await AuthService.instance.importRecoveryKey('short'), isFalse);
-    final String key = 'a' * 43;
-    await setUsername('account_a');
-    expect(await AuthService.instance.importRecoveryKey(key), isTrue);
-    expect(await AuthService.instance.recoveryKey(), key);
-    expect(secureValues['auth_ownership_key/account_a'], key);
-  });
-
-  test(
-    'recovery replaces the submitted key with the rotated server key',
-    () async {
-      const String username = 'recover_user';
-      final String oldKey = 'o' * 43;
-      final String newKey = 'n' * 43;
-      await setUsername(username);
-      expect(
-        await AuthService.instance.importRecoveryKey(
-          oldKey,
-          username: username,
-        ),
-        isTrue,
-      );
-
-      ResonanseApiClient.debugPostJsonHandler =
-          (
-            String path,
-            Map<String, dynamic> body, {
-            Map<String, String>? headers,
-            required bool skipAuth,
-            required String method,
-          }) async {
-            expect(path, '/auth/recover');
-            expect(body['ownershipKey'], oldKey);
-            expect(skipAuth, isTrue);
-            return http.Response(
-              jsonEncode(<String, dynamic>{
-                'token': 'rotated-token',
-                'userId': 'user-recovered',
-                'username': username,
-                'nickname': 'Recovered',
-                'recoveryKey': newKey,
-              }),
-              200,
-            );
-          };
-
-      expect(
-        await AuthService.instance.recover(
-          username,
-          oldKey,
-          'new secure password',
-        ),
-        AuthenticationResult.success,
-      );
-      expect(await AuthService.instance.recoveryKey(), newKey);
-      expect(secureValues['auth_ownership_key/$username'], newKey);
-      expect(AuthService.instance.takePendingRecoveryKey(), newKey);
-      expect(AuthService.instance.takePendingRecoveryKey(), isNull);
-    },
-  );
-
-  test('keeps recovery keys isolated when accounts are switched', () async {
-    final String accountAKey = 'a' * 43;
-    final String accountBKey = 'b' * 43;
-
-    expect(
-      await AuthService.instance.importRecoveryKey(
-        accountAKey,
-        username: 'Account_A',
-      ),
-      isTrue,
-    );
-    expect(
-      await AuthService.instance.recoveryKey(username: 'account_b'),
-      isNull,
-    );
-
-    expect(
-      await AuthService.instance.importRecoveryKey(
-        accountBKey,
-        username: 'account_b',
-      ),
-      isTrue,
-    );
-
-    expect(
-      await AuthService.instance.recoveryKey(username: 'account_a'),
-      accountAKey,
-    );
-    expect(
-      await AuthService.instance.recoveryKey(username: 'account_b'),
-      accountBKey,
-    );
-  });
-
-  test(
-    'logout keeps username and recovery key for an explicit login',
-    () async {
-      await setUsername('remembered_user');
-      await setNickname('Legacy');
-      expect(
-        await AuthService.instance.importRecoveryKey(
-          'a' * 43,
-          username: 'remembered_user',
-        ),
-        isTrue,
-      );
-
-      await AuthService.instance.logout();
-      await AuthService.instance.load();
-
-      expect(
-        await AuthService.instance.resumeSession(),
-        AuthenticationResult.noSession,
-      );
-      expect(AuthService.instance.isAuthenticated, isFalse);
-      expect(AuthService.instance.rememberedUsername, 'remembered_user');
-      expect(await AuthService.instance.recoveryKey(), 'a' * 43);
-    },
-  );
 }

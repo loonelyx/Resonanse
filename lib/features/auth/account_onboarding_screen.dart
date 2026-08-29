@@ -3,11 +3,10 @@ import 'package:flutter/material.dart';
 import '../../core/utils/api_config.dart';
 import '../../core/utils/auth_service.dart';
 import '../../core/utils/external_link_service.dart';
-import '../../core/utils/sensitive_clipboard_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
 
-enum AccountOnboardingMode { signUpDetails, signUpPassword, login, recovery }
+enum AccountOnboardingMode { signUpDetails, signUpPassword, login }
 
 typedef SignUpCallback =
     Future<AuthenticationResult> Function(
@@ -17,16 +16,9 @@ typedef SignUpCallback =
     );
 typedef LoginCallback =
     Future<AuthenticationResult> Function(String username, String password);
-typedef RecoveryCallback =
-    Future<AuthenticationResult> Function(
-      String username,
-      String recoveryKey,
-      String password,
-    );
-typedef PendingRecoveryKeyCallback = String? Function();
 
-/// Owns every controller used by registration, login and recovery. Switching
-/// steps therefore never destroys the username or nickname the user entered.
+/// Owns every controller used by registration and login. Switching steps
+/// therefore never destroys the username or nickname the user entered.
 class AccountOnboardingScreen extends StatefulWidget {
   const AccountOnboardingScreen({
     required this.onAuthenticated,
@@ -35,8 +27,6 @@ class AccountOnboardingScreen extends StatefulWidget {
     this.initialMessage,
     this.signUp,
     this.login,
-    this.recover,
-    this.takePendingRecoveryKey,
     super.key,
   });
 
@@ -46,8 +36,6 @@ class AccountOnboardingScreen extends StatefulWidget {
   final String? initialMessage;
   final SignUpCallback? signUp;
   final LoginCallback? login;
-  final RecoveryCallback? recover;
-  final PendingRecoveryKeyCallback? takePendingRecoveryKey;
 
   @override
   State<AccountOnboardingScreen> createState() =>
@@ -60,8 +48,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _repeatPasswordController =
       TextEditingController();
-  final TextEditingController _recoveryKeyController = TextEditingController();
-  final TextEditingController _inviteCodeController = TextEditingController();
 
   late AccountOnboardingMode _mode;
   bool _isSubmitting = false;
@@ -72,7 +58,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
   String? _nicknameError;
   String? _passwordError;
   String? _repeatPasswordError;
-  String? _recoveryError;
   String? _requestError;
 
   @override
@@ -91,8 +76,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
     _nicknameController.dispose();
     _passwordController.dispose();
     _repeatPasswordController.dispose();
-    _recoveryKeyController.dispose();
-    _inviteCodeController.dispose();
     super.dispose();
   }
 
@@ -106,7 +89,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
       _nicknameError = null;
       _passwordError = null;
       _repeatPasswordError = null;
-      _recoveryError = null;
       _requestError = null;
       if (!keepPassword) {
         _passwordController.clear();
@@ -185,7 +167,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
               _username,
               _nicknameController.text.trim(),
               _passwordController.text,
-              inviteCode: _inviteCodeController.text.trim(),
               policyAccepted: _policyAccepted,
             ));
     if (!mounted) return;
@@ -251,127 +232,12 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
     });
   }
 
-  Future<void> _submitRecovery() async {
-    final String username = _username;
-    final String recoveryKey = _recoveryKeyController.text.trim();
-    final String? usernameError = UsernameValidator.validateSync(username);
-    final String? recoveryError =
-        RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(recoveryKey)
-        ? null
-        : 'Введите код из 43 символов';
-    final bool passwordValid = _validatePasswordPair();
-    setState(() {
-      _usernameError = usernameError;
-      _recoveryError = recoveryError;
-    });
-    if (usernameError != null || recoveryError != null || !passwordValid) {
-      return;
-    }
-
-    setState(() {
-      _isSubmitting = true;
-      _requestError = null;
-    });
-    final AuthenticationResult result =
-        await (widget.recover?.call(
-              username,
-              recoveryKey,
-              _passwordController.text,
-            ) ??
-            AuthService.instance.recover(
-              username,
-              recoveryKey,
-              _passwordController.text,
-            ));
-    if (!mounted) return;
-    final String? rotatedRecoveryKey = widget.takePendingRecoveryKey != null
-        ? widget.takePendingRecoveryKey!()
-        : AuthService.instance.takePendingRecoveryKey();
-    if (rotatedRecoveryKey != null) {
-      await _showRotatedRecoveryKey(rotatedRecoveryKey);
-      if (!mounted) return;
-    }
-    if (result == AuthenticationResult.success) {
-      widget.onAuthenticated();
-      return;
-    }
-    setState(() {
-      _isSubmitting = false;
-      _requestError = _messageFor(result);
-      if (result == AuthenticationResult.invalidRecovery) {
-        _recoveryError = 'Код не подходит к этому аккаунту';
-      }
-    });
-  }
-
-  Future<void> _showRotatedRecoveryKey(String recoveryKey) {
-    return showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('Новый код восстановления'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const Text(
-              'Старый код больше не действует. Сохраните новый код сейчас — '
-              'сервер не сможет показать его повторно.',
-            ),
-            const SizedBox(height: 16),
-            SelectableText(
-              recoveryKey,
-              key: const Key('rotated_recovery_key'),
-              style: const TextStyle(fontFamily: 'monospace'),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'При копировании Android пометит код как конфиденциальный и '
-              'Resonanse очистит его из буфера через 60 секунд. Лучше сохраните '
-              'код в менеджере паролей.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton.icon(
-            onPressed: () => _copyRecoveryKey(recoveryKey),
-            icon: const Icon(Icons.copy_rounded),
-            label: const Text('Скопировать'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Я сохранил'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _copyRecoveryKey(String recoveryKey) async {
-    final bool copied = await SensitiveClipboardService.copyRecoveryKey(
-      recoveryKey,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          copied
-              ? 'Код скопирован и будет удалён из буфера через 60 секунд'
-              : 'Не удалось безопасно скопировать код',
-        ),
-      ),
-    );
-  }
-
   String _messageFor(AuthenticationResult result) {
     final String? serverMessage = AuthService.instance.lastErrorMessage;
     if (serverMessage != null && serverMessage.isNotEmpty) return serverMessage;
     switch (result) {
       case AuthenticationResult.invalidCredentials:
         return 'Неверное имя пользователя или пароль';
-      case AuthenticationResult.invalidRecovery:
-        return 'Неверное имя пользователя или код восстановления';
       case AuthenticationResult.usernameTaken:
         return 'Это имя пользователя уже занято';
       case AuthenticationResult.unavailable:
@@ -418,10 +284,8 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
                           _buildSignUpDetails()
                         else if (_mode == AccountOnboardingMode.signUpPassword)
                           _buildSignUpPassword()
-                        else if (_mode == AccountOnboardingMode.login)
-                          _buildLogin()
                         else
-                          _buildRecovery(),
+                          _buildLogin(),
                       ],
                     ),
                   ),
@@ -445,11 +309,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
         'С возвращением',
         'Войдите в свой аккаунт Resonanse',
         Icons.login_rounded,
-      ),
-      AccountOnboardingMode.recovery => (
-        'Восстановление',
-        'Используйте сохранённый код и установите новый пароль',
-        Icons.key_rounded,
       ),
     };
     return Column(
@@ -551,8 +410,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
           ? (_) {
               if (_mode == AccountOnboardingMode.signUpPassword) {
                 _submitSignUp();
-              } else if (_mode == AccountOnboardingMode.recovery) {
-                _submitRecovery();
               }
             }
           : _mode == AccountOnboardingMode.login
@@ -606,7 +463,8 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
           controller: _nicknameController,
           enabled: !_isSubmitting,
           maxLength: 30,
-          textInputAction: TextInputAction.next,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _continueSignUp(),
           onChanged: (_) {
             if (_nicknameError != null) {
               setState(() => _nicknameError = null);
@@ -616,23 +474,6 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
             labelText: 'Никнейм',
             hintText: 'Как вас будут видеть другие',
             errorText: _nicknameError,
-            counterText: '',
-          ),
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          key: const Key('auth_invite_code'),
-          controller: _inviteCodeController,
-          enabled: !_isSubmitting,
-          autocorrect: false,
-          enableSuggestions: false,
-          maxLength: 256,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => _continueSignUp(),
-          decoration: const InputDecoration(
-            labelText: 'Код приглашения',
-            hintText: 'Если его выдал администратор',
-            helperText: 'Для локального сервера может не требоваться',
             counterText: '',
           ),
         ),
@@ -720,51 +561,8 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
         TextButton(
           onPressed: _isSubmitting
               ? null
-              : () => _changeMode(AccountOnboardingMode.recovery),
-          child: const Text('Забыли пароль?'),
-        ),
-        TextButton(
-          onPressed: _isSubmitting
-              ? null
               : () => _changeMode(AccountOnboardingMode.signUpDetails),
           child: const Text('Создать новый аккаунт'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildRecovery() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _usernameField(),
-        const SizedBox(height: 16),
-        TextField(
-          key: const Key('auth_recovery_key'),
-          controller: _recoveryKeyController,
-          enabled: !_isSubmitting,
-          autocorrect: false,
-          enableSuggestions: false,
-          maxLength: 43,
-          decoration: InputDecoration(
-            labelText: 'Код восстановления',
-            hintText: '43 символа',
-            errorText: _recoveryError,
-            counterText: '',
-          ),
-        ),
-        const SizedBox(height: 16),
-        _passwordField(repeated: false),
-        const SizedBox(height: 16),
-        _passwordField(repeated: true),
-        const SizedBox(height: 24),
-        _primaryButton('Восстановить аккаунт', _submitRecovery),
-        const SizedBox(height: 10),
-        TextButton(
-          onPressed: _isSubmitting
-              ? null
-              : () => _changeMode(AccountOnboardingMode.login),
-          child: const Text('Вернуться ко входу'),
         ),
       ],
     );

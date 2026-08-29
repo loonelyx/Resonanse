@@ -507,6 +507,22 @@ async function migrateToVersion6() {
   );
 }
 
+// Recovery keys and signup invites were removed from the product. Their storage
+// is dropped so a stale ownership hash cannot authenticate anything and the
+// invite table cannot be revived by a future caller.
+//
+// `ownership_hash` is a bcrypt verifier of a credential the client no longer
+// holds, so dropping it destroys nothing recoverable. DROP COLUMN needs SQLite
+// 3.35+ and an unindexed column; both hold here. The pre-migration backup
+// created by initDatabase covers the operator regardless.
+async function migrateToVersion7() {
+  await rawRun("DROP TABLE IF EXISTS signup_invites");
+  const columns = await rawAll("PRAGMA table_info(users)");
+  if (columns.some((column) => column.name === "ownership_hash")) {
+    await rawRun("ALTER TABLE users DROP COLUMN ownership_hash");
+  }
+}
+
 // Versioned, transactional schema upgrade. Every pre-versioned database is
 // backed up before its first mutation so a failed application upgrade remains
 // recoverable without guessing the previous schema.
@@ -558,6 +574,10 @@ function initDatabase() {
           if (currentVersion < 6) {
             await migrateToVersion6();
             await rawRun("PRAGMA user_version = 6");
+          }
+          if (currentVersion < 7) {
+            await migrateToVersion7();
+            await rawRun("PRAGMA user_version = 7");
           }
           await rawRun("COMMIT");
           console.log(
@@ -1066,43 +1086,23 @@ function cleanupOldRooms(daysOld = 7) {
 function createPasswordUser({
   userId,
   tokenSecret,
-  ownershipHash,
   passwordHash,
   username,
   nickname,
   acceptedPolicyVersion = null,
-  inviteCodeHash = null,
-  inviteAt = Date.now(),
 }) {
   return withImmediateTransaction(async (connection) => {
     const now = new Date().toISOString();
-    if (inviteCodeHash) {
-      const consumed = await connectionRun(
-        connection,
-        `UPDATE signup_invites
-         SET used_count = used_count + 1
-         WHERE code_hash = ? AND disabled_at IS NULL
-           AND expires_at > ? AND used_count < max_uses`,
-        [inviteCodeHash, inviteAt],
-      );
-      if (consumed.changes !== 1) {
-        throw conflictError(
-          "SIGNUP_INVITE_INVALID",
-          "Signup invite is invalid or already used",
-        );
-      }
-    }
     const inserted = await connectionRun(
       connection,
       `INSERT INTO users (
-         user_id, token_secret, ownership_hash, password_hash,
+         user_id, token_secret, password_hash,
          username, nickname, created_at, last_login_at,
          accepted_policy_version, accepted_policy_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         userId,
         tokenSecret,
-        ownershipHash,
         passwordHash,
         username,
         nickname,
@@ -1114,49 +1114,6 @@ function createPasswordUser({
     );
     return { userId, tokenSecret, created: inserted.changes === 1 };
   });
-}
-
-function seedSignupInvites(invites) {
-  const records = Array.isArray(invites) ? invites : [];
-  return withImmediateTransaction(async (connection) => {
-    const synchronizedAt = Date.now();
-    // The environment list is the active bootstrap source of truth. Removing
-    // an unused code disables it on the next restart; used codes remain as
-    // tombstones so leaving a code in the environment never reactivates it.
-    await connectionRun(
-      connection,
-      `UPDATE signup_invites
-       SET disabled_at = ?
-       WHERE disabled_at IS NULL AND used_count < max_uses`,
-      [synchronizedAt],
-    );
-    for (const invite of records) {
-      await connectionRun(
-        connection,
-        `INSERT OR IGNORE INTO signup_invites (
-           code_hash, max_uses, used_count, created_at, expires_at, disabled_at
-         ) VALUES (?, 1, 0, ?, ?, NULL)`,
-        [invite.codeHash, invite.createdAt, invite.expiresAt],
-      );
-      await connectionRun(
-        connection,
-        `UPDATE signup_invites
-         SET disabled_at = NULL
-         WHERE code_hash = ? AND expires_at > ? AND used_count < max_uses`,
-        [invite.codeHash, synchronizedAt],
-      );
-    }
-  });
-}
-
-async function isSignupInviteAvailable(codeHash, at = Date.now()) {
-  const invite = await rawGet(
-    `SELECT 1 AS available FROM signup_invites
-     WHERE code_hash = ? AND disabled_at IS NULL
-       AND expires_at > ? AND used_count < max_uses`,
-    [codeHash, at],
-  );
-  return Boolean(invite);
 }
 
 function consumeAuthRateLimits(buckets, at = Date.now()) {
@@ -1256,7 +1213,7 @@ function updateUserLastLogin(userId) {
 function getUserAuth(userId) {
   return new Promise((resolve, reject) => {
     db.get(
-      `SELECT user_id, token_secret, ownership_hash, password_hash,
+      `SELECT user_id, token_secret, password_hash,
               username, nickname
        FROM users WHERE user_id = ?`,
       [userId],
@@ -1271,42 +1228,13 @@ function getUserAuth(userId) {
 function getUserAuthByUsername(username) {
   return new Promise((resolve, reject) => {
     db.get(
-      `SELECT user_id, token_secret, ownership_hash, password_hash,
+      `SELECT user_id, token_secret, password_hash,
               username, nickname
        FROM users WHERE username = ? COLLATE NOCASE`,
       [username],
       (err, row) => {
         if (err) reject(err);
         else resolve(row || null);
-      },
-    );
-  });
-}
-
-function recoverUserCredentials({
-  userId,
-  expectedOwnershipHash,
-  passwordHash,
-  ownershipHash,
-  tokenSecret,
-}) {
-  return new Promise((resolve, reject) => {
-    const now = new Date().toISOString();
-    db.run(
-      `UPDATE users
-       SET password_hash = ?, ownership_hash = ?, token_secret = ?, last_login_at = ?
-       WHERE user_id = ? AND ownership_hash IS ?`,
-      [
-        passwordHash,
-        ownershipHash,
-        tokenSecret,
-        now,
-        userId,
-        expectedOwnershipHash,
-      ],
-      function (err) {
-        if (err) reject(err);
-        else resolve(this.changes === 1);
       },
     );
   });
@@ -1330,36 +1258,6 @@ function updatePasswordCredentials({
         tokenSecret,
         now,
         userId,
-        expectedPasswordHash,
-        expectedTokenSecret,
-      ],
-      function (err) {
-        if (err) reject(err);
-        else resolve(this.changes === 1);
-      },
-    );
-  });
-}
-
-function updateRecoveryCredential({
-  userId,
-  expectedOwnershipHash,
-  expectedPasswordHash,
-  expectedTokenSecret,
-  ownershipHash,
-}) {
-  return new Promise((resolve, reject) => {
-    const now = new Date().toISOString();
-    db.run(
-      `UPDATE users
-       SET ownership_hash = ?, last_login_at = ?
-       WHERE user_id = ? AND ownership_hash IS ?
-         AND password_hash IS ? AND token_secret = ?`,
-      [
-        ownershipHash,
-        now,
-        userId,
-        expectedOwnershipHash,
         expectedPasswordHash,
         expectedTokenSecret,
       ],
@@ -2441,8 +2339,6 @@ module.exports = {
   deactivateActiveRoomsOnStartup,
   cleanupOldRooms,
   createPasswordUser,
-  seedSignupInvites,
-  isSignupInviteAvailable,
   consumeAuthRateLimits,
   clearAuthRateLimits,
   cleanupAuthRateLimits,
@@ -2450,9 +2346,7 @@ module.exports = {
   updateUserLastLogin,
   getUserAuth,
   getUserAuthByUsername,
-  recoverUserCredentials,
   updatePasswordCredentials,
-  updateRecoveryCredential,
   getUserProfile,
   updateUserProfile,
   resetUserSecret,

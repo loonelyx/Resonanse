@@ -1,23 +1,16 @@
 const crypto = require("crypto");
 
-const SIGNUP_MODES = new Set(["disabled", "invite", "public"]);
+// Режимы регистрации: приглашения удалены по решению владельца, остались только
+// полностью закрытая и открытая регистрация.
+//
+// ВНИМАНИЕ: раньше production запрещал режим "public" — единственным способом
+// пустить пользователей был invite. После удаления приглашений открытая
+// регистрация в production разрешена, иначе на боевом сервере невозможно
+// зарегистрироваться вообще. Защита от массовой регистрации теперь опирается
+// только на persistent rate limits ниже (3 аккаунта на identity в сутки,
+// 20 на IP в час).
+const SIGNUP_MODES = new Set(["disabled", "public"]);
 const MIN_SECRET_BYTES = 32;
-const MIN_INVITE_LENGTH = 24;
-const MAX_INVITE_LENGTH = 256;
-const DEFAULT_INVITE_TTL_DAYS = 30;
-
-function parsePositiveInteger(value, fallback, { min = 1, max = 365 } = {}) {
-  const parsed = Number.parseInt(String(value || ""), 10);
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max) return fallback;
-  return parsed;
-}
-
-function parseInviteCodes(value) {
-  return [...new Set(String(value || "")
-    .split(",")
-    .map((code) => code.trim())
-    .filter(Boolean))];
-}
 
 function resolveAuthAbuseConfig(env = process.env) {
   const production = env.NODE_ENV === "production";
@@ -28,29 +21,17 @@ function resolveAuthAbuseConfig(env = process.env) {
     env.RESONANSE_AUTH_ABUSE_SECRET ||
       (production ? "" : "resonanse-development-auth-abuse-secret-v1"),
   );
-  const inviteCodes = parseInviteCodes(env.RESONANSE_SIGNUP_INVITES);
-  const inviteTtlDays = parsePositiveInteger(
-    env.RESONANSE_SIGNUP_INVITE_TTL_DAYS,
-    DEFAULT_INVITE_TTL_DAYS,
-  );
   return {
     production,
     signupMode,
     secret,
-    inviteCodes,
-    inviteTtlDays,
   };
 }
 
 function validateAuthAbuseConfig(config) {
   if (!SIGNUP_MODES.has(config.signupMode)) {
     throw new Error(
-      "RESONANSE_SIGNUP_MODE must be disabled, invite, or public",
-    );
-  }
-  if (config.production && config.signupMode === "public") {
-    throw new Error(
-      "Public production signup is unsupported; use invite or disabled mode",
+      "RESONANSE_SIGNUP_MODE must be disabled or public",
     );
   }
   if (
@@ -60,25 +41,6 @@ function validateAuthAbuseConfig(config) {
     throw new Error(
       "RESONANSE_AUTH_ABUSE_SECRET must contain at least 32 bytes in production",
     );
-  }
-  if (config.signupMode === "invite") {
-    if (Buffer.byteLength(config.secret, "utf8") < MIN_SECRET_BYTES) {
-      throw new Error(
-        "RESONANSE_AUTH_ABUSE_SECRET must contain at least 32 bytes in invite mode",
-      );
-    }
-    if (config.inviteCodes.length === 0) {
-      throw new Error(
-        "RESONANSE_SIGNUP_INVITES must contain at least one invite in invite mode",
-      );
-    }
-    for (const code of config.inviteCodes) {
-      if (code.length < MIN_INVITE_LENGTH || code.length > MAX_INVITE_LENGTH) {
-        throw new Error(
-          `Signup invites must contain ${MIN_INVITE_LENGTH}-${MAX_INVITE_LENGTH} characters`,
-        );
-      }
-    }
   }
   return config;
 }
@@ -103,10 +65,6 @@ function requestRateLimitBuckets(operation, username, clientIp, env = process.en
     login: {
       identity: { limit: 8, windowMs: 15 * 60 * 1000 },
       ip: { limit: 100, windowMs: 15 * 60 * 1000 },
-    },
-    recovery: {
-      identity: { limit: 5, windowMs: 60 * 60 * 1000 },
-      ip: { limit: 30, windowMs: 60 * 60 * 1000 },
     },
   };
   const policy = policies[operation];
@@ -136,34 +94,11 @@ function identityRateLimitKeys(operation, username) {
   )];
 }
 
-function inviteHash(inviteCode) {
-  return keyedDigest("signup:invite", String(inviteCode || "").trim());
-}
-
-function signupInviteSeeds(at = Date.now()) {
-  const expiresAt = at + config.inviteTtlDays * 24 * 60 * 60 * 1000;
-  return config.inviteCodes.map((code) => ({
-    codeHash: inviteHash(code),
-    createdAt: at,
-    expiresAt,
-  }));
-}
-
-function signupAdmission(inviteCode) {
+function signupAdmission() {
   if (config.signupMode === "disabled") {
     return { allowed: false, code: "signup_disabled" };
   }
-  if (config.signupMode === "public") {
-    return { allowed: true, inviteHash: null };
-  }
-  const normalized = String(inviteCode || "").trim();
-  if (
-    normalized.length < MIN_INVITE_LENGTH ||
-    normalized.length > MAX_INVITE_LENGTH
-  ) {
-    return { allowed: false, code: "signup_invite_required" };
-  }
-  return { allowed: true, inviteHash: inviteHash(normalized) };
+  return { allowed: true };
 }
 
 module.exports = {
@@ -173,7 +108,5 @@ module.exports = {
   keyedDigest,
   requestRateLimitBuckets,
   identityRateLimitKeys,
-  inviteHash,
-  signupInviteSeeds,
   signupAdmission,
 };

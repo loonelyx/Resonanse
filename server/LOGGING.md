@@ -13,8 +13,8 @@ common private device paths are removed before output.
 
 Production policy:
 
-- do not log chat text, passwords, recovery keys, access/refresh tokens,
-  invite codes, upload/media tickets or full request bodies;
+- do not log chat text, passwords, access/refresh tokens, upload/media tickets
+  or full request bodies;
 - keep application logs for 14 days by default and security/audit events for at
   most 30 days unless a documented incident requires a legal hold;
 - restrict read access to the service operator and incident responders;

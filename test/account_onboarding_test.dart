@@ -8,8 +8,6 @@ void main() {
     WidgetTester tester, {
     AccountOnboardingMode mode = AccountOnboardingMode.signUpDetails,
     SignUpCallback? signUp,
-    RecoveryCallback? recover,
-    PendingRecoveryKeyCallback? takePendingRecoveryKey,
     VoidCallback? onAuthenticated,
   }) async {
     await tester.pumpWidget(
@@ -18,8 +16,6 @@ void main() {
           initialMode: mode,
           onAuthenticated: onAuthenticated ?? () {},
           signUp: signUp,
-          recover: recover,
-          takePendingRecoveryKey: takePendingRecoveryKey,
         ),
       ),
     );
@@ -57,6 +53,7 @@ void main() {
     await enterSignUpDetails(tester);
 
     expect(find.text('Придумайте пароль'), findsOneWidget);
+    // Invite codes were removed from the product entirely.
     expect(find.byKey(const Key('auth_invite_code')), findsNothing);
     expect(find.byKey(const Key('auth_password')), findsOneWidget);
     expect(find.byKey(const Key('auth_password_repeat')), findsOneWidget);
@@ -117,7 +114,7 @@ void main() {
           return AuthenticationResult.success;
         },
       );
-      expect(find.byKey(const Key('auth_invite_code')), findsOneWidget);
+      expect(find.byKey(const Key('auth_invite_code')), findsNothing);
       await enterSignUpDetails(tester);
       await tester.enterText(find.byKey(const Key('auth_password')), 'short-7');
       await tester.enterText(
@@ -230,56 +227,5 @@ void main() {
           .text,
       'Музыкант',
     );
-  });
-
-  testWidgets('recovery shows the rotated key before opening the account', (
-    WidgetTester tester,
-  ) async {
-    bool authenticated = false;
-    int pendingKeyReads = 0;
-    final String rotatedKey = 'n' * 43;
-    await pumpOnboarding(
-      tester,
-      mode: AccountOnboardingMode.recovery,
-      recover: (String username, String recoveryKey, String password) async =>
-          AuthenticationResult.success,
-      takePendingRecoveryKey: () {
-        pendingKeyReads += 1;
-        return rotatedKey;
-      },
-      onAuthenticated: () => authenticated = true,
-    );
-
-    await tester.enterText(
-      find.byKey(const Key('auth_username')),
-      'recover_user',
-    );
-    await tester.enterText(
-      find.byKey(const Key('auth_recovery_key')),
-      'o' * 43,
-    );
-    await tester.enterText(
-      find.byKey(const Key('auth_password')),
-      'new secure password',
-    );
-    await tester.enterText(
-      find.byKey(const Key('auth_password_repeat')),
-      'new secure password',
-    );
-    await tester.ensureVisible(find.text('Восстановить аккаунт'));
-    await tester.tap(find.text('Восстановить аккаунт'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(pendingKeyReads, 1);
-    expect(authenticated, isFalse);
-    expect(find.text('Новый код восстановления'), findsOneWidget);
-    expect(find.byKey(const Key('rotated_recovery_key')), findsOneWidget);
-    expect(find.text(rotatedKey), findsOneWidget);
-
-    await tester.tap(find.text('Я сохранил'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(authenticated, isTrue);
   });
 }

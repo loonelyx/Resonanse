@@ -7,6 +7,7 @@ const {
   DatabaseLockedError,
   acquireDatabaseLock,
   inspectDatabaseLock,
+  readLockMetadata,
 } = require("../database_lock");
 
 describe("database process lock", () => {
@@ -57,8 +58,10 @@ describe("database process lock", () => {
       startedAt: "2026-01-01T00:00:00.000Z",
       instanceId: "stale-instance",
     }));
+    // Same host as the recorded owner: a dead pid here really is stale.
     const replacement = acquireDatabaseLock(lockPath, {
       processAlive: () => false,
+      hostname: "stale-host",
     });
     expect(replacement.metadata.instanceId).not.toBe("stale-instance");
     expect(fs.readdirSync(tempDirectory).filter((name) => name.includes(".stale-")))
@@ -68,6 +71,37 @@ describe("database process lock", () => {
     fs.writeFileSync(lockPath, "not-json");
     expect(() => acquireDatabaseLock(lockPath, { processAlive: () => false }))
       .toThrow(DatabaseLockedError);
+  });
+
+  // On a shared volume another machine's pid means nothing locally. Trusting
+  // processAlive there would delete a live lock and put two servers on one
+  // SQLite file.
+  test("treats a lock owned by another host as live even when the pid looks dead", () => {
+    fs.writeFileSync(lockPath, JSON.stringify({
+      format: "resonanse-database-lock",
+      version: 1,
+      pid: 4242,
+      hostname: "other-machine",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      instanceId: "remote-instance",
+    }));
+
+    expect(
+      inspectDatabaseLock(lockPath, {
+        processAlive: () => false,
+        hostname: "this-machine",
+      }),
+    ).toMatchObject({ exists: true, live: true, foreignHost: true });
+
+    expect(() => acquireDatabaseLock(lockPath, {
+      processAlive: () => false,
+      hostname: "this-machine",
+    })).toThrow(DatabaseLockedError);
+
+    // The foreign lock must survive the refused acquisition.
+    expect(readLockMetadata(lockPath)).toMatchObject({
+      instanceId: "remote-instance",
+    });
   });
 
   test("uses restrictive POSIX permissions when requested", () => {

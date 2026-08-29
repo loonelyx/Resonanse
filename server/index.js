@@ -307,10 +307,6 @@ function sendBoundedMedia(req, res, {
   return res.sendFile(filePath);
 }
 
-function generateRecoveryKey() {
-  return crypto.randomBytes(32).toString("base64url");
-}
-
 function enqueueRoomOperation(roomId, operation) {
   const previous = roomOperationChains.get(roomId) || Promise.resolve();
   const current = previous.then(operation, operation);
@@ -541,7 +537,7 @@ function createRoomState(roomId, dbRoom) {
       userNicknames: {},
       userUsernames: {},
       // The creator owns the initial control plane even before their socket
-      // joins. Otherwise the first invited/public user to connect could claim
+      // joins. Otherwise the first user to connect could claim
       // leader-only play/upload/close commands.
       leaderId: dbRoom?.leader_id || dbRoom?.owner_id || null,
       currentTrack: null,
@@ -1578,9 +1574,8 @@ app.get("/status", asyncHandler(async (req, res) => {
 // POST /auth/signup — атомарно создаёт аккаунт и профиль.
 app.post("/auth/signup", security.authLimiter, async (req, res) => {
   const username = String(req.body?.username || "").trim().toLowerCase();
-  const nickname = String(req.body?.nickname || "").trim();
+  let nickname = String(req.body?.nickname || "").trim();
   const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const ownershipKey = String(req.body?.ownershipKey || "");
   if (!GOVERNANCE_PUBLISHED) {
     return res.status(503).json({
       code: "governance_unavailable",
@@ -1600,14 +1595,11 @@ app.post("/auth/signup", security.authLimiter, async (req, res) => {
       policyVersion: CURRENT_POLICY_VERSION,
     });
   }
-  const signupAdmission = authAbuse.signupAdmission(req.body?.inviteCode);
+  const signupAdmission = authAbuse.signupAdmission();
   if (!signupAdmission.allowed) {
-    const inviteRequired = signupAdmission.code === "signup_invite_required";
-    return res.status(inviteRequired ? 403 : 503).json({
+    return res.status(503).json({
       code: signupAdmission.code,
-      error: inviteRequired
-        ? "Требуется действительное приглашение"
-        : "Регистрация временно закрыта",
+      error: "Регистрация временно закрыта",
     });
   }
   const usernameCheck = validation.validateUsername(username);
@@ -1615,14 +1607,13 @@ app.post("/auth/signup", security.authLimiter, async (req, res) => {
   const passwordCheck = security.validateAccountPassword(password);
   if (!usernameCheck.valid) return res.status(400).json({ error: usernameCheck.error });
   if (!nicknameCheck.valid) return res.status(400).json({ error: nicknameCheck.error });
+  // Персистится очищенная форма: сырое имя больше нигде не используется.
+  nickname = nicknameCheck.cleaned;
   if (!passwordCheck.valid) {
     return res.status(400).json({
       code: passwordCheck.code,
       error: passwordCheck.error,
     });
-  }
-  if (ownershipKey.length < 32 || ownershipKey.length > 256) {
-    return res.status(400).json({ error: "Некорректный ключ восстановления" });
   }
 
   try {
@@ -1632,30 +1623,16 @@ app.post("/auth/signup", security.authLimiter, async (req, res) => {
       "signup",
       username,
     ))) return;
-    if (
-      signupAdmission.inviteHash &&
-      !(await db.isSignupInviteAvailable(signupAdmission.inviteHash))
-    ) {
-      return res.status(403).json({
-        code: "signup_invite_required",
-        error: "Требуется действительное приглашение",
-      });
-    }
     const userId = `user_${crypto.randomUUID()}`;
     const tokenSecret = auth.generateUserSecret();
-    // Two bcrypt jobs per request are intentionally serialized so one signup
-    // cannot occupy multiple libuv worker threads at once.
     const passwordHash = await security.hashAccountPassword(password);
-    const ownershipHash = await security.hashPassword(ownershipKey);
     await db.createPasswordUser({
       userId,
       tokenSecret,
-      ownershipHash,
       passwordHash,
       username,
       nickname,
       acceptedPolicyVersion,
-      inviteCodeHash: signupAdmission.inviteHash,
     });
     const token = auth.createToken(userId, tokenSecret);
     log("AUTH signup", `user=${userId}`);
@@ -1667,12 +1644,6 @@ app.post("/auth/signup", security.authLimiter, async (req, res) => {
       hasPassword: true,
     });
   } catch (err) {
-    if (err.code === "SIGNUP_INVITE_INVALID") {
-      return res.status(403).json({
-        code: "signup_invite_required",
-        error: "Требуется действительное приглашение",
-      });
-    }
     if (String(err.code) === "SQLITE_CONSTRAINT") {
       return res.status(409).json({
         code: "username_taken",
@@ -1688,7 +1659,6 @@ app.post("/auth/signup", security.authLimiter, async (req, res) => {
 app.post("/auth/login", security.authLimiter, async (req, res) => {
   const username = String(req.body?.username || "").trim().toLowerCase();
   const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const ownershipKey = String(req.body?.ownershipKey || "");
 
   try {
     if (!(await enforcePersistentAuthRateLimit(
@@ -1723,13 +1693,6 @@ app.post("/auth/login", security.authLimiter, async (req, res) => {
       authAbuse.identityRateLimitKeys("login", username),
     );
 
-    let ownershipKeyAccepted = false;
-    if (ownershipKey && user.ownership_hash) {
-      ownershipKeyAccepted = await security.verifyPassword(
-        ownershipKey,
-        user.ownership_hash,
-      );
-    }
     await db.updateUserLastLogin(user.user_id);
     const token = auth.createToken(user.user_id, user.token_secret);
     log("AUTH login", `user=${user.user_id}`);
@@ -1739,89 +1702,10 @@ app.post("/auth/login", security.authLimiter, async (req, res) => {
       username: user.username,
       nickname: user.nickname,
       hasPassword: true,
-      ownershipKeyAccepted,
     });
   } catch (err) {
     log("ERROR auth login", err.message);
     return res.status(500).json({ error: "Ошибка входа" });
-  }
-});
-
-// POST /auth/recover — восстановление по username + recovery key. Успешный
-// запрос атомарно заменяет пароль, recovery key и token secret.
-app.post("/auth/recover", security.authLimiter, async (req, res) => {
-  const username = String(req.body?.username || "").trim().toLowerCase();
-  const ownershipKey = String(req.body?.ownershipKey || "");
-  const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const usernameCheck = validation.validateUsername(username);
-  const passwordCheck = security.validateAccountPassword(password);
-  if (!usernameCheck.valid || ownershipKey.length < 32 || ownershipKey.length > 256) {
-    return res.status(400).json({ error: "Некорректные данные восстановления" });
-  }
-  if (!passwordCheck.valid) {
-    return res.status(400).json({
-      code: passwordCheck.code,
-      error: passwordCheck.error,
-    });
-  }
-
-  try {
-    if (!(await enforcePersistentAuthRateLimit(
-      req,
-      res,
-      "recovery",
-      username,
-    ))) return;
-    const user = await db.getUserAuthByUsername(username);
-    const ownershipValid = user?.ownership_hash
-      ? await security.verifyPassword(ownershipKey, user.ownership_hash)
-      : await security.verifyPassword(ownershipKey || "invalid", DUMMY_PASSWORD_HASH);
-    if (!user || !ownershipValid) {
-      return res.status(401).json({
-        code: "invalid_recovery",
-        error: "Неверное имя пользователя или код восстановления",
-      });
-    }
-
-
-    await db.clearAuthRateLimits(
-      authAbuse.identityRateLimitKeys("recovery", username),
-    );
-
-    const recoveryKey = generateRecoveryKey();
-    const tokenSecret = auth.generateUserSecret();
-    const [passwordHash, ownershipHash] = await Promise.all([
-      security.hashAccountPassword(password),
-      security.hashPassword(recoveryKey),
-    ]);
-    const recovered = await db.recoverUserCredentials({
-      userId: user.user_id,
-      expectedOwnershipHash: user.ownership_hash,
-      passwordHash,
-      ownershipHash,
-      tokenSecret,
-    });
-    if (!recovered) {
-      return res.status(409).json({
-        code: "recovery_already_used",
-        error: "Код восстановления уже был использован. Введите новый код.",
-      });
-    }
-    revokeUserWsTickets(user.user_id);
-    revokeUserWebSockets(user.user_id, "account_recovered");
-    const token = auth.createToken(user.user_id, tokenSecret);
-    log("AUTH recovered", `user=${user.user_id}`);
-    return res.json({
-      token,
-      userId: user.user_id,
-      username: user.username,
-      nickname: user.nickname,
-      hasPassword: true,
-      recoveryKey,
-    });
-  } catch (err) {
-    log("ERROR auth recover", err.message);
-    return res.status(500).json({ error: "Ошибка восстановления" });
   }
 });
 
@@ -1858,6 +1742,18 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
     return res.json({ token });
   }
 
+  // Абсолютный предел сессии считается от первичного входа, а не от последнего
+  // refresh. Иначе украденный токен продлевался бы бесконечно, а отозвать его
+  // можно было только сбросом token_secret — то есть разлогином со всех
+  // устройств пользователя сразу.
+  if (auth.isSessionExpired(result.issuedAt)) {
+    log("AUTH refresh rejected", `user=${result.userId} reason=session_max_age`);
+    return res.status(401).json({
+      code: "session_expired",
+      error: "Срок сессии истёк, войдите заново",
+    });
+  }
+
   // Полная верификация для обновления
   try {
     const userSecret = await db.getUserSecret(result.userId);
@@ -1865,7 +1761,9 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
       return res.status(401).json({ error: "Пользователь не найден" });
     }
 
-    const newToken = auth.createToken(result.userId, userSecret);
+    const newToken = auth.createToken(result.userId, userSecret, undefined, {
+      issuedAt: result.issuedAt,
+    });
     await db.updateUserLastLogin(result.userId);
     log("AUTH refresh", `user=${result.userId}`);
 
@@ -1957,47 +1855,6 @@ app.put("/auth/password", requireAuth, security.authLimiter, async (req, res) =>
   }
 });
 
-app.put("/auth/recovery-key", requireAuth, security.authLimiter, async (req, res) => {
-  const currentPassword = typeof req.body?.currentPassword === "string"
-    ? req.body.currentPassword
-    : "";
-  if (currentPassword.length < 1 || currentPassword.length > 128) {
-    return res.status(400).json({ error: "Введите текущий пароль" });
-  }
-
-  try {
-    const userId = req.authenticatedUserId;
-    const user = await db.getUserAuth(userId);
-    if (!user) return res.status(404).json({ error: "Пользователь не найден" });
-    if (!user.password_hash ||
-        !(await security.verifyAccountPassword(currentPassword, user.password_hash))) {
-      return res.status(401).json({ error: "Неверный текущий пароль" });
-    }
-
-    const recoveryKey = generateRecoveryKey();
-    const ownershipHash = await security.hashPassword(recoveryKey);
-    const updated = await db.updateRecoveryCredential({
-      userId,
-      expectedOwnershipHash: user.ownership_hash,
-      expectedPasswordHash: user.password_hash,
-      expectedTokenSecret: user.token_secret,
-      ownershipHash,
-    });
-    if (!updated) {
-      return res.status(409).json({
-        code: "credentials_changed",
-        error: "Учётные данные уже изменились. Войдите снова.",
-      });
-    }
-
-    log("AUTH recovery key rotated", `user=${userId}`);
-    return res.json({ userId, recoveryKey });
-  } catch (err) {
-    log("ERROR auth recovery key", err.message);
-    return res.status(500).json({ error: "Ошибка обновления кода восстановления" });
-  }
-});
-
 app.post("/auth/ws-ticket", requireAuth, security.authLimiter, (req, res) => {
   const ticket = crypto.randomBytes(32).toString("base64url");
   wsTickets.set(ticket, { userId: req.authenticatedUserId, createdAt: Date.now() });
@@ -2021,7 +1878,6 @@ app.post("/auth/logout", requireAuth, security.authLimiter, async (req, res) => 
 
 app.delete("/account", requireAuth, security.authLimiter, async (req, res) => {
   const userId = req.authenticatedUserId;
-  const ownershipKey = String(req.body?.ownershipKey || "");
   const password = typeof req.body?.password === "string" ? req.body.password : "";
 
   try {
@@ -2029,12 +1885,8 @@ app.delete("/account", requireAuth, security.authLimiter, async (req, res) => {
     const passwordValid = user?.password_hash && password
       ? await security.verifyAccountPassword(password, user.password_hash)
       : false;
-    const ownershipValid = user?.ownership_hash &&
-      ownershipKey.length >= 32 && ownershipKey.length <= 256
-      ? await security.verifyPassword(ownershipKey, user.ownership_hash)
-      : false;
-    if (!passwordValid && !ownershipValid) {
-      return res.status(401).json({ error: "Неверный пароль или код восстановления" });
+    if (!passwordValid) {
+      return res.status(401).json({ error: "Неверный пароль" });
     }
 
     for (const [roomId, room] of Object.entries(rooms)) {
@@ -2221,11 +2073,14 @@ app.get("/profile", requireAuth, asyncHandler(async (req, res) => {
 
 app.put("/profile", requireAuth, security.authLimiter, async (req, res) => {
   const username = String(req.body?.username || "").trim().toLowerCase();
-  const nickname = String(req.body?.nickname || "").trim();
+  const rawNickname = String(req.body?.nickname || "").trim();
   const userCheck = validation.validateUsername(username);
-  const nickCheck = nickname ? validation.validateNickname(nickname) : { valid: true };
+  const nickCheck = rawNickname
+    ? validation.validateNickname(rawNickname)
+    : { valid: true, cleaned: "" };
   if (!userCheck.valid) return res.status(400).json({ error: userCheck.error });
   if (!nickCheck.valid) return res.status(400).json({ error: nickCheck.error });
+  const nickname = nickCheck.cleaned ?? "";
   try {
     await db.updateUserProfile(req.authenticatedUserId, username, nickname);
     return res.json({ userId: req.authenticatedUserId, username, nickname });
@@ -2422,8 +2277,10 @@ app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => 
   }
 
   const roomId = `room_${crypto.randomUUID()}`;
+  // Очищенная форма из валидатора, а не сырой ввод: bidi/control символы в
+  // названии комнаты видны каждому участнику.
   const roomName = requestedName
-    ? requestedName.slice(0, 80)
+    ? roomNameValidation.cleaned.slice(0, 80)
     : `Комната ${roomId}`;
 
   try {
@@ -2712,6 +2569,10 @@ async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
           type: "error",
           message: nicknameValidation.error,
         });
+      // Строки, сохранённые до добавления чистки, всё ещё содержат bidi/control
+      // символы. Комната раздаёт этот никнейм всем участникам, поэтому он
+      // чистится и на чтении, а не только на записи.
+      nickname = nicknameValidation.cleaned;
     }
 
     let existingRoomId;
@@ -3181,7 +3042,9 @@ async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
     if (!userId) return;
     const profile = await db.getUserProfile(userId);
     const username = profile?.username || "";
-    const nickname = profile?.nickname || "";
+    // Как и на join: чистим на чтении, чтобы никнейм, записанный до добавления
+    // проверки, не разошёлся по комнате в исходном виде.
+    const nickname = validation.stripUnsafeDisplayChars(profile?.nickname || "");
     if (username) room.userUsernames[userId] = username;
     room.userNicknames[userId] = nickname;
     log("WS profileUpdate", `room=${state.roomId} user=${userId}`);
@@ -3231,7 +3094,6 @@ async function startServer({
     await db.initDatabase();
     databaseStarted = true;
     log("Database initialized");
-    await db.seedSignupInvites(authAbuse.signupInviteSeeds());
     await db.cleanupAuthRateLimits();
     await db.cleanupAbuseReports();
     cleanupOrphanedUploads();

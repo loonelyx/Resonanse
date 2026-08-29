@@ -11,9 +11,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.view.Display
 import android.view.View
@@ -32,7 +29,6 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 
 class MainActivity : AudioServiceActivity() {
     private val secureStorageAlias = "resonanse_secure_storage_v1"
@@ -40,8 +36,6 @@ class MainActivity : AudioServiceActivity() {
     private val audioPickerRequestCode = 41044
     private val maxAudioFileBytes = 50L * 1024L * 1024L
     private val maxEmbeddedArtworkBytes = 8 * 1024 * 1024
-    private val clipboardHandler = Handler(Looper.getMainLooper())
-    private var sensitiveClipboardGeneration = 0L
     private var pendingAudioPickerResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -133,30 +127,6 @@ class MainActivity : AudioServiceActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(Intent.createChooser(shareIntent, title))
-                result.success(true)
-            } catch (_: Exception) {
-                result.success(false)
-            }
-        }
-
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "com.resonanse.app/sensitive_clipboard",
-        ).setMethodCallHandler { call, result ->
-            if (call.method != "copyRecoveryKey") {
-                result.notImplemented()
-                return@setMethodCallHandler
-            }
-            val text = call.argument<String>("text")?.trim()
-            val clearAfterSeconds = call.argument<Int>("clearAfterSeconds")
-                ?.coerceIn(15, 300)
-                ?: 60
-            if (text == null || !Regex("^[A-Za-z0-9_-]{43}$").matches(text)) {
-                result.success(false)
-                return@setMethodCallHandler
-            }
-            try {
-                copySensitiveRecoveryKey(text, clearAfterSeconds)
                 result.success(true)
             } catch (_: Exception) {
                 result.success(false)
@@ -536,45 +506,6 @@ class MainActivity : AudioServiceActivity() {
             Charsets.UTF_8,
         )
     }
-
-    private fun copySensitiveRecoveryKey(text: String, clearAfterSeconds: Int) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("Resonanse recovery key", text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean("android.content.extra.IS_SENSITIVE", true)
-            }
-        }
-        clipboard.setPrimaryClip(clip)
-
-        sensitiveClipboardGeneration += 1
-        val generation = sensitiveClipboardGeneration
-        val expectedFingerprint = clipboardFingerprint(text)
-        clipboardHandler.postDelayed(
-            {
-                if (generation != sensitiveClipboardGeneration || !clipboard.hasPrimaryClip()) {
-                    return@postDelayed
-                }
-                val currentText = clipboard.primaryClip
-                    ?.getItemAt(0)
-                    ?.coerceToText(this)
-                    ?.toString()
-                    ?: return@postDelayed
-                if (!MessageDigest.isEqual(expectedFingerprint, clipboardFingerprint(currentText))) {
-                    return@postDelayed
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    clipboard.clearPrimaryClip()
-                } else {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-                }
-            },
-            clearAfterSeconds * 1000L,
-        )
-    }
-
-    private fun clipboardFingerprint(value: String): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

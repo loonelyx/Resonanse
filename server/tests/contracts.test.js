@@ -41,8 +41,6 @@ describe("published protocol contracts", () => {
       "/auth/login",
       "/auth/logout",
       "/auth/password",
-      "/auth/recover",
-      "/auth/recovery-key",
       "/auth/refresh",
       "/auth/signup",
       "/auth/ws-ticket",

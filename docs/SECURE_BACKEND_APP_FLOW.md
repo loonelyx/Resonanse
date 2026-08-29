@@ -55,9 +55,10 @@ The VPS should accept traffic only from the proxy/WAF.
   Online backup использует SQLite Backup API; checksum/integrity/FK/schema и
   offline media bundle/restore проверяются CLI и regression tests. Runbook:
   `server/BACKUP_RESTORE.md`.
-- Production public signup запрещён. `invite` mode принимает только one-time
-  HMAC-stored code; login/recovery/signup ограничиваются persistent SQLite
-  buckets по keyed username/IP digest до запуска bcrypt.
+- Signup mode — `public` или `disabled` (production default `disabled`). Коды
+  приглашений удалены из продукта, поэтому единственная защита от массовой
+  регистрации — persistent SQLite buckets по keyed username/IP digest,
+  применяемые до запуска bcrypt.
 
 ## Important note about `RESONANSE_EDGE_SECRET`
 
@@ -75,10 +76,10 @@ If direct app requests include this secret, it can be extracted from APK/IPA.
   обязательно при `NODE_ENV=production`. CORS не аутентифицирует native clients.
 - `RESONANSE_PUBLIC_BASE_URL` — canonical HTTPS media origin; обязателен в production.
 - `RESONANSE_AUTH_ABUSE_SECRET` — отдельный HMAC secret минимум 32 bytes для
-  persistent auth buckets и invite hashes; обязателен в production.
-- `RESONANSE_SIGNUP_MODE` — production `disabled` или `invite`; значение
-  `public` в production отклоняется при startup. В invite mode обязательны
-  `RESONANSE_SIGNUP_INVITES` с one-time codes длиной не менее 24 символов.
+  persistent auth buckets; обязателен в production.
+- `RESONANSE_SIGNUP_MODE` — `disabled` или `public`; production default —
+  `disabled`. Открывать регистрацию в production можно только осознанно: кроме
+  persistent rate limits других барьеров больше нет.
 - Поддерживается один production reverse proxy: `TRUST_PROXY_HOPS=1`, backend
   bindится только на private/loopback address (default `127.0.0.1`). Proxy обязан
   overwrite-ить XFF одним IP и выставлять HTTPS proto; backend отклоняет appended

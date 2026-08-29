@@ -140,7 +140,10 @@ class LocalAuthStore {
   static Future<void> _mutationQueue = Future<void>.value();
 
   static String _passwordKey(String localId) => 'auth_local_password/$localId';
-  static String _inviteKey(String localId) => 'auth_local_invite/$localId';
+  // Invite codes were removed from the product. The key is kept only so
+  // `delete()` clears whatever an older build stored on this device.
+  static String _legacyInviteKey(String localId) =>
+      'auth_local_invite/$localId';
 
   static Future<List<LocalAuthAccount>> all() async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
@@ -352,24 +355,6 @@ class LocalAuthStore {
   static Future<void> writePassword(String localId, String password) =>
       SecureStorage.write(_passwordKey(localId), password);
 
-  static Future<void> writeInviteCode(
-    String localId,
-    String? inviteCode,
-  ) async {
-    final String cleaned = inviteCode?.trim() ?? '';
-    if (cleaned.isEmpty) {
-      await _safeDeleteSecret(_inviteKey(localId));
-    } else {
-      await SecureStorage.write(_inviteKey(localId), cleaned);
-    }
-  }
-
-  static Future<String?> readInviteCode(String localId) =>
-      SecureStorage.read(_inviteKey(localId));
-
-  static Future<void> clearInviteCode(String localId) =>
-      _safeDeleteSecret(_inviteKey(localId));
-
   static Future<void> delete(String localId) => _mutate(() async {
     final List<LocalAuthAccount> accounts = (await all())
         .where((LocalAuthAccount account) => account.localId != localId)
@@ -385,7 +370,7 @@ class LocalAuthStore {
       await prefs.remove(_activeAccountKey);
     }
     await _safeDeleteSecret(_passwordKey(localId));
-    await _safeDeleteSecret(_inviteKey(localId));
+    await _safeDeleteSecret(_legacyInviteKey(localId));
   });
 
   static Future<T> _mutate<T>(Future<T> Function() operation) async {

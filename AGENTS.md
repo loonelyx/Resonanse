@@ -5,13 +5,13 @@
 ```bash
 # Flutter
 flutter analyze          # Проверка кода
-flutter test             # Запуск всех тестов (304 теста, 49 файлов на 2026-08-28)
+flutter test             # Запуск всех тестов (295 тестов, 49 файлов на 2026-08-29)
 flutter test --coverage  # Полный Flutter coverage
 
 # Server
 cd server
 npm run lint             # ESLint
-npm test -- --runInBand  # Запуск всех тестов (203 теста, 26 suites на 2026-08-28)
+npm test -- --runInBand  # Запуск всех тестов (221 тест, 26 suites на 2026-08-29)
 npm run licenses:report  # Machine-readable Node license inventory
 npm run release:gate     # Strict gate: PENDING должен падать
 RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate
@@ -47,14 +47,14 @@ lib/
 │   └── utils/              # API клиент, auth, конфигурация
 ├── features/
 │   ├── library/            # Локальная музыкальная библиотека
-│   ├── auth/               # Регистрация, вход, recovery
+│   ├── auth/               # Регистрация и вход
 │   ├── profile/            # Профиль пользователя
 │   └── rooms/              # Комнаты, чат, синхронизация
 └── shared/widgets/         # UI-компоненты
 server/
 ├── index.js              # HTTP API + WebSocket
 ├── auth.js               # HMAC-SHA256 аутентификация
-├── auth_abuse.js         # Persistent auth limits и signup invite policy
+├── auth_abuse.js         # Persistent auth limits и signup mode policy
 ├── security.js           # bcrypt, rate limiting
 ├── sync.js               # RTT, синхронизация позиции
 ├── media_probe.js        # Bounded FFprobe-проверка room uploads
@@ -97,8 +97,8 @@ server/
   и никогда не передавать client-provided CLI arguments/cookies/config
 - **Production:** обязательны `RESONANSE_ALLOWED_ORIGINS`, `RESONANSE_EDGE_SECRET`
   HTTPS `RESONANSE_PUBLIC_BASE_URL`, `RESONANSE_AUTH_ABUSE_SECRET`,
-  `RESONANSE_MODERATION_TOKEN`, `RESONANSE_POLICY_VERSION` и signup mode
-  `disabled`/`invite`
+  `RESONANSE_MODERATION_TOKEN`, `RESONANSE_POLICY_VERSION` и осознанный выбор
+  signup mode (`disabled` или `public`)
 - Не считать CORS, client/protocol headers или скрытый домен самостоятельной
   аутентификацией
 - Не копировать live `.db` обычным copy: использовать SQLite backup CLI. Полный
@@ -108,10 +108,14 @@ server/
   владельцем, но не имеют статуса legal/governance `APPROVED`
 - Strict release gate намеренно падает при `PENDING`; owner-risk mode допустим
   только с explicit env и `docs/release/OWNER_RISK_ACCEPTANCE.json`
-- Production schema — v6; единственный источник версии —
+- Production schema — v7; единственный источник версии —
   `server/schema_version.js`, его импортируют и `database.js`, и
   `scripts/sqlite-admin.js`. Не дублировать константу: расхождение ломает все
   три backup/restore-команды и не ловится CI без `tests/sqlite_admin_cli.test.js`
+- Коды восстановления и приглашений удалены из продукта. Не возвращать
+  `/auth/recover`, `/auth/recovery-key`, `ownershipKey`, `inviteCode` и
+  `signup_invites`: миграция v7 дропает их хранение, единственный способ
+  восстановить доступ — пароль аккаунта
 - Постоянный Android key хранится вне repo; порядок, fingerprint и backup caveat:
   `docs/release/ANDROID_SIGNING.md`. Никогда не заменять ключ между обновлениями
 - До direct APK release обязательны real-device soak, live operations drill,

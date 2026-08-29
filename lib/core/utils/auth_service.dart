@@ -21,8 +21,10 @@ class AuthService extends ChangeNotifier {
 
   static const String _tokenKey = 'auth_token';
   static const String _userIdKey = 'auth_user_id';
-  // Legacy unscoped key. New recovery credentials are stored per account.
-  static const String _ownershipKey = 'auth_ownership_key';
+  // Legacy per-account recovery credential. Recovery keys were removed from the
+  // product; the key prefix is kept only so `load()` can delete whatever an
+  // older build left in secure storage.
+  static const String _legacyOwnershipKey = 'auth_ownership_key';
   static const String currentPolicyVersion = '2026-08-03';
 
   String? _token;
@@ -30,7 +32,6 @@ class AuthService extends ChangeNotifier {
   LocalAuthAccount? _localAccount;
   String? _rememberedUsername;
   String? _lastErrorMessage;
-  String? _pendingRecoveryKey;
   bool _secureStorageAvailable = true;
   bool _serverConnected = false;
   bool _sessionActive = false;
@@ -57,15 +58,9 @@ class AuthService extends ChangeNotifier {
   LocalAccountSyncState? get syncState => _localAccount?.syncState;
 
   /// Human-readable reason the last server sync for this account failed, or
-  /// null when the account is in sync. Surfaced in the profile UI: a failed
-  /// server-side registration or password change is otherwise invisible.
+  /// null when the account is in sync. Only shown for a conflict the user must
+  /// resolve; a pending sync retries itself and needs no attention.
   String? get syncError => _localAccount?.syncError;
-
-  /// True when the account exists locally but the server does not know it yet,
-  /// or knows it under different credentials.
-  bool get hasUnsyncedAccount =>
-      _localAccount != null &&
-      _localAccount!.syncState != LocalAccountSyncState.synced;
 
   bool get hasLocalAccount => _localAccount != null;
 
@@ -75,12 +70,6 @@ class AuthService extends ChangeNotifier {
   }
 
   Future<void> synchronizePendingAccount() => _flushPendingSync();
-
-  String? takePendingRecoveryKey() {
-    final String? key = _pendingRecoveryKey;
-    _pendingRecoveryKey = null;
-    return key;
-  }
 
   /// Loads local state only. Network validation is performed by
   /// [resumeSession], after the backend status check has completed.
@@ -101,7 +90,7 @@ class AuthService extends ChangeNotifier {
     try {
       _token = await _readAndMigrateSecret(prefs, _tokenKey);
       _userId = await _readAndMigrateSecret(prefs, _userIdKey);
-      await _migrateLegacyOwnershipKey(prefs);
+      await _purgeLegacyOwnershipKeys();
       _secureStorageAvailable = true;
     } on PlatformException catch (error) {
       _token = null;
@@ -212,9 +201,6 @@ class AuthService extends ChangeNotifier {
     debugPrint('[AuthService] Secure storage unavailable: ${error.code}');
   }
 
-  String _ownershipKeyForUsername(String username) =>
-      '$_ownershipKey/${normalizeUsername(username)}';
-
   Future<String?> _resolveAccountUsername([String? rawUsername]) async {
     final String normalized = normalizeUsername(
       rawUsername ?? _rememberedUsername ?? await getUsername() ?? '',
@@ -222,19 +208,19 @@ class AuthService extends ChangeNotifier {
     return normalized.isEmpty ? null : normalized;
   }
 
-  Future<void> _migrateLegacyOwnershipKey(SharedPreferences prefs) async {
+  /// Deletes any recovery credential an older build stored.
+  ///
+  /// The feature is gone, so the material is dead weight in the Keystore — and
+  /// a credential that can no longer be used to recover anything should not
+  /// keep sitting on the device.
+  Future<void> _purgeLegacyOwnershipKeys() async {
     final String? username = await _resolveAccountUsername();
-    if (username == null) return;
-
-    final String scopedKey = _ownershipKeyForUsername(username);
-    final String? existing = await _readAndMigrateSecret(prefs, scopedKey);
-    if (existing != null) return;
-
-    final String? legacy = await _readAndMigrateSecret(prefs, _ownershipKey);
-    if (legacy == null) return;
-
-    await _writeSecret(scopedKey, legacy);
-    await _deleteSecret(_ownershipKey);
+    if (username != null) {
+      await _deleteSecret(
+        '$_legacyOwnershipKey/${normalizeUsername(username)}',
+      );
+    }
+    await _deleteSecret(_legacyOwnershipKey);
   }
 
   Map<String, dynamic>? _decodeResponse(String body) {
@@ -261,8 +247,6 @@ class AuthService extends ChangeNotifier {
         return AuthenticationResult.usernameTaken;
       case 'invalid_credentials':
         return AuthenticationResult.invalidCredentials;
-      case 'invalid_recovery':
-        return AuthenticationResult.invalidRecovery;
     }
     if (statusCode >= 400 && statusCode < 500) {
       return AuthenticationResult.rejected;
@@ -272,7 +256,6 @@ class AuthService extends ChangeNotifier {
 
   Future<bool> _acceptSession(
     Map<String, dynamic>? data, {
-    String? ownershipKey,
     String? accountUsername,
     LocalAuthAccount? localAccount,
   }) async {
@@ -282,16 +265,6 @@ class AuthService extends ChangeNotifier {
 
     final String username = data?['username']?.toString().trim() ?? '';
     final String nickname = data?['nickname']?.toString().trim() ?? '';
-    if (ownershipKey != null) {
-      final String? recoveryUsername = await _resolveAccountUsername(
-        accountUsername ?? username,
-      );
-      if (recoveryUsername == null) return false;
-      await _writeSecret(
-        _ownershipKeyForUsername(recoveryUsername),
-        ownershipKey,
-      );
-    }
 
     await _writeSecret(_tokenKey, token);
     await _writeSecret(_userIdKey, userId);
@@ -443,39 +416,24 @@ class AuthService extends ChangeNotifier {
       return;
     }
 
-    String? ownershipKey = await recoveryKey(username: account.username);
-    if (ownershipKey == null) {
-      ownershipKey = _generateOwnershipKey();
-      await _writeSecret(
-        _ownershipKeyForUsername(account.username),
-        ownershipKey,
-      );
-    }
-    final String? inviteCode = await LocalAuthStore.readInviteCode(
-      account.localId,
-    );
     try {
       final response =
           await ResonanseApiClient.postJson('/auth/signup', <String, dynamic>{
             'username': account.username,
             'nickname': account.nickname,
             'password': password,
-            'ownershipKey': ownershipKey,
             'policyAccepted': true,
             'acceptedPolicyVersion': account.acceptedPolicyVersion.isEmpty
                 ? currentPolicyVersion
                 : account.acceptedPolicyVersion,
-            if (inviteCode?.isNotEmpty ?? false) 'inviteCode': inviteCode,
           }, skipAuth: true);
       final Map<String, dynamic>? data = _decodeResponse(response.body);
       if (response.statusCode == 201) {
         if (await _acceptSession(
           data,
-          ownershipKey: ownershipKey,
           accountUsername: account.username,
           localAccount: account,
         )) {
-          await LocalAuthStore.clearInviteCode(account.localId);
           final LocalAuthAccount? latest = _localAccount;
           if (latest?.profileDirty == true) await _syncProfile(latest!);
         }
@@ -515,22 +473,15 @@ class AuthService extends ChangeNotifier {
           account.remoteUsername?.trim().isNotEmpty == true
           ? account.remoteUsername!
           : account.username;
-      final String? localOwnershipKey = await recoveryKey(
-        username: remoteUsername,
+      final response = await ResonanseApiClient.postJson(
+        '/auth/login',
+        <String, dynamic>{'username': remoteUsername, 'password': password},
+        skipAuth: true,
       );
-      final response =
-          await ResonanseApiClient.postJson('/auth/login', <String, dynamic>{
-            'username': remoteUsername,
-            'password': password,
-            'ownershipKey': ?localOwnershipKey,
-          }, skipAuth: true);
       if (response.statusCode != 200) return false;
       final Map<String, dynamic>? data = _decodeResponse(response.body);
       return _acceptSession(
         data,
-        ownershipKey: data?['ownershipKeyAccepted'] == true
-            ? localOwnershipKey
-            : null,
         accountUsername: remoteUsername,
         localAccount: account,
       );
@@ -591,7 +542,6 @@ class AuthService extends ChangeNotifier {
     String rawNickname,
     String password, {
     required bool policyAccepted,
-    String? inviteCode,
   }) async {
     if (!policyAccepted) {
       _lastErrorMessage =
@@ -625,7 +575,6 @@ class AuthService extends ChangeNotifier {
         password: password,
         acceptedPolicyVersion: currentPolicyVersion,
       );
-      await LocalAuthStore.writeInviteCode(account.localId, inviteCode);
       await _activateLocalAccount(account);
       if (_serverConnected) unawaited(_flushPendingSync());
       return AuthenticationResult.success;
@@ -679,14 +628,9 @@ class AuthService extends ChangeNotifier {
     }
 
     try {
-      final String? localOwnershipKey = await recoveryKey(username: username);
       final response = await ResonanseApiClient.postJson(
         '/auth/login',
-        <String, dynamic>{
-          'username': username,
-          'password': password,
-          'ownershipKey': ?localOwnershipKey,
-        },
+        <String, dynamic>{'username': username, 'password': password},
         skipAuth: true,
       );
       final Map<String, dynamic>? data = _decodeResponse(response.body);
@@ -724,10 +668,8 @@ class AuthService extends ChangeNotifier {
         await LocalAuthStore.save(imported);
       }
 
-      final bool ownershipAccepted = data?['ownershipKeyAccepted'] == true;
       if (!await _acceptSession(
         data,
-        ownershipKey: ownershipAccepted ? localOwnershipKey : null,
         accountUsername: username,
         localAccount: imported,
       )) {
@@ -744,83 +686,6 @@ class AuthService extends ChangeNotifier {
         _lastErrorMessage = 'Неверное имя пользователя или пароль';
         return AuthenticationResult.invalidCredentials;
       }
-      _lastErrorMessage = 'Не удалось подключиться к серверу';
-      return AuthenticationResult.unavailable;
-    }
-  }
-
-  Future<AuthenticationResult> recover(
-    String rawUsername,
-    String rawRecoveryKey,
-    String newPassword,
-  ) async {
-    final String username = normalizeUsername(rawUsername);
-    final String ownershipKey = rawRecoveryKey.trim();
-    if (!isValidUsername(username)) {
-      _lastErrorMessage = 'Некорректное имя пользователя';
-      return AuthenticationResult.rejected;
-    }
-    if (!_validateAccountPassword(newPassword)) {
-      return AuthenticationResult.rejected;
-    }
-    if (!_isValidRecoveryKey(ownershipKey)) {
-      _lastErrorMessage = 'Некорректный код восстановления';
-      return AuthenticationResult.invalidRecovery;
-    }
-    try {
-      final response = await ResonanseApiClient.postJson(
-        '/auth/recover',
-        <String, dynamic>{
-          'username': username,
-          'ownershipKey': ownershipKey,
-          'password': newPassword,
-        },
-        skipAuth: true,
-      );
-      final Map<String, dynamic>? data = _decodeResponse(response.body);
-      if (response.statusCode != 200) {
-        return _responseResult(response.statusCode, data);
-      }
-      final String recoveryKey = data?['recoveryKey']?.toString() ?? '';
-      if (!_isValidRecoveryKey(recoveryKey)) {
-        _lastErrorMessage = 'Сервер не вернул новый код восстановления';
-        return AuthenticationResult.rejected;
-      }
-      _pendingRecoveryKey = recoveryKey;
-      LocalAuthAccount? account = await LocalAuthStore.findByUsername(username);
-      if (account == null) {
-        final String remoteUserId = data?['userId']?.toString() ?? '';
-        if (remoteUserId.isEmpty) {
-          _lastErrorMessage = 'Сервер вернул некорректную сессию';
-          return AuthenticationResult.rejected;
-        }
-        account = await LocalAuthStore.create(
-          localId: remoteUserId,
-          username: username,
-          nickname: data?['nickname']?.toString().trim() ?? '',
-          password: newPassword,
-          acceptedPolicyVersion: currentPolicyVersion,
-          syncState: LocalAccountSyncState.synced,
-          remoteUserId: remoteUserId,
-          remoteUsername: username,
-        );
-      } else {
-        account = await LocalAuthStore.updatePassword(account, newPassword);
-      }
-      if (!await _acceptSession(
-        data,
-        ownershipKey: recoveryKey,
-        accountUsername: username,
-        localAccount: account,
-      )) {
-        _lastErrorMessage = 'Сервер вернул некорректную сессию';
-        return AuthenticationResult.rejected;
-      }
-      return AuthenticationResult.success;
-    } on PlatformException {
-      return AuthenticationResult.unavailable;
-    } catch (error) {
-      debugPrint('[AuthService] Recovery failed: $error');
       _lastErrorMessage = 'Не удалось подключиться к серверу';
       return AuthenticationResult.unavailable;
     }
@@ -942,18 +807,6 @@ class AuthService extends ChangeNotifier {
       syncState: LocalAccountSyncState.pending,
       syncError: null,
     );
-    if (username != account.username) {
-      final String? existingRecoveryKey = await recoveryKey(
-        username: account.username,
-      );
-      if (existingRecoveryKey != null) {
-        await _writeSecret(
-          _ownershipKeyForUsername(username),
-          existingRecoveryKey,
-        );
-        await _deleteSecret(_ownershipKeyForUsername(account.username));
-      }
-    }
     await LocalAuthStore.save(updated);
     _localAccount = updated;
     await _applyLocalProfile(updated);
@@ -963,84 +816,6 @@ class AuthService extends ChangeNotifier {
     }
     return ProfileSaveResult.success;
   }
-
-  Future<String?> rotateRecoveryKey(
-    String currentPassword, {
-    String? username,
-  }) async {
-    if (currentPassword.isEmpty) {
-      _lastErrorMessage = 'Введите текущий пароль';
-      return null;
-    }
-    final LocalAuthAccount? localAccount = _localAccount;
-    if (!hasRemoteSession) {
-      if (localAccount == null ||
-          !await LocalAuthStore.verifyPassword(localAccount, currentPassword)) {
-        _lastErrorMessage = 'Неверный текущий пароль';
-        return null;
-      }
-      final String recoveryKey = _generateOwnershipKey();
-      await _writeSecret(
-        _ownershipKeyForUsername(localAccount.username),
-        recoveryKey,
-      );
-      _pendingRecoveryKey = recoveryKey;
-      _lastErrorMessage = null;
-      return recoveryKey;
-    }
-    try {
-      final response = await ResonanseApiClient.postJson(
-        '/auth/recovery-key',
-        <String, dynamic>{'currentPassword': currentPassword},
-        method: 'PUT',
-      );
-      final Map<String, dynamic>? data = _decodeResponse(response.body);
-      if (response.statusCode != 200) {
-        _lastErrorMessage =
-            _responseMessage(data) ?? 'Не удалось обновить код восстановления';
-        return null;
-      }
-
-      final String recoveryKey = data?['recoveryKey']?.toString() ?? '';
-      if (!_isValidRecoveryKey(recoveryKey)) {
-        _lastErrorMessage = 'Сервер не вернул новый код восстановления';
-        return null;
-      }
-      _pendingRecoveryKey = recoveryKey;
-      final String? accountUsername = await _resolveAccountUsername(username);
-      if (accountUsername == null) {
-        _lastErrorMessage =
-            'Новый код создан, но имя аккаунта локально недоступно';
-        return recoveryKey;
-      }
-      try {
-        await _writeSecret(
-          _ownershipKeyForUsername(accountUsername),
-          recoveryKey,
-        );
-      } on PlatformException {
-        _lastErrorMessage =
-            'Новый код создан, но защищённое хранилище недоступно. '
-            'Скопируйте код сейчас.';
-        return recoveryKey;
-      }
-      _lastErrorMessage = null;
-      return recoveryKey;
-    } catch (error) {
-      debugPrint('[AuthService] Recovery key rotation failed: $error');
-      _lastErrorMessage = 'Не удалось подключиться к серверу';
-      return null;
-    }
-  }
-
-  String _generateOwnershipKey() {
-    final Random random = Random.secure();
-    final List<int> bytes = List<int>.generate(32, (_) => random.nextInt(256));
-    return base64UrlEncode(bytes).replaceAll('=', '');
-  }
-
-  bool _isValidRecoveryKey(String key) =>
-      RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(key);
 
   bool _validateAccountPassword(String password) {
     if (password.length < 8) {
@@ -1149,7 +924,6 @@ class AuthService extends ChangeNotifier {
   /// Clears only session credentials unless [forgetAccount] is requested.
   Future<void> clear({bool forgetAccount = false}) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
-    _pendingRecoveryKey = null;
     await _clearSessionSecrets(prefs);
     _sessionActive = false;
     await LocalAuthStore.setActive(null);
@@ -1158,11 +932,7 @@ class AuthService extends ChangeNotifier {
       if (account != null) {
         await LocalAuthStore.delete(account.localId);
       }
-      final String? username = await _resolveAccountUsername();
-      if (username != null) {
-        await _deleteSecret(_ownershipKeyForUsername(username));
-      }
-      await _deleteSecret(_ownershipKey);
+      await _purgeLegacyOwnershipKeys();
       _rememberedUsername = null;
       _localAccount = null;
       await clearUserData();
@@ -1178,7 +948,6 @@ class AuthService extends ChangeNotifier {
     } catch (error) {
       debugPrint('[AuthService] Server logout failed: $error');
     } finally {
-      _pendingRecoveryKey = null;
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       await _clearSessionSecrets(prefs);
       _sessionActive = false;
@@ -1186,25 +955,6 @@ class AuthService extends ChangeNotifier {
       if (_localAccount != null) await _applyLocalProfile(_localAccount!);
       notifyListeners();
     }
-  }
-
-  Future<String?> recoveryKey({String? username}) async {
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final String? accountUsername = await _resolveAccountUsername(username);
-    if (accountUsername == null) return null;
-    return _readAndMigrateSecret(
-      prefs,
-      _ownershipKeyForUsername(accountUsername),
-    );
-  }
-
-  Future<bool> importRecoveryKey(String rawKey, {String? username}) async {
-    final String key = rawKey.trim();
-    if (!_isValidRecoveryKey(key)) return false;
-    final String? accountUsername = await _resolveAccountUsername(username);
-    if (accountUsername == null) return false;
-    await _writeSecret(_ownershipKeyForUsername(accountUsername), key);
-    return true;
   }
 
   Future<bool> deleteAccount(String password) async {
@@ -1219,11 +969,11 @@ class AuthService extends ChangeNotifier {
       return true;
     }
     try {
-      final response =
-          await ResonanseApiClient.postJson('/account', <String, dynamic>{
-            'password': password,
-            if (await recoveryKey() case final String key) 'ownershipKey': key,
-          }, method: 'DELETE');
+      final response = await ResonanseApiClient.postJson(
+        '/account',
+        <String, dynamic>{'password': password},
+        method: 'DELETE',
+      );
       final Map<String, dynamic>? data = _decodeResponse(response.body);
       if (response.statusCode != 204) {
         _lastErrorMessage =
@@ -1248,7 +998,6 @@ enum AuthenticationResult {
   noSession,
   usernameTaken,
   invalidCredentials,
-  invalidRecovery,
   rejected,
   unavailable,
 }

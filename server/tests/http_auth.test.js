@@ -17,19 +17,17 @@ async function signUp({
   username = uniqueUsername(),
   nickname = 'Слушатель',
   password = 'correct horse battery staple',
-  ownershipKey = 's'.repeat(43),
 } = {}) {
   const response = await request(app).post('/auth/signup').set(headers)
     .send({
       username,
       nickname,
       password,
-      ownershipKey,
       policyAccepted: true,
       acceptedPolicyVersion: '2026-08-03',
     });
   expect(response.status).toBe(201);
-  return { response, username, nickname, password, ownershipKey };
+  return { response, username, nickname, password };
 }
 
 describe('HTTP authentication', () => {
@@ -38,7 +36,7 @@ describe('HTTP authentication', () => {
 
   test('signs up and logs in with username and password', async () => {
     const account = await signUp();
-    const { response: signup, username, nickname, password, ownershipKey } = account;
+    const { response: signup, username, nickname, password } = account;
     expect(signup.body).toMatchObject({ username, nickname, hasPassword: true });
     expect(signup.body.token).toBeTruthy();
 
@@ -47,7 +45,6 @@ describe('HTTP authentication', () => {
         username: username.toUpperCase(),
         nickname: 'Другой',
         password,
-        ownershipKey,
         policyAccepted: true,
         acceptedPolicyVersion: '2026-08-03',
       });
@@ -60,13 +57,12 @@ describe('HTTP authentication', () => {
     expect(rejected.body.code).toBe('invalid_credentials');
 
     const login = await request(app).post('/auth/login').set(headers)
-      .send({ username, password, ownershipKey });
+      .send({ username, password });
     expect(login.status).toBe(200);
     expect(login.body).toMatchObject({
       userId: signup.body.userId,
       username,
       nickname,
-      ownershipKeyAccepted: true,
     });
   });
 
@@ -77,7 +73,6 @@ describe('HTTP authentication', () => {
         username: uniqueUsername('weak'),
         nickname: 'Weak',
         password: 'Password1234',
-        ownershipKey: 'w'.repeat(43),
         policyAccepted: true,
         acceptedPolicyVersion: '2026-08-03',
       });
@@ -91,13 +86,11 @@ describe('HTTP authentication', () => {
 
   test('accepts an eight-character account password', async () => {
     const password = 'mix8pass';
-    const ownershipKey = 'e'.repeat(43);
     const username = uniqueUsername('eight');
     const signup = await request(app).post('/auth/signup').set(headers).send({
       username,
       nickname: 'Eight',
       password,
-      ownershipKey,
       policyAccepted: true,
       acceptedPolicyVersion: '2026-08-03',
     });
@@ -114,7 +107,6 @@ describe('HTTP authentication', () => {
       username: uniqueUsername('policy'),
       nickname: 'Policy',
       password: 'correct horse battery staple',
-      ownershipKey: 'p'.repeat(43),
     });
 
     expect(response.status).toBe(400);
@@ -174,148 +166,6 @@ describe('HTTP authentication', () => {
     expect(row).toBeNull();
   });
 
-  test('recovers a password account and rotates its credentials', async () => {
-    const account = await signUp({ ownershipKey: 'r'.repeat(43) });
-    const oldAuthorization = `Bearer ${account.response.body.token}`;
-    const newPassword = 'new secure recovery password';
-
-    const rejected = await request(app).post('/auth/recover').set(headers)
-      .send({
-        username: account.username,
-        ownershipKey: 'x'.repeat(43),
-        password: newPassword,
-      });
-    expect(rejected.status).toBe(401);
-    expect(rejected.body.code).toBe('invalid_recovery');
-
-    const recovered = await request(app).post('/auth/recover').set(headers)
-      .send({
-        username: account.username,
-        ownershipKey: account.ownershipKey,
-        password: newPassword,
-      });
-    expect(recovered.status).toBe(200);
-    expect(recovered.body.userId).toBe(account.response.body.userId);
-    expect(recovered.body.recoveryKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(recovered.body.recoveryKey).not.toBe(account.ownershipKey);
-
-    const oldToken = await request(app).get('/profile').set(headers)
-      .set('Authorization', oldAuthorization);
-    expect(oldToken.status).toBe(401);
-
-    const oldPassword = await request(app).post('/auth/login').set(headers)
-      .send({ username: account.username, password: account.password });
-    expect(oldPassword.status).toBe(401);
-
-    const reusedRecoveryKey = await request(app).post('/auth/recover').set(headers)
-      .send({
-        username: account.username,
-        ownershipKey: account.ownershipKey,
-        password: 'must not be accepted',
-      });
-    expect(reusedRecoveryKey.status).toBe(401);
-    expect(reusedRecoveryKey.body.code).toBe('invalid_recovery');
-
-    const login = await request(app).post('/auth/login').set(headers)
-      .send({ username: account.username, password: newPassword });
-    expect(login.status).toBe(200);
-
-    const recoveredAgain = await request(app).post('/auth/recover').set(headers)
-      .send({
-        username: account.username,
-        ownershipKey: recovered.body.recoveryKey,
-        password: 'second secure recovery password',
-      });
-    expect(recoveredAgain.status).toBe(200);
-    expect(recoveredAgain.body.recoveryKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(recoveredAgain.body.recoveryKey).not.toBe(recovered.body.recoveryKey);
-
-    const firstRecoveryToken = await request(app).get('/profile').set(headers)
-      .set('Authorization', `Bearer ${recovered.body.token}`);
-    expect(firstRecoveryToken.status).toBe(401);
-  });
-
-  test('allows only one concurrent use of a recovery key', async () => {
-    const account = await signUp({ ownershipKey: 'c'.repeat(43) });
-
-    const attempts = await Promise.all([
-      request(app).post('/auth/recover').set(headers).send({
-        username: account.username,
-        ownershipKey: account.ownershipKey,
-        password: 'concurrent recovery password A',
-      }),
-      request(app).post('/auth/recover').set(headers).send({
-        username: account.username,
-        ownershipKey: account.ownershipKey,
-        password: 'concurrent recovery password B',
-      }),
-    ]);
-
-    expect(attempts.map((response) => response.status).sort()).toEqual([200, 409]);
-    const rejected = attempts.find((response) => response.status === 409);
-    expect(rejected.body.code).toBe('recovery_already_used');
-  });
-
-  test('recovers password, key and token secret in one guarded users update', async () => {
-    const account = await signUp({ ownershipKey: 'u'.repeat(43) });
-    const userUpdates = [];
-    const originalRun = db.db.run.bind(db.db);
-    const runSpy = jest.spyOn(db.db, 'run').mockImplementation(
-      (sql, params, callback) => {
-        if (/^\s*UPDATE\s+users\b/i.test(sql)) userUpdates.push(sql);
-        return originalRun(sql, params, callback);
-      },
-    );
-
-    try {
-      const recovered = await request(app).post('/auth/recover').set(headers).send({
-        username: account.username,
-        ownershipKey: account.ownershipKey,
-        password: 'atomically recovered password',
-      });
-      expect(recovered.status).toBe(200);
-      expect(userUpdates).toHaveLength(1);
-      expect(userUpdates[0]).toMatch(/password_hash\s*=\s*\?/i);
-      expect(userUpdates[0]).toMatch(/ownership_hash\s*=\s*\?/i);
-      expect(userUpdates[0]).toMatch(/token_secret\s*=\s*\?/i);
-      expect(userUpdates[0]).toMatch(/last_login_at\s*=\s*\?/i);
-      expect(userUpdates[0]).toMatch(/WHERE[\s\S]*ownership_hash\s+IS\s+\?/i);
-    } finally {
-      runSpy.mockRestore();
-    }
-  });
-
-  test('rotates a recovery key only after password confirmation', async () => {
-    const account = await signUp({ ownershipKey: 'k'.repeat(43) });
-    const authorization = `Bearer ${account.response.body.token}`;
-
-    const rejected = await request(app).put('/auth/recovery-key').set(headers)
-      .set('Authorization', authorization)
-      .send({ currentPassword: 'incorrect password' });
-    expect(rejected.status).toBe(401);
-
-    const rotated = await request(app).put('/auth/recovery-key').set(headers)
-      .set('Authorization', authorization)
-      .send({ currentPassword: account.password });
-    expect(rotated.status).toBe(200);
-    expect(rotated.body.recoveryKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
-
-    const oldKey = await request(app).post('/auth/recover').set(headers).send({
-      username: account.username,
-      ownershipKey: account.ownershipKey,
-      password: 'password after rejected old key',
-    });
-    expect(oldKey.status).toBe(401);
-    expect(oldKey.body.code).toBe('invalid_recovery');
-
-    const newKey = await request(app).post('/auth/recover').set(headers).send({
-      username: account.username,
-      ownershipKey: rotated.body.recoveryKey,
-      password: 'password after accepted new key',
-    });
-    expect(newKey.status).toBe(200);
-  });
-
   test('changes password and token secret in one guarded users update', async () => {
     const account = await signUp();
     const authorization = `Bearer ${account.response.body.token}`;
@@ -355,8 +205,20 @@ describe('HTTP authentication', () => {
 
   test('has no passwordless legacy registration endpoint', async () => {
     const response = await request(app).post('/auth/register').set(headers)
-      .send({ userId: 'user_1785168000000', ownershipKey: 'a'.repeat(43) });
+      .send({ userId: 'user_1785168000000' });
     expect(response.status).toBe(404);
+  });
+
+  // Recovery keys were removed: the endpoints must stay gone, not silently
+  // reappear behind a route that answers something other than 404.
+  test('has no account recovery endpoints', async () => {
+    const recover = await request(app).post('/auth/recover').set(headers)
+      .send({ username: 'someone', password: 'whatever password' });
+    expect(recover.status).toBe(404);
+
+    const rotate = await request(app).put('/auth/recovery-key').set(headers)
+      .send({ currentPassword: 'whatever password' });
+    expect(rotate.status).toBe(404);
   });
 
   test('rejects a forged refresh token', async () => {
@@ -470,24 +332,6 @@ describe('HTTP authentication', () => {
       createSpy.mockRestore();
       lookupSpy.mockRestore();
     }
-  });
-
-  test('accepts only the correct recovery key for account deletion', async () => {
-    const account = await signUp({ ownershipKey: 'd'.repeat(43) });
-    const authorization = `Bearer ${account.response.body.token}`;
-
-    const rejected = await request(app).delete('/account').set(headers)
-      .set('Authorization', authorization)
-      .send({ ownershipKey: 'x'.repeat(43) });
-    expect(rejected.status).toBe(401);
-
-    const deleted = await request(app).delete('/account').set(headers)
-      .set('Authorization', authorization)
-      .send({ ownershipKey: account.ownershipKey });
-    expect(deleted.status).toBe(204);
-
-    const recreated = await signUp({ username: account.username });
-    expect(recreated.response.body.userId).not.toBe(account.response.body.userId);
   });
 
   test('deletes a password account only with the correct password', async () => {

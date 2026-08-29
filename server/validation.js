@@ -51,15 +51,38 @@ function validateUsername(username) {
   return { valid: true };
 }
 
+// Символы, которые нельзя показывать в чужом интерфейсе.
+//
+// Bidi-override (U+202A..U+202E, U+2066..U+2069) переставляет символы при
+// отрисовке: никнейм `admin\u202Egnp.exe` выглядит как `admin exe.png` и
+// подделывает чужое имя в списке участников. Zero-width символы позволяют
+// зарегистрировать визуально идентичный никнейм, а C0/C1 control ломают
+// раскладку и логи. Ни один из них не нужен в отображаемом имени.
+//
+// eslint-disable-next-line no-control-regex -- control bytes are stripped from display names.
+const unsafeDisplayChars = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+
+// Убрать символы, небезопасные для отображения. Схлопывание пробелов делается
+// после удаления: иначе `a\u200B b` превратилось бы в имя с двойным пробелом.
+function stripUnsafeDisplayChars(value) {
+  return String(value)
+    .replace(unsafeDisplayChars, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 // Валидация nickname
 function validateNickname(nickname) {
   if (!nickname || typeof nickname !== 'string') {
     return { valid: false, error: 'nickname обязателен' };
   }
-  if (nickname.length < 1 || nickname.length > 30) {
+  // Длина считается после чистки: иначе имя из 30 zero-width символов проходило
+  // проверку и сохранялось пустым.
+  const cleaned = stripUnsafeDisplayChars(nickname);
+  if (cleaned.length < 1 || cleaned.length > 30) {
     return { valid: false, error: 'nickname должен быть от 1 до 30 символов' };
   }
-  return { valid: true };
+  return { valid: true, cleaned };
 }
 
 // Удалить HTML-теги из строки (для чата — только plain text)
@@ -87,10 +110,12 @@ function validateRoomName(name) {
   if (!name || typeof name !== 'string') {
     return { valid: false, error: 'Название комнаты обязательно' };
   }
-  if (name.length < 1 || name.length > 100) {
+  // Название комнаты видят все участники, поэтому чистится так же, как nickname.
+  const cleaned = stripUnsafeDisplayChars(name);
+  if (cleaned.length < 1 || cleaned.length > 100) {
     return { valid: false, error: 'Название должно быть от 1 до 100 символов' };
   }
-  return { valid: true };
+  return { valid: true, cleaned };
 }
 
 // Валидация URL трека
@@ -139,4 +164,5 @@ module.exports = {
   validateRoomName,
   validateTrackUrl,
   validateTrackMetadata,
+  stripUnsafeDisplayChars,
 };

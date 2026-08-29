@@ -2,6 +2,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const sqlite3 = require("sqlite3").verbose();
+const { CURRENT_SCHEMA_VERSION } = require("../schema_version");
 
 function createLegacyDatabase(databasePath) {
   return new Promise((resolve, reject) => {
@@ -107,6 +108,15 @@ function get(database, sql, params = []) {
   });
 }
 
+function all(database, sql, params = []) {
+  return new Promise((resolve, reject) => {
+    database.all(sql, params, (error, rows) => {
+      if (error) reject(error);
+      else resolve(rows || []);
+    });
+  });
+}
+
 describe("database migrations", () => {
   let tempDirectory;
   let databasePath;
@@ -133,7 +143,8 @@ describe("database migrations", () => {
   test("upgrades a pre-versioned auth schema and remains idempotent", async () => {
     await database.initDatabase();
 
-    expect((await get(database.db, "PRAGMA user_version")).user_version).toBe(6);
+    expect((await get(database.db, "PRAGMA user_version")).user_version)
+      .toBe(CURRENT_SCHEMA_VERSION);
     expect((await get(database.db, "PRAGMA journal_mode")).journal_mode).toBe("wal");
     expect((await get(database.db, "PRAGMA foreign_keys")).foreign_keys).toBe(1);
     expect(fs.existsSync(database.dbLockPath)).toBe(true);
@@ -184,11 +195,15 @@ describe("database migrations", () => {
       `SELECT name FROM sqlite_master
        WHERE type = 'table' AND name = 'auth_rate_limits'`,
     )).toEqual({ name: "auth_rate_limits" });
+    // signup_invites and users.ownership_hash are dropped by v7: recovery keys
+    // and invites were removed from the product.
     expect(await get(
       database.db,
       `SELECT name FROM sqlite_master
        WHERE type = 'table' AND name = 'signup_invites'`,
-    )).toEqual({ name: "signup_invites" });
+    )).toBeNull();
+    const userColumns = await all(database.db, "PRAGMA table_info(users)");
+    expect(userColumns.map((column) => column.name)).not.toContain("ownership_hash");
     expect(await get(
       database.db,
       `SELECT name FROM sqlite_master

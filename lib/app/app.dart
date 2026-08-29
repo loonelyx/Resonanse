@@ -322,16 +322,11 @@ class _UsernameGateState extends State<UsernameGate>
       }
 
       _state = _AccountGateState.onboarding;
-      if (result == AuthenticationResult.invalidRecovery) {
-        _onboardingMode = AccountOnboardingMode.recovery;
-        _message = AuthService.instance.lastErrorMessage;
-      } else {
-        _onboardingMode =
-            (AuthService.instance.rememberedUsername?.isNotEmpty ?? false)
-            ? AccountOnboardingMode.login
-            : AccountOnboardingMode.signUpDetails;
-        _message = AuthService.instance.lastErrorMessage;
-      }
+      _onboardingMode =
+          (AuthService.instance.rememberedUsername?.isNotEmpty ?? false)
+          ? AccountOnboardingMode.login
+          : AccountOnboardingMode.signUpDetails;
+      _message = AuthService.instance.lastErrorMessage;
     });
   }
 

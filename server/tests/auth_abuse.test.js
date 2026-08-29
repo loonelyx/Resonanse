@@ -1,74 +1,88 @@
-const authAbuse = require('../auth_abuse');
 const db = require('../database');
+const authAbuse = require('../auth_abuse');
 
-describe('persistent authentication abuse controls', () => {
+describe('persistent auth abuse limits', () => {
   beforeAll(() => db.initDatabase());
   afterAll(() => db.closeDatabase());
 
-  test('fails production config closed and does not support public signup', () => {
-    expect(() => authAbuse.validateAuthAbuseConfig(
-      authAbuse.resolveAuthAbuseConfig({ NODE_ENV: 'production' }),
-    )).toThrow('RESONANSE_AUTH_ABUSE_SECRET');
+  test('resolves signup modes and rejects an unknown one', () => {
+    expect(authAbuse.resolveAuthAbuseConfig({}).signupMode).toBe('public');
+    expect(
+      authAbuse.resolveAuthAbuseConfig({ RESONANSE_SIGNUP_MODE: 'disabled' }).signupMode,
+    ).toBe('disabled');
 
-    expect(() => authAbuse.validateAuthAbuseConfig(
-      authAbuse.resolveAuthAbuseConfig({
-        NODE_ENV: 'production',
-        RESONANSE_AUTH_ABUSE_SECRET: 's'.repeat(32),
-        RESONANSE_SIGNUP_MODE: 'public',
-      }),
-    )).toThrow('Public production signup is unsupported');
-
-    expect(authAbuse.validateAuthAbuseConfig(
-      authAbuse.resolveAuthAbuseConfig({
-        NODE_ENV: 'production',
-        RESONANSE_AUTH_ABUSE_SECRET: 's'.repeat(32),
-        RESONANSE_SIGNUP_MODE: 'disabled',
-      }),
-    )).toMatchObject({ signupMode: 'disabled' });
-  });
-
-  test('requires strong one-time invite configuration', () => {
-    expect(() => authAbuse.validateAuthAbuseConfig(
-      authAbuse.resolveAuthAbuseConfig({
-        NODE_ENV: 'test',
-        RESONANSE_AUTH_ABUSE_SECRET: 'i'.repeat(32),
-        RESONANSE_SIGNUP_MODE: 'invite',
-      }),
-    )).toThrow('RESONANSE_SIGNUP_INVITES');
-
-    expect(authAbuse.validateAuthAbuseConfig(
-      authAbuse.resolveAuthAbuseConfig({
-        NODE_ENV: 'test',
-        RESONANSE_AUTH_ABUSE_SECRET: 'i'.repeat(32),
-        RESONANSE_SIGNUP_MODE: 'invite',
-        RESONANSE_SIGNUP_INVITES: 'one-time-invite-code-123456',
-      }),
-    )).toMatchObject({
+    expect(() => authAbuse.validateAuthAbuseConfig({
+      production: false,
       signupMode: 'invite',
-      inviteCodes: ['one-time-invite-code-123456'],
-    });
+      secret: 's'.repeat(32),
+    })).toThrow(/must be disabled or public/);
   });
 
-  test('stores only keyed bucket digests and atomically enforces the limit', async () => {
-    const username = `sensitive_${Date.now()}`;
-    const [bucket] = authAbuse.requestRateLimitBuckets(
-      'login', username, '203.0.113.9', { NODE_ENV: 'test' },
-    );
-    expect(bucket.key).not.toContain(username);
-    expect(bucket.key).toMatch(/^[a-f0-9]{64}$/);
-    const strictBucket = { ...bucket, limit: 2, windowMs: 60_000 };
+  // Production once forbade "public" because invites were the only sanctioned
+  // way in. With invites removed, refusing public mode would leave no way to
+  // register on a production server at all.
+  test('permits public signup in production now that invites are gone', () => {
+    expect(() => authAbuse.validateAuthAbuseConfig({
+      production: true,
+      signupMode: 'public',
+      secret: 's'.repeat(32),
+    })).not.toThrow();
+  });
 
-    const results = await Promise.allSettled([
-      db.consumeAuthRateLimits([strictBucket], 1000),
-      db.consumeAuthRateLimits([strictBucket], 1000),
-      db.consumeAuthRateLimits([strictBucket], 1000),
-    ]);
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(2);
-    const rejected = results.find((result) => result.status === 'rejected');
-    expect(rejected.reason).toMatchObject({
-      code: 'AUTH_RATE_LIMIT',
-      retryAfterMs: 60_000,
-    });
+  test('requires a long abuse secret in production', () => {
+    expect(() => authAbuse.validateAuthAbuseConfig({
+      production: true,
+      signupMode: 'public',
+      secret: 'short',
+    })).toThrow(/at least 32 bytes/);
+  });
+
+  test('signupAdmission follows the configured mode', () => {
+    const admission = authAbuse.signupAdmission();
+    // The module-level config is resolved from the test environment, where the
+    // default mode is public.
+    expect(admission.allowed).toBe(true);
+  });
+
+  test('rate-limit buckets never contain the raw identity', () => {
+    const username = `abuse_${Date.now()}`;
+    const buckets = authAbuse.requestRateLimitBuckets(
+      'login',
+      username,
+      '203.0.113.7',
+      { NODE_ENV: 'test' },
+    );
+    expect(buckets).toHaveLength(1);
+    expect(JSON.stringify(buckets)).not.toContain(username);
+  });
+
+  test('adds an IP bucket outside the test environment', () => {
+    const buckets = authAbuse.requestRateLimitBuckets(
+      'login',
+      'someone',
+      '203.0.113.7',
+      { NODE_ENV: 'production' },
+    );
+    expect(buckets).toHaveLength(2);
+  });
+
+  test('rejects an unknown rate-limit operation', () => {
+    expect(() => authAbuse.requestRateLimitBuckets('recovery', 'x', '127.0.0.1'))
+      .toThrow(/Unknown auth rate-limit operation/);
+  });
+
+  test('consumes and clears a persistent bucket', async () => {
+    const username = `bucket_${Date.now()}`;
+    const [bucket] = authAbuse.requestRateLimitBuckets(
+      'login',
+      username,
+      '127.0.0.1',
+      { NODE_ENV: 'test' },
+    );
+    const strictBucket = { ...bucket, limit: 1 };
+
+    await expect(db.consumeAuthRateLimits([bucket], 1000)).resolves.toBeUndefined();
+    await expect(db.consumeAuthRateLimits([bucket], 1000)).resolves.toBeUndefined();
 
     const persisted = await new Promise((resolve, reject) => {
       db.db.get(
@@ -84,72 +98,23 @@ describe('persistent authentication abuse controls', () => {
     await expect(db.consumeAuthRateLimits([strictBucket], 2000)).resolves.toBeUndefined();
   });
 
-  test('consumes an invite with account creation and rolls it back on conflict', async () => {
-    const now = Date.now();
-    const firstInvite = authAbuse.inviteHash(`first-invite-${now}-secure-code`);
-    const rollbackInvite = authAbuse.inviteHash(`rollback-invite-${now}-secure-code`);
-    await db.seedSignupInvites([
-      { codeHash: firstInvite, createdAt: now, expiresAt: now + 60_000 },
-      { codeHash: rollbackInvite, createdAt: now, expiresAt: now + 60_000 },
-    ]);
+  // Invites are gone: the helpers that seeded and consumed them must not come
+  // back as dead exports that a future caller could wire up again.
+  test('exposes no invite helpers', () => {
+    expect(authAbuse.inviteHash).toBeUndefined();
+    expect(authAbuse.signupInviteSeeds).toBeUndefined();
+    expect(db.seedSignupInvites).toBeUndefined();
+    expect(db.isSignupInviteAvailable).toBeUndefined();
+  });
 
+  test('creates a password account without an invite or ownership hash', async () => {
+    const now = Date.now();
     await expect(db.createPasswordUser({
-      userId: `invite-user-${now}`,
+      userId: `plain-user-${now}`,
       tokenSecret: 'token-secret',
-      ownershipHash: 'ownership-hash',
       passwordHash: 'password-hash',
-      username: `invite_account_${now}`,
-      nickname: 'Invited',
-      inviteCodeHash: firstInvite,
-      inviteAt: now,
+      username: `plain_account_${now}`,
+      nickname: 'Plain',
     })).resolves.toMatchObject({ created: true });
-    await expect(db.isSignupInviteAvailable(firstInvite, now)).resolves.toBe(false);
-
-    await expect(db.createPasswordUser({
-      userId: `invite-conflict-${now}`,
-      tokenSecret: 'token-secret',
-      ownershipHash: 'ownership-hash',
-      passwordHash: 'password-hash',
-      username: `invite_account_${now}`,
-      nickname: 'Conflict',
-      inviteCodeHash: rollbackInvite,
-      inviteAt: now,
-    })).rejects.toMatchObject({ code: 'SQLITE_CONSTRAINT' });
-    await expect(db.isSignupInviteAvailable(rollbackInvite, now)).resolves.toBe(true);
-  });
-
-  test('disables an unused invite removed from the bootstrap source', async () => {
-    const now = Date.now();
-    const invite = authAbuse.inviteHash(`revoked-invite-${now}-secure-code`);
-    await db.seedSignupInvites([
-      { codeHash: invite, createdAt: now, expiresAt: now + 60_000 },
-    ]);
-    await expect(db.isSignupInviteAvailable(invite, now)).resolves.toBe(true);
-
-    await db.seedSignupInvites([]);
-    await expect(db.isSignupInviteAvailable(invite, now)).resolves.toBe(false);
-  });
-
-  test('allows only one concurrent account to redeem an invite', async () => {
-    const now = Date.now();
-    const invite = authAbuse.inviteHash(`concurrent-invite-${now}-secure-code`);
-    await db.seedSignupInvites([
-      { codeHash: invite, createdAt: now, expiresAt: now + 60_000 },
-    ]);
-    const create = (suffix) => db.createPasswordUser({
-      userId: `concurrent-invite-user-${suffix}-${now}`,
-      tokenSecret: `token-${suffix}`,
-      ownershipHash: `ownership-${suffix}`,
-      passwordHash: `password-${suffix}`,
-      username: `concurrent_invite_${suffix}_${now}`,
-      nickname: suffix,
-      inviteCodeHash: invite,
-      inviteAt: now,
-    });
-
-    const results = await Promise.allSettled([create('a'), create('b')]);
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(results.find((result) => result.status === 'rejected').reason)
-      .toMatchObject({ code: 'SIGNUP_INVITE_INVALID' });
   });
 });

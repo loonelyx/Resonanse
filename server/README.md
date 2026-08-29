@@ -72,15 +72,13 @@ x-resonanse-protocol: 1
 | `GET` | `/health/live`, `/health/ready` | нет | Liveness/readiness probes |
 | `GET` | `/status` | нет | Совместимость протокола и версия приложения |
 | `GET` | `/governance...` | нет | Versioned privacy/terms metadata и документы |
-| `POST` | `/auth/signup` | invite в production | Создание username/password-аккаунта |
+| `POST` | `/auth/signup` | зависит от signup mode | Создание username/password-аккаунта |
 | `POST` | `/auth/login` | нет | Вход по username и паролю |
-| `POST` | `/auth/recover` | recovery key | Атомарная смена пароля/key/token secret; новый key возвращается один раз |
 | `PUT` | `/auth/password` | Bearer + текущий пароль | Смена пароля |
-| `PUT` | `/auth/recovery-key` | Bearer + текущий пароль | Отзыв старого и выдача нового recovery key |
 | `POST` | `/auth/refresh` | Bearer | Обновление токена в refresh-окне |
 | `POST` | `/auth/ws-ticket` | Bearer | Одноразовый WS ticket, TTL 60 секунд |
 | `POST` | `/auth/logout` | Bearer | Ротация server secret, отзыв токенов и WS |
-| `DELETE` | `/account` | Bearer + пароль или recovery key | Удаление аккаунта и связанных комнат |
+| `DELETE` | `/account` | Bearer + пароль | Удаление аккаунта и связанных комнат |
 | `GET` | `/account/export` | Bearer | Bounded JSON export без credential hashes/secrets |
 | `GET` | `/profile` | Bearer | Получение своего профиля |
 | `PUT` | `/profile` | Bearer | Обновление username/nickname |
@@ -107,33 +105,37 @@ x-resonanse-protocol: 1
 всегда становится аутентифицированный пользователь. Список комнат не раскрывает
 пароли, хеши и signed media URL.
 
-## Аутентификация и восстановление
+## Аутентификация
 
 - Каждый аккаунт создаётся атомарно с уникальным username и обязательным
   паролем; passwordless/legacy-регистрации в API нет.
 - Account password должен содержать 8–128 символов и не входить в локальный
   common-password denylist. Перед bcrypt по-прежнему используется SHA-256 prehash.
-- Dev signup по умолчанию `public`. Production default — `disabled`; production
-  `public` fail-fast запрещён. Режим `invite` требует 24–256-символьный код,
-  который хранится только как HMAC и погашается одной транзакцией с user INSERT.
+- Signup mode: `public` или `disabled`. Dev default — `public`, production
+  default — `disabled`. Коды приглашений удалены из продукта, поэтому production
+  `public` больше не запрещён; защита от массовой регистрации опирается только на
+  persistent rate limits ниже (3 аккаунта на identity в сутки, 20 на IP в час).
 - Signup требует явное согласие с текущим `RESONANSE_POLICY_VERSION`; production
   возвращает `governance_unavailable`, пока документы не опубликованы оператором.
-- Signup/login/recovery используют persistent SQLite buckets отдельно по HMAC
-  username и client IP. Raw username/IP в operational limit table не пишутся;
-  успешный login/recovery очищает identity bucket. Process-local Express limiter
-  остаётся дополнительным быстрым слоем, а edge/WAF — обязательным внешним.
+- Signup/login используют persistent SQLite buckets отдельно по HMAC username и
+  client IP. Raw username/IP в operational limit table не пишутся; успешный login
+  очищает identity bucket. Process-local Express limiter остаётся дополнительным
+  быстрым слоем, а edge/WAF — обязательным внешним.
 - Access token подписывается HMAC-SHA256 уникальным server secret пользователя.
 - Пароль перед bcrypt проходит доменно разделённый SHA-256, поэтому длинные и
   Unicode-пароли не обрезаются на 72-байтной границе bcrypt.
-- Первый recovery key генерируется клиентом при signup; после recovery или
-  ручной ротации новый 256-битный key генерирует сервер и возвращает один раз.
-  В SQLite всегда хранится только bcrypt-хеш, а предыдущий key сразу перестаёт
-  действовать. Параллельное повторное использование блокируется guarded UPDATE.
+- Коды восстановления удалены из продукта: `/auth/recover` и
+  `PUT /auth/recovery-key` больше не существуют, `users.ownership_hash` и
+  таблица `signup_invites` удалены миграцией схемы v7. Единственный способ
+  восстановить доступ — пароль аккаунта, поэтому потерянный пароль означает
+  потерянный аккаунт.
 - Logout ротирует server secret, отзывает WS tickets и закрывает активные WS.
-- Recovery, смена пароля и token secret записываются одним атомарным UPDATE;
-  recovery и password change отзывают прежние access tokens, WS tickets и WS.
-- Recovery key является дополнительным ключом восстановления и подтверждением
-  удаления аккаунта; потерянный текущий key сервер повторно показать не может.
+- Смена пароля и token secret записываются одним атомарным UPDATE и отзывают
+  прежние access tokens, WS tickets и WS.
+- Сессия имеет абсолютный предел: `issuedAt` первичного входа переносится через
+  каждый refresh, и через 90 дней `/auth/refresh` отвечает `session_expired`
+  вместо бесконечного продления. Токены старого 3-частного формата продолжают
+  верифицироваться, их момент выдачи восстанавливается из фиксированного TTL.
 - `DELETE /account` одной SQLite-транзакцией удаляет authored chat, memberships,
   owned rooms и личные catalog references. У shared ingestion job requester
   анонимизируется в `NULL`; уникальные catalog metadata/jobs и физические assets
@@ -143,18 +145,8 @@ x-resonanse-protocol: 1
 - Основной access token никогда не передаётся в WebSocket URL. Клиент сначала
   получает одноразовый ticket через `/auth/ws-ticket`.
 
-Сгенерировать invite с 256 битами случайности можно локально на сервере:
-
-```bash
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
-```
-
-Добавьте код в `RESONANSE_SIGNUP_INVITES` и перезапустите server. Список env
-является source of truth для неиспользованных кодов: удалённый код при следующем
-startup отключается. Погашенный код остаётся tombstone в SQLite и не оживает,
-даже если его забыли убрать из env. Замена `RESONANSE_AUTH_ABUSE_SECRET`
-инвалидирует все ранее импортированные invites и сбрасывает адресуемость старых
-rate-limit buckets; такую ротацию нужно планировать как security event.
+Замена `RESONANSE_AUTH_ABUSE_SECRET` сбрасывает адресуемость всех существующих
+rate-limit buckets, поэтому такую ротацию нужно планировать как security event.
 
 ## WebSocket
 
@@ -331,13 +323,11 @@ Production использует `synchronous=FULL`; каждое transaction con
 | `RESONANSE_EDGE_SECRET` | пусто | Секрет reverse proxy → server; prod минимум 32 bytes |
 | `TRUST_PROXY_HOPS` | dev `0`; prod строго `1` | Число доверенных proxy hops |
 | `RESONANSE_PUBLIC_BASE_URL` | пусто | Pure canonical origin signed media URL; без path/query/hash |
-| `RESONANSE_AUTH_ABUSE_SECRET` | dev встроенный; prod пусто | HMAC key persistent auth buckets/invites; prod минимум 32 bytes |
+| `RESONANSE_AUTH_ABUSE_SECRET` | dev встроенный; prod пусто | HMAC key persistent auth buckets; prod минимум 32 bytes |
 | `RESONANSE_MODERATION_TOKEN` | пусто | Operator moderation token; prod минимум 32 символа |
 | `RESONANSE_POLICY_VERSION` | `2026-08-03` | Текущая версия consent; обязательна prod |
 | `RESONANSE_GOVERNANCE_PUBLISHED` | dev `true`; prod `false` | Открывает governance documents/signup после approval |
-| `RESONANSE_SIGNUP_MODE` | dev `public`; prod `disabled` | `public`, `invite`, `disabled`; prod `public` запрещён |
-| `RESONANSE_SIGNUP_INVITES` | пусто | Одноразовые 24–256 char коды через запятую для `invite` mode |
-| `RESONANSE_SIGNUP_INVITE_TTL_DAYS` | `30` | Срок импортированных invites, 1–365 дней |
+| `RESONANSE_SIGNUP_MODE` | dev `public`; prod `disabled` | `public` или `disabled` |
 | `RESONANSE_CATALOG_ENABLED` | dev `true`; prod `false` | Master switch catalog API/worker/media |
 | `SOUNDCLOUD_CLIENT_ID` | пусто | Client ID зарегистрированного SoundCloud app |
 | `SOUNDCLOUD_CLIENT_SECRET` | пусто | Client secret SoundCloud, только на сервере |
@@ -431,7 +421,7 @@ npm run release:gate
 concurrent create/join, guest-first leadership, несколько лидерских sockets,
 WS admission/protocol violations, multipart/quota/abort races и принудительные
 SQLite failures в create/join/control/chat/disconnect/succession/deactivation,
-persistent hashed auth throttling и atomic one-time invite redemption.
+persistent hashed auth throttling.
 Дополнительные tests проверяют WAL/PRAGMA profile, живой второй process, stale
 lock recovery, online backup во время writes, media bundle/checksums, corrupt
 artifact rejection, restore с сохранением предыдущей базы, schema v6 governance,

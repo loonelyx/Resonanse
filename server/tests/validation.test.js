@@ -74,6 +74,49 @@ describe('validation', () => {
       expect(validation.validateNickname('a'.repeat(30)).valid).toBe(true);
       expect(validation.validateNickname('a'.repeat(31)).valid).toBe(false);
     });
+
+    // A nickname is rendered inside every other participant's UI, so it must not
+    // be able to reorder or hide the text around it.
+    test('strips bidi overrides that let a nickname impersonate another name', () => {
+      const result = validation.validateNickname('admin\u202Egnp.exe');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('admingnp.exe');
+      expect(result.cleaned).not.toMatch(/[\u202A-\u202E]/);
+    });
+
+    test('strips zero-width characters used to clone an existing nickname', () => {
+      const result = validation.validateNickname('Jo\u200Bhn');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('John');
+    });
+
+    test('strips control characters', () => {
+      const result = validation.validateNickname('Jo\u0000hn\u0007');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('John');
+    });
+
+    // Length is checked after stripping: otherwise a name made only of
+    // zero-width characters passed validation and persisted as empty.
+    test('rejects a nickname that is empty once stripped', () => {
+      expect(validation.validateNickname('\u200B\u200B\u200B').valid).toBe(false);
+    });
+
+    test('rejects a nickname that is too long after stripping', () => {
+      expect(
+        validation.validateNickname(`${'a'.repeat(31)}\u200B`).valid,
+      ).toBe(false);
+    });
+  });
+
+  describe('stripUnsafeDisplayChars', () => {
+    test('collapses whitespace exposed by removing zero-width characters', () => {
+      expect(validation.stripUnsafeDisplayChars('a\u200B  b')).toBe('a b');
+    });
+
+    test('leaves ordinary text untouched', () => {
+      expect(validation.stripUnsafeDisplayChars('Привет мир')).toBe('Привет мир');
+    });
   });
 
   describe('validateChatMessage', () => {
@@ -120,6 +163,17 @@ describe('validation', () => {
     test('rejects empty room name', () => {
       const result = validation.validateRoomName('');
       expect(result.valid).toBe(false);
+    });
+
+    // Every participant sees the room name, so it gets the same treatment.
+    test('strips bidi overrides and control characters', () => {
+      const result = validation.validateRoomName('Room\u202E\u0000 1');
+      expect(result.valid).toBe(true);
+      expect(result.cleaned).toBe('Room 1');
+    });
+
+    test('rejects a name that is empty once stripped', () => {
+      expect(validation.validateRoomName('\u200B\u202E').valid).toBe(false);
     });
   });
 

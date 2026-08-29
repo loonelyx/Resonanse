@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 
@@ -11,7 +10,6 @@ import '../../core/utils/auth_service.dart';
 import '../../core/utils/diagnostic_share_service.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/local_auth_store.dart';
-import '../../core/utils/sensitive_clipboard_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
 import '../../shared/widgets/blurred_container.dart';
@@ -253,162 +251,6 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _copyRecoveryKey() async {
-    String? key;
-    try {
-      key = await AuthService.instance.recoveryKey();
-    } on PlatformException {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Защищённое хранилище устройства недоступно'),
-        ),
-      );
-      return;
-    }
-    if (!mounted) return;
-    if (key == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Код восстановления пока недоступен')),
-      );
-      return;
-    }
-    await _copyKeyToSensitiveClipboard(key);
-  }
-
-  Future<void> _copyKeyToSensitiveClipboard(String recoveryKey) async {
-    final bool copied = await SensitiveClipboardService.copyRecoveryKey(
-      recoveryKey,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          copied
-              ? 'Код скопирован и будет удалён из буфера через 60 секунд'
-              : 'Не удалось безопасно скопировать код',
-        ),
-      ),
-    );
-  }
-
-  Future<void> _rotateRecoveryKey() async {
-    final TextEditingController passwordController = TextEditingController();
-    final String? password = await showDialog<String>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('Создать новый код?'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const Text(
-              'Текущий код восстановления сразу перестанет действовать.',
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: passwordController,
-              autofocus: true,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.visiblePassword,
-              decoration: const InputDecoration(labelText: 'Текущий пароль'),
-              onSubmitted: (String value) =>
-                  Navigator.of(dialogContext).pop(value),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(passwordController.text),
-            child: const Text('Создать'),
-          ),
-        ],
-      ),
-    );
-    passwordController.dispose();
-    if (password == null || !mounted) return;
-    if (password.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Введите текущий пароль')));
-      return;
-    }
-
-    final String? recoveryKey = await AuthService.instance.rotateRecoveryKey(
-      password,
-      username: _currentUsername,
-    );
-    if (!mounted) return;
-    if (recoveryKey == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            AuthService.instance.lastErrorMessage ??
-                'Не удалось обновить код восстановления',
-          ),
-        ),
-      );
-      return;
-    }
-    AuthService.instance.takePendingRecoveryKey();
-    await _showNewRecoveryKey(recoveryKey);
-  }
-
-  Future<void> _showNewRecoveryKey(String recoveryKey) {
-    final String? storageWarning = AuthService.instance.lastErrorMessage;
-    return showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('Новый код восстановления'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            const Text(
-              'Старый код больше не действует. Сохраните новый код сейчас.',
-            ),
-            if (storageWarning != null) ...<Widget>[
-              const SizedBox(height: 10),
-              Text(storageWarning),
-            ],
-            const SizedBox(height: 16),
-            SelectableText(
-              recoveryKey,
-              key: const Key('profile_rotated_recovery_key'),
-              style: const TextStyle(fontFamily: 'monospace'),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'При копировании Android пометит код как конфиденциальный и '
-              'Resonanse очистит его из буфера через 60 секунд. Лучше сохраните '
-              'код в менеджере паролей.',
-              style: TextStyle(fontSize: 12),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton.icon(
-            onPressed: () => _copyKeyToSensitiveClipboard(recoveryKey),
-            icon: const Icon(Icons.copy_rounded),
-            label: const Text('Скопировать'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Я сохранил'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Future<void> _deleteAccount() async {
     final TextEditingController passwordController = TextEditingController();
     final String? password = await showDialog<String>(
@@ -640,30 +482,6 @@ class _ProfilePageState extends State<ProfilePage> {
                 ), // 🎯 PADDING: Внутренний отступ карточки профиля
                 child: Column(
                   children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _copyRecoveryKey,
-                            icon: const Icon(Icons.key_rounded, size: 18),
-                            label: const Text('Код восстановления'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: _rotateRecoveryKey,
-                            icon: const Icon(Icons.refresh_rounded, size: 18),
-                            label: const Text('Создать новый код'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
                     LayoutBuilder(
                       builder: (BuildContext context, BoxConstraints constraints) {
                         final bool largeText =
@@ -944,12 +762,14 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 }
 
-/// Surfaces a failed server sync for the local account.
+/// Surfaces a sync state that the user has to resolve.
 ///
-/// `LocalAuthAccount.syncError` was written by every failing sync path but read
-/// by no widget, so an account that only exists on this device — a rejected
-/// server-side registration, a password change the server refused — looked
-/// completely normal until the next login from another device failed.
+/// Only a *conflict* is shown. A `pending` account is simply waiting for the
+/// server to come back: `AuthService` retries it automatically on every
+/// reconnect, so telling the user about it asks for attention no action can
+/// satisfy. A conflict is different — the server holds that username under
+/// different credentials, and nothing resolves until the user picks another
+/// name.
 class _AccountSyncBanner extends StatefulWidget {
   const _AccountSyncBanner();
 
@@ -972,17 +792,13 @@ class _AccountSyncBannerState extends State<_AccountSyncBanner> {
   @override
   Widget build(BuildContext context) {
     final AuthService auth = AuthService.instance;
-    if (!auth.hasUnsyncedAccount) return const SizedBox.shrink();
+    if (auth.syncState != LocalAccountSyncState.conflict) {
+      return const SizedBox.shrink();
+    }
 
-    final bool conflict = auth.syncState == LocalAccountSyncState.conflict;
     final String message =
-        auth.syncError ??
-        (conflict
-            ? 'Аккаунт на сервере отличается от локального.'
-            : 'Аккаунт сохранён только на этом устройстве.');
-    final Color accent = conflict
-        ? Colors.orange.shade300
-        : Colors.amber.shade200;
+        auth.syncError ?? 'Аккаунт на сервере отличается от локального.';
+    final Color accent = Colors.orange.shade300;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -998,20 +814,14 @@ class _AccountSyncBannerState extends State<_AccountSyncBanner> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Icon(
-              conflict ? Icons.sync_problem_rounded : Icons.cloud_off_rounded,
-              size: 20,
-              color: accent,
-            ),
+            Icon(Icons.sync_problem_rounded, size: 20, color: accent),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    conflict
-                        ? 'Конфликт синхронизации'
-                        : 'Аккаунт не синхронизирован',
+                    'Конфликт синхронизации',
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
