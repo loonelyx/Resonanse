@@ -60,8 +60,16 @@ class NetworkSyncManager {
   // Создать sync payload с серверным временем.
   // Сервер является источником истины: клиентам нельзя принимать локальные
   // решения о позиции без stateVersion/playbackVersion.
-  createSyncPayload(roomState, sessionId, reason = "periodic") {
-    const serverTime = Date.now();
+  //
+  // `serverTime` можно передать снаружи, чтобы одна рассылка на всю комнату
+  // была одним моментальным снимком: иначе позиция у последнего сокета
+  // отличалась бы от первого на время итерации по списку.
+  createSyncPayload(
+    roomState,
+    sessionId,
+    reason = "periodic",
+    { serverTime = Date.now() } = {},
+  ) {
     const rtt = this.getSessionRTT(sessionId);
 
     let position = roomState.position;

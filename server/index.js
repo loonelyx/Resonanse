@@ -645,8 +645,26 @@ function broadcastSyncToRoom(roomId, reason = "periodic") {
   const room = rooms[roomId];
   const sockets = roomSockets[roomId];
   if (!room || !sockets) return;
+  // Every socket in a room receives the same state; only `rtt` differs, and it
+  // is null for most sockets (no completed probe, or a stale measurement). One
+  // JSON.stringify per socket re-serialized an identical payload for a whole
+  // room on every play/pause/seek and every periodic tick, so cache the bytes
+  // per distinct rtt value for the duration of this broadcast.
+  const serializedByRtt = new Map();
+  // One snapshot for the whole room: a per-socket Date.now() would drift the
+  // reported position across the loop.
+  const serverTime = Date.now();
   for (const socket of sockets) {
-    syncToSocket(socket, room, reason);
+    const sessionId = socketState.get(socket)?.syncSessionId;
+    const payload = syncManager.createSyncPayload(room, sessionId, reason, {
+      serverTime,
+    });
+    let serialized = serializedByRtt.get(payload.rtt);
+    if (serialized === undefined) {
+      serialized = JSON.stringify(payload);
+      serializedByRtt.set(payload.rtt, serialized);
+    }
+    safeSendSerialized(socket, serialized);
   }
 }
 

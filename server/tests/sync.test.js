@@ -101,6 +101,35 @@ describe('sync', () => {
       }, 'socket_a');
       expect(payload.rtt).toBe(120);
     });
+
+    // A room broadcast serializes one payload per distinct rtt and shares a
+    // single serverTime, so the caller must be able to pin the timestamp.
+    // Without it the position reported to the last socket in a room would drift
+    // from the first by the duration of the loop.
+    test('honours an injected serverTime so one broadcast is one snapshot', () => {
+      const roomState = {
+        roomId: 'room_123',
+        isPlaying: true,
+        currentTrack: 'http://localhost/track.mp3',
+        position: 5000,
+        lastStartedAt: 10_000,
+        leaderId: 'user_1',
+        stateVersion: 1,
+        trackVersion: 1,
+        playbackVersion: 1,
+      };
+
+      const first = syncManager.createSyncPayload(roomState, 'socket_a', 'play', {
+        serverTime: 12_000,
+      });
+      const second = syncManager.createSyncPayload(roomState, 'socket_b', 'play', {
+        serverTime: 12_000,
+      });
+
+      expect(first.serverTime).toBe(12_000);
+      expect(first.state.position).toBe(7000);
+      expect(second.state.position).toBe(first.state.position);
+    });
   });
 
   describe('cleanup', () => {
