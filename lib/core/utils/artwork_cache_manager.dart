@@ -76,6 +76,7 @@ class ArtworkCacheManager {
   String? _activeRoomArtworkPath;
   String? _activeCatalogArtworkPath;
   int _temporarySequence = 0;
+  DateTime? _lastReconcileAt;
 
   Future<String> storeRoomArtwork(List<int> bytes) {
     return _serialized<String>(() async {
@@ -114,7 +115,6 @@ class ArtworkCacheManager {
         }
         await _touch(candidate);
         _activeCatalogArtworkPath = candidate.path;
-        await _reconcileUnlocked();
         return candidate.path;
       }
       return null;
@@ -134,7 +134,7 @@ class ArtworkCacheManager {
         await _touch(target);
       }
       _activeCatalogArtworkPath = target.path;
-      await _reconcileUnlocked();
+      await _reconcileThrottled();
       return target.path;
     });
   }
@@ -143,9 +143,47 @@ class ArtworkCacheManager {
     Set<String> protectedPaths = const {},
   }) {
     return _serialized<ArtworkCacheReport>(
-      () => _reconcileUnlocked(protectedPaths: protectedPaths),
+      () => _reconcileThrottled(protectedPaths: protectedPaths, force: true),
     );
   }
+
+  /// Full cache walks stat() every file in both roots. A search screen that
+  /// stores a burst of artworks must not pay that per cover: reconciliation
+  /// runs at most once per [_reconcileInterval]; the explicit [reconcile] at
+  /// app start and one deferred walk after a burst keep quotas honest.
+  Future<ArtworkCacheReport> _reconcileThrottled({
+    Set<String> protectedPaths = const {},
+    bool force = false,
+  }) {
+    final DateTime now = _clock();
+    final DateTime? last = _lastReconcileAt;
+    if (!force && last != null && now.difference(last) < _reconcileInterval) {
+      _reconcileTimer ??= Timer(_reconcileInterval, _runDeferredReconcile);
+      return Future<ArtworkCacheReport>.value(_emptyReport);
+    }
+    _lastReconcileAt = now;
+    return _reconcileUnlocked(protectedPaths: protectedPaths);
+  }
+
+  void _runDeferredReconcile() {
+    _reconcileTimer = null;
+    unawaited(
+      _serialized<ArtworkCacheReport>(() async {
+        _lastReconcileAt = _clock();
+        return _reconcileUnlocked();
+      }),
+    );
+  }
+
+  static const ArtworkCacheReport _emptyReport = ArtworkCacheReport(
+    beforeBytes: 0,
+    afterBytes: 0,
+    removedFiles: 0,
+    failedFiles: 0,
+  );
+
+  static const Duration _reconcileInterval = Duration(seconds: 30);
+  Timer? _reconcileTimer;
 
   /// Account deletion clears volatile artwork that may reveal listening state.
   /// Account-scoped local-library artwork is removed separately by its owner.

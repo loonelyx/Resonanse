@@ -8,13 +8,16 @@ import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
+import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/performance_mode_service.dart';
+import '../../core/utils/track_metadata_parser.dart';
 import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
 import 'shimmer_loading.dart';
+import 'resonanse_toast.dart';
 
 const double searchFieldCollapsedHeight = 40;
 const double searchFieldExpandedHeight = 46;
@@ -86,6 +89,40 @@ class _SearchOverlayState extends State<SearchOverlay> {
     debugLabel: 'search-overlay-input',
   );
   final ScrollController _categoryScrollController = ScrollController();
+  final ScrollController _resultsScrollController = ScrollController();
+
+  // Endless search feed. SoundCloud pages results; the overlay keeps fetching
+  // pages while the user scrolls, and continues prefetching remaining pages in
+  // the background until the provider's cursor is exhausted, so a query shows
+  // every matching track rather than an arbitrary first page.
+  int? _nextSearchOffset;
+  bool _exhausted = false;
+  bool _loadingMore = false;
+  bool _backgroundFetchActive = false;
+  int _searchPageRequestId = 0;
+  int _loadedPages = 0;
+  static const int _maxBackgroundPages = 40;
+
+  // Display-only metadata derived by [parseTrackMetadata], keyed by track id.
+  // The underlying CatalogTrack keeps the ORIGINAL SoundCloud title/artist
+  // (playback, library persistence and id-dedupe use those); only the search
+  // rows render the cleaned name/artist.
+  final Map<String, ParsedTrackMetadata> _parsedDisplays =
+      <String, ParsedTrackMetadata>{};
+
+  ParsedTrackMetadata _parseDisplayFor(CatalogTrack track) {
+    return _parsedDisplays[track.id] ??= parseTrackMetadata(
+      rawTitle: track.title,
+      rawArtist: track.artist,
+    );
+  }
+
+  /// Collapse neighbouring re-uploads: SoundCloud returns the same recording
+  /// under different ids/uploaders; after parsing, identical artist+title
+  /// pairs keep only the first (highest-ranked) copy in the feed.
+  bool _isRepeatRecording(CatalogTrack track, Set<String> seenRecordings) {
+    return !seenRecordings.add(_parseDisplayFor(track).dedupeKey);
+  }
 
   LibraryController? _libraryControllerOrNull() {
     try {
@@ -114,8 +151,13 @@ class _SearchOverlayState extends State<SearchOverlay> {
         widget.initialTracks.isNotEmpty;
     if (restoredResults) {
       _tracks = widget.initialTracks;
+      // A restored session only knows the first page: keep the feed open so
+      // scrolling (or the background prefetch) can continue discovering.
+      _exhausted = false;
+      _nextSearchOffset = widget.initialTracks.length;
     }
     widget.searchController.addListener(_onQueryChanged);
+    _resultsScrollController.addListener(_onResultsScrolled);
     if (!restoredResults) _onQueryChanged();
     if (widget.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -129,10 +171,143 @@ class _SearchOverlayState extends State<SearchOverlay> {
   void dispose() {
     _debounce?.cancel();
     _playRequestId += 1;
+    _searchPageRequestId += 1;
     widget.searchController.removeListener(_onQueryChanged);
     _searchFocusNode.dispose();
     _categoryScrollController.dispose();
+    _resultsScrollController.dispose();
     super.dispose();
+  }
+
+  /// Loads the next page while the user is still ~600 logical px from the end
+  /// of the list, so results keep appearing without a visible pause.
+  void _onResultsScrolled() {
+    if (_exhausted || _loadingMore || _isLoading || _error != null) return;
+    if (!_resultsScrollController.hasClients) return;
+    final ScrollPosition position = _resultsScrollController.position;
+    if (position.maxScrollExtent - position.pixels > 600) return;
+    _loadMoreResults();
+  }
+
+  Future<void> _loadMoreResults() async {
+    final int? nextOffset = _nextSearchOffset;
+    if (_loadingMore || _exhausted || _isLoading || nextOffset == null) return;
+    final String query = widget.searchController.text.trim();
+    if (query.length < 2) return;
+
+    final int requestId = ++_searchPageRequestId;
+    setState(() => _loadingMore = true);
+    try {
+      final CatalogSearchPage page = await CatalogService.searchPage(
+        query,
+        offset: nextOffset,
+      );
+      if (!mounted || requestId != _searchPageRequestId) return;
+      final Map<String, CatalogTrack> byId = <String, CatalogTrack>{
+        for (final CatalogTrack track in _tracks) track.id: track,
+      };
+      final Set<String> seenRecordings = <String>{
+        for (final CatalogTrack track in _tracks)
+          _parseDisplayFor(track).dedupeKey,
+      };
+      final List<CatalogTrack> merged = List<CatalogTrack>.of(_tracks);
+      for (final CatalogTrack track in page.tracks) {
+        if (byId.containsKey(track.id)) continue;
+        if (_isRepeatRecording(track, seenRecordings)) continue;
+        byId[track.id] = track;
+        merged.add(track);
+      }
+      setState(() {
+        _tracks = merged;
+        _nextSearchOffset = page.nextOffset;
+        _exhausted = page.nextOffset == null;
+        _loadedPages += 1;
+      });
+      unawaited(_rememberDiscoveredTracks(page.tracks));
+      _scheduleBackgroundPrefetch();
+    } catch (error) {
+      if (!mounted || requestId != _searchPageRequestId) return;
+      // A page that fails to load ends visible pagination but keeps what is
+      // already on screen: the feed must not collapse on one flaky request.
+      setState(() => _exhausted = true);
+    } finally {
+      if (mounted && requestId == _searchPageRequestId) {
+        setState(() => _loadingMore = false);
+      }
+    }
+  }
+
+  /// Keeps fetching remaining pages after the first two, off the critical
+  /// scroll path, until SoundCloud's cursor runs out. This is what makes the
+  /// results list contain *every* match, not just the first screens.
+  void _scheduleBackgroundPrefetch() {
+    if (_backgroundFetchActive || _exhausted || _nextSearchOffset == null) {
+      return;
+    }
+    if (_loadedPages < 2) return;
+    unawaited(_runBackgroundPrefetch());
+  }
+
+  Future<void> _runBackgroundPrefetch() async {
+    if (_backgroundFetchActive) return;
+    _backgroundFetchActive = true;
+    try {
+      while (mounted &&
+          !_exhausted &&
+          _nextSearchOffset != null &&
+          _loadedPages < _maxBackgroundPages) {
+        final String query = widget.searchController.text.trim();
+        if (query.length < 2) return;
+        final int requestId = _searchPageRequestId;
+        final int offset = _nextSearchOffset!;
+        final CatalogSearchPage page = await CatalogService.searchPage(
+          query,
+          offset: offset,
+        );
+        if (!mounted || requestId != _searchPageRequestId) return;
+        final Map<String, CatalogTrack> byId = <String, CatalogTrack>{
+          for (final CatalogTrack track in _tracks) track.id: track,
+        };
+        final Set<String> seenRecordings = <String>{
+          for (final CatalogTrack track in _tracks)
+            _parseDisplayFor(track).dedupeKey,
+        };
+        final List<CatalogTrack> merged = List<CatalogTrack>.of(_tracks);
+        for (final CatalogTrack track in page.tracks) {
+          if (byId.containsKey(track.id)) continue;
+          if (_isRepeatRecording(track, seenRecordings)) continue;
+          byId[track.id] = track;
+          merged.add(track);
+        }
+        setState(() {
+          _tracks = merged;
+          _nextSearchOffset = page.nextOffset;
+          _exhausted = page.nextOffset == null;
+          _loadedPages += 1;
+        });
+        unawaited(_rememberDiscoveredTracks(page.tracks));
+        if (page.tracks.isEmpty) return;
+        // Small gap between pages keeps the provider and the UI calm.
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+    } catch (_) {
+      // A failed prefetch page leaves the already-loaded results untouched.
+    } finally {
+      _backgroundFetchActive = false;
+    }
+  }
+
+  /// Persists discovery results without marking them played; runs after the
+  /// list is already on screen so paging never blocks the UI.
+  Future<void> _rememberDiscoveredTracks(List<CatalogTrack> tracks) async {
+    if (tracks.isEmpty) return;
+    final LibraryController? library = _libraryControllerOrNull();
+    if (library == null) return;
+    try {
+      await library.rememberCatalogTracks(tracks);
+    } catch (_) {
+      // Discovery persistence is best-effort and never blocks the feed.
+    }
   }
 
   // Category widths are laid out with a TextPainter, which is not free, and the
@@ -304,8 +479,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
   void _onQueryChanged() {
     _debounce?.cancel();
     final int requestId = ++_requestId;
+    _searchPageRequestId += 1;
     final String query = widget.searchController.text.trim();
     if (query.length < 2) {
+      _resetFeed();
       widget.onResultsChanged?.call(query, const <CatalogTrack>[]);
       if (mounted) {
         setState(() {
@@ -322,19 +499,33 @@ class _SearchOverlayState extends State<SearchOverlay> {
     );
   }
 
+  void _resetFeed() {
+    _nextSearchOffset = null;
+    _exhausted = false;
+    _loadingMore = false;
+    _loadedPages = 0;
+  }
+
   Future<void> _search(String query, int requestId) async {
     if (!mounted || requestId != _requestId) return;
+    _resetFeed();
     setState(() {
       _isLoading = true;
       _error = null;
     });
     try {
-      final List<CatalogTrack> tracks = await CatalogService.search(query);
+      final CatalogSearchPage page = await CatalogService.searchPage(query);
       if (!mounted || requestId != _requestId) return;
-      await _libraryControllerOrNull()?.rememberCatalogTracks(tracks);
+      await _libraryControllerOrNull()?.rememberCatalogTracks(page.tracks);
       if (!mounted || requestId != _requestId) return;
-      widget.onResultsChanged?.call(query, tracks);
-      setState(() => _tracks = tracks);
+      widget.onResultsChanged?.call(query, page.tracks);
+      setState(() {
+        _tracks = page.tracks;
+        _nextSearchOffset = page.nextOffset;
+        _exhausted = page.nextOffset == null;
+        _loadedPages = page.tracks.isEmpty ? 0 : 1;
+      });
+      _scheduleBackgroundPrefetch();
     } catch (error) {
       if (!mounted || requestId != _requestId) return;
       setState(() {
@@ -358,13 +549,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final LibraryController libraryController = context
         .read<LibraryController>();
     if (roomController.hasActiveRoom) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Сначала выйдите из комнаты для локального прослушивания',
-          ),
-        ),
-      );
+      showResonanseToast(context, 'Сначала выйдите из комнаты для локального прослушивания',);
       return;
     }
     setState(() => _isStartingTrack = true);
@@ -397,10 +582,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
       if (mounted) await _closeOverlay();
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(error.toString().replaceFirst('Exception: ', '')),
-          ),
+        showResonanseToast(context, error.toString().replaceFirst('Exception: ', ''),
         );
       }
     } finally {
@@ -418,10 +600,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
     if (remembered?.isDownloaded == true &&
         remembered!.filePath.trim().isNotEmpty) {
       if (await File(remembered.filePath).exists()) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Трек уже доступен офлайн')),
-        );
         return;
       }
       await library.clearMissingDownloadedCatalogTrack(track.id);
@@ -443,19 +621,15 @@ class _SearchOverlayState extends State<SearchOverlay> {
         filePath: filePath,
         artworkPath: artworkPath,
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Трек сохранён для офлайн-прослушивания')),
-      );
+      // No success snackbar: the row's download icon already flips to the
+      // saved state, which is the feedback the listener needs.
     } catch (error) {
       if (!mounted) return;
       final String message = error
           .toString()
           .replaceFirst('Exception: ', '')
           .replaceFirst('Bad state: ', '');
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      showResonanseToast(context, message);
     } finally {
       if (mounted) {
         setState(() => _downloadingTrackIds.remove(track.id));
@@ -684,13 +858,29 @@ class _SearchOverlayState extends State<SearchOverlay> {
 
     // ListView.builder rather than ListView(children: …): the latter builds and
     // keeps every result widget alive, including the ones scrolled off screen.
-    // A search can return 50 tracks, each with its own artwork and blur.
+    // The endless feed can hold hundreds of tracks, each with artwork.
+    final bool moreExpected = !_exhausted;
     return ListView.builder(
+      controller: _resultsScrollController,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const BouncingScrollPhysics(),
       padding: listPadding,
-      itemCount: _tracks.length,
+      itemCount: _tracks.length + (moreExpected ? 1 : 0),
       itemBuilder: (BuildContext context, int index) {
+        if (index >= _tracks.length) {
+          // Neutral tail: promises only that pagination is still working, not
+          // a specific number of results.
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          );
+        }
         return _buildTrackResult(_tracks[index]);
       },
     );
@@ -738,6 +928,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
       (43 * MediaQuery.devicePixelRatioOf(context)).round();
 
   Widget _buildTrackResult(CatalogTrack track) {
+    // Display names come from the client-side parser; the track underneath
+    // keeps its original SoundCloud fields, so tapping plays exactly what
+    // SoundCloud returned.
+    final ParsedTrackMetadata display = _parseDisplayFor(track);
     final int? playbackCount = track.playbackCount;
     final Track? remembered = _libraryControllerOrNull()?.trackById(track.id);
     final bool downloading = _downloadingTrackIds.contains(track.id);
@@ -770,34 +964,15 @@ class _SearchOverlayState extends State<SearchOverlay> {
             child: SizedBox.square(
               dimension: 43,
               child: track.artworkUrl == null
-                  ? const ColoredBox(
-                      color: Color(0x18FFFFFF),
-                      child: Icon(
-                        Icons.music_note_rounded,
-                        color: Colors.white54,
-                      ),
-                    )
-                  : Image.network(
-                      track.artworkUrl!,
-                      fit: BoxFit.cover,
-                      // Provider artwork arrives far larger than this 43px
-                      // thumbnail. Without a decode cap every search result
-                      // holds a full-resolution bitmap in the raster cache.
-                      cacheWidth: _artworkDecodeExtent(context),
-                      cacheHeight: _artworkDecodeExtent(context),
-                      errorBuilder: (context, error, stackTrace) =>
-                          const ColoredBox(
-                            color: Color(0x18FFFFFF),
-                            child: Icon(
-                              Icons.music_note_rounded,
-                              color: Colors.white54,
-                            ),
-                          ),
+                  ? const _ArtworkFallbackIcon()
+                  : _CatalogArtworkThumb(
+                      track: track,
+                      decodeExtent: _artworkDecodeExtent(context),
                     ),
             ),
           ),
           title: Text(
-            track.title,
+            display.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
@@ -810,7 +985,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  track.artist,
+                  display.artist,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: Colors.white60, fontSize: 12),
@@ -926,5 +1101,118 @@ class SearchFieldClipper extends CustomClipper<Path> {
         searchFieldHeight != oldClipper.searchFieldHeight ||
         searchFieldLeft != oldClipper.searchFieldLeft ||
         searchFieldRight != oldClipper.searchFieldRight;
+  }
+}
+
+/// Neutral placeholder shown while (or instead of) a search-result thumbnail.
+class _ArtworkFallbackIcon extends StatelessWidget {
+  const _ArtworkFallbackIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: Color(0x18FFFFFF),
+      child: Icon(Icons.music_note_rounded, color: Colors.white54),
+    );
+  }
+}
+
+/// Search-result thumbnail that never re-downloads an artwork the app has
+/// already seen.
+///
+/// The first appearance uses the in-memory image cache exactly like the old
+/// `Image.network` (decode capped at [decodeExtent] physical pixels). In the
+/// background the cover is persisted through the shared artwork disk cache,
+/// so a later search for the same track — or the same session reopened — shows
+/// the cover instantly and keeps working with no network at all.
+class _CatalogArtworkThumb extends StatefulWidget {
+  const _CatalogArtworkThumb({
+    required this.track,
+    required this.decodeExtent,
+  });
+
+  final CatalogTrack track;
+  final int decodeExtent;
+
+  @override
+  State<_CatalogArtworkThumb> createState() => _CatalogArtworkThumbState();
+}
+
+class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
+  String? _diskPath;
+
+  @override
+  void initState() {
+    super.initState();
+    _hydrateFromDisk();
+  }
+
+  Future<void> _hydrateFromDisk() async {
+    final String? path = await ArtworkCacheManager.instance.findCatalogArtwork(
+      widget.track.id,
+    );
+    if (!mounted || path == null || path == _diskPath) return;
+    setState(() => _diskPath = path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String? diskPath = _diskPath;
+    if (diskPath != null) {
+      return Image.file(
+        File(diskPath),
+        fit: BoxFit.cover,
+        width: 43,
+        height: 43,
+        cacheWidth: widget.decodeExtent,
+        cacheHeight: widget.decodeExtent,
+        gaplessPlayback: true,
+        errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
+            _buildNetwork(),
+      );
+    }
+    return _buildNetwork();
+  }
+
+  Widget _buildNetwork() {
+    final String? artworkUrl = widget.track.artworkUrl;
+    if (artworkUrl == null) return const _ArtworkFallbackIcon();
+    return Image.network(
+      artworkUrl,
+      fit: BoxFit.cover,
+      // Provider artwork arrives far larger than this 43px thumbnail. Without
+      // a decode cap every result row holds a full-resolution bitmap.
+      cacheWidth: widget.decodeExtent,
+      cacheHeight: widget.decodeExtent,
+      errorBuilder:
+          (BuildContext context, Object error, StackTrace? stackTrace) =>
+              const _ArtworkFallbackIcon(),
+      frameBuilder:
+          (
+            BuildContext context,
+            Widget child,
+            int? frame,
+            bool wasSynchronouslyLoaded,
+          ) {
+            if (frame == null && !wasSynchronouslyLoaded) {
+              // Persist in the background once decoded, so later sessions and
+              // offline browsing reuse the file instead of the network.
+              if (widget.track.artworkUrl != null) {
+                _persistToDisk();
+              }
+            }
+            return child;
+          },
+    );
+  }
+
+  Future<void> _persistToDisk() async {
+    try {
+      await CatalogService.cacheArtwork(widget.track);
+      if (!mounted) return;
+      await _hydrateFromDisk();
+    } catch (_) {
+      // Network-path artwork stays visible; disk persistence is best-effort.
+    }
   }
 }

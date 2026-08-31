@@ -6,6 +6,22 @@ const DEFAULT_WEB_BASE = "https://soundcloud.com";
 const DEFAULT_MOBILE_WEB_BASE = "https://m.soundcloud.com";
 const DEFAULT_WEB_API_BASE = "https://api-v2.soundcloud.com";
 const MAX_RESULTS = 50;
+
+function requireNonNegativeInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? ""), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function searchTracksUrl(webApiBase, query, clientId, limit, offset) {
+  const url = new URL(`${webApiBase}/search/tracks`);
+  url.searchParams.set("q", query);
+  url.searchParams.set("client_id", clientId);
+  url.searchParams.set("limit", String(limit));
+  url.searchParams.set("offset", String(offset));
+  url.searchParams.set("linked_partitioning", "1");
+  url.searchParams.set("app_locale", "en");
+  return url;
+}
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const WEB_CLIENT_TTL_MS = 3 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -235,7 +251,7 @@ class SoundCloudProvider {
     return this.ytDlpStatus;
   }
 
-  async search(rawQuery, { limit = 20 } = {}) {
+  async search(rawQuery, { limit = 20, offset = 0 } = {}) {
     const query = cleanText(rawQuery);
     if (query.length < 2 || query.length > 120) {
       const error = new Error("Поисковый запрос должен содержать от 2 до 120 символов");
@@ -244,18 +260,12 @@ class SoundCloudProvider {
       throw error;
     }
     const safeLimit = Math.max(1, Math.min(MAX_RESULTS, Number(limit) || 20));
-    if (this.usesOfficialApi) return this._officialSearch(query, safeLimit);
+    const safeOffset = requireNonNegativeInt(offset, 0);
+    if (this.usesOfficialApi) return this._officialSearch(query, safeLimit, safeOffset);
     this._assertPublicWebEnabled();
-    const payload = await this._webJson((webClientId) => {
-      const url = new URL(`${this.webApiBase}/search/tracks`);
-      url.searchParams.set("q", query);
-      url.searchParams.set("client_id", webClientId);
-      url.searchParams.set("limit", String(safeLimit));
-      url.searchParams.set("offset", "0");
-      url.searchParams.set("linked_partitioning", "1");
-      url.searchParams.set("app_locale", "en");
-      return url;
-    });
+    const payload = await this._webJson((webClientId) =>
+      searchTracksUrl(this.webApiBase, query, webClientId, safeLimit, safeOffset),
+    );
     return this._normalizeCollection(payload);
   }
 
@@ -377,27 +387,21 @@ class SoundCloudProvider {
     };
   }
 
-  async _officialSearch(query, limit) {
+  async _officialSearch(query, limit, offset = 0) {
     const url = new URL(`${this.apiBase}/tracks`);
     url.searchParams.set("q", query);
     url.searchParams.set("access", "playable");
     url.searchParams.set("limit", String(limit));
+    url.searchParams.set("offset", String(offset));
     url.searchParams.set("linked_partitioning", "true");
     try {
       const payload = await this._officialJson(url);
       return this._normalizeCollection(payload);
     } catch (error) {
       if (!this.publicWebEnabled || ![401, 403].includes(error.upstreamStatus)) throw error;
-      const payload = await this._webJson((webClientId) => {
-        const fallbackUrl = new URL(`${this.webApiBase}/search/tracks`);
-        fallbackUrl.searchParams.set("q", query);
-        fallbackUrl.searchParams.set("client_id", webClientId);
-        fallbackUrl.searchParams.set("limit", String(limit));
-        fallbackUrl.searchParams.set("offset", "0");
-        fallbackUrl.searchParams.set("linked_partitioning", "1");
-        fallbackUrl.searchParams.set("app_locale", "en");
-        return fallbackUrl;
-      });
+      const payload = await this._webJson((webClientId) =>
+        searchTracksUrl(this.webApiBase, query, webClientId, limit, offset),
+      );
       return this._normalizeCollection(payload);
     }
   }
@@ -460,7 +464,23 @@ class SoundCloudProvider {
   _normalizeCollection(payload) {
     const collection = Array.isArray(payload) ? payload : payload?.collection;
     if (!Array.isArray(collection)) return [];
-    return collection.map((track) => this._normalizeTrack(track)).filter(Boolean);
+    const tracks = collection.map((track) => this._normalizeTrack(track)).filter(Boolean);
+    // `linked_partitioning` responses carry a `next_href` cursor when more
+    // pages exist. The offset is re-parsed instead of blindly trusted so a
+    // malformed cursor can never loop the client back to page one.
+    const nextHref = typeof payload?.next_href === "string" ? payload.next_href : "";
+    if (nextHref) {
+      try {
+        const parsedOffset = requireNonNegativeInt(
+          new URL(nextHref, this.webApiBase).searchParams.get("offset"),
+          NaN,
+        );
+        if (Number.isFinite(parsedOffset)) tracks.nextOffset = parsedOffset;
+      } catch {
+        // An unparsable cursor simply ends pagination.
+      }
+    }
+    return tracks;
   }
 
   _normalizeTrack(track) {

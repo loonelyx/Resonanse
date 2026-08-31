@@ -17,6 +17,7 @@ import '../rooms/room_controller.dart';
 import '../rooms/room_track_upload_service.dart';
 import 'library_controller.dart';
 import 'models/track.dart';
+import '../../shared/widgets/resonanse_toast.dart';
 
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
@@ -782,13 +783,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           'Файл трека не найден: ${track.filePath}',
         );
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Файл трека не найден. Скачайте его или пересканируйте библиотеку.',
-              ),
-            ),
-          );
+          showResonanseToast(context, 'Файл трека не найден. Скачайте его или пересканируйте библиотеку.',);
         }
         return false;
       }
@@ -808,9 +803,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     } catch (error) {
       debugPrint('[LibraryScreen] Error playing track: $error');
       if (context.mounted && _trackSelections.isCurrent(generation)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ошибка воспроизведения трека')),
-        );
+        showResonanseToast(context, 'Ошибка воспроизведения трека');
       }
       return false;
     }
@@ -885,9 +878,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             .toString()
             .replaceFirst('Exception: ', '')
             .replaceFirst('Bad state: ', '');
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(message)));
+        showResonanseToast(context, message);
       }
       return false;
     }

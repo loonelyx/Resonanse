@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 import '../../core/utils/performance_mode_service.dart';
 
 /// Контейнер с эффектом блюра (Dual Kawase алгоритм через BackdropFilter).
-/// В облегчённом режиме блюр заменяется на полупрозрачную тёмную заливку.
+/// В облегчённом режиме блюр заменяется плотной тёмной заливкой («запечённый
+/// блюр»): панель остаётся читаемой, слои не просвечивают друг сквозь друга.
 class BlurredContainer extends StatelessWidget {
   const BlurredContainer({
     required this.child,
@@ -51,9 +52,18 @@ class BlurredContainer extends StatelessWidget {
 
     final bool blurAllowed = sigma > 0 && !performanceEffectsDisabled(context);
     if (!blurAllowed) {
+      // Baked-blur fallback: without the backdrop pass, a 0.14-alpha panel
+      // would let underlying content bleed through and stack unreadably.
+      // A dense dark fill approximates what this panel looked like blurred,
+      // at zero GPU cost — the weak-device mode stays usable and calm.
+      final double bakedOpacity =
+          opacity >= 0.6 ? opacity : (0.62 + opacity * 0.2).clamp(0.62, 0.9);
       return ClipRRect(
         borderRadius: borderRadius ?? BorderRadius.zero,
-        child: content,
+        child: ColoredBox(
+          color: Colors.black.withValues(alpha: bakedOpacity),
+          child: content,
+        ),
       );
     }
 

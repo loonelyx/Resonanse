@@ -394,7 +394,19 @@ class AudioPlayerService {
   Future<void> playUrl(String url) async {
     try {
       await enterRoomMode();
-      await _player.setUrl(url);
+      try {
+        await _player.setUrl(url).timeout(_networkLoadTimeout);
+      } on TimeoutException {
+        try {
+          await _player.stop().timeout(const Duration(seconds: 3));
+        } catch (_) {
+          // The next room command replaces the source anyway.
+        }
+        throw TimeoutException(
+          'Загрузка трека не завершилась — проверьте подключение',
+          _networkLoadTimeout,
+        );
+      }
       await _audioSession?.setActive(true);
       _startPlayback();
     } catch (e) {
@@ -449,7 +461,7 @@ class AudioPlayerService {
     await _localOperations.enqueue(generation, () async {
       if (navigationRevision != _queueNavigationRevision) return;
       try {
-        await _player.setAudioSource(
+        await _loadNetworkAudioSource(
           AudioSource.uri(
             Uri.parse(url),
             tag: MediaItem(id: trackId, title: title, artist: artist),
@@ -731,6 +743,32 @@ class AudioPlayerService {
         album: _localPlayerController.currentAlbum,
       ),
     );
+  }
+
+  /// Loads a remote source with a hard deadline.
+  ///
+  /// A stalled network load (dead CDN link, VPN black hole, half-open socket)
+  /// can keep `setAudioSource` pending forever — and the serialized queue then
+  /// blocks every later command, including local files. On timeout the player
+  /// is stopped so the abandoned load cannot silently start playing later, and
+  /// a normal error surfaces exactly like any other failed track.
+  static const Duration _networkLoadTimeout = Duration(seconds: 20);
+
+  Future<void> _loadNetworkAudioSource(AudioSource source) async {
+    try {
+      await _player.setAudioSource(source).timeout(_networkLoadTimeout);
+    } on TimeoutException {
+      try {
+        await _player.stop().timeout(const Duration(seconds: 3));
+      } catch (_) {
+        // A player that refuses to stop is still failed-and-forgotten; the
+        // next queued command replaces the source anyway.
+      }
+      throw TimeoutException(
+        'Загрузка трека не завершилась — проверьте подключение',
+        _networkLoadTimeout,
+      );
+    }
   }
 
   Future<bool> skipToNext({

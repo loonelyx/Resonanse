@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../../features/library/models/catalog_track.dart';
@@ -18,6 +19,16 @@ class SoundCloudStream {
   final String url;
   final String protocol;
   final String? codec;
+}
+
+/// One page of paginated SoundCloud search results.
+class SoundCloudSearchPage {
+  const SoundCloudSearchPage({required this.tracks, this.nextOffset});
+
+  final List<CatalogTrack> tracks;
+
+  /// Offset for the next page, or null when SoundCloud reports no more results.
+  final int? nextOffset;
 }
 
 class _BoundedHttpResponse {
@@ -115,6 +126,18 @@ class SoundCloudClient {
   Future<String>? _webClientRequest;
 
   Future<List<CatalogTrack>> search(String rawQuery, {int limit = 20}) async {
+    return (await searchPage(rawQuery, limit: limit)).tracks;
+  }
+
+  /// One page of SoundCloud search results. `offset` comes from the previous
+  /// page's [SoundCloudSearchPage.nextOffset]; a null cursor means the results
+  /// are exhausted. Transient transport failures (mobile spotty links, VPN
+  /// handshakes) are retried once before surfacing.
+  Future<SoundCloudSearchPage> searchPage(
+    String rawQuery, {
+    int limit = 20,
+    int offset = 0,
+  }) async {
     final String query = _cleanText(rawQuery);
     if (query.length < 2 || query.length > 120) {
       throw const FormatException(
@@ -122,28 +145,81 @@ class SoundCloudClient {
       );
     }
     final int safeLimit = limit.clamp(1, 50).toInt();
-    final Map<String, dynamic> payload = await _webJson((String clientId) {
-      return Uri.parse('$webApiBase/search/tracks').replace(
-        queryParameters: <String, String>{
-          'q': query,
-          'client_id': clientId,
-          'limit': '$safeLimit',
-          'offset': '0',
-          'linked_partitioning': '1',
-          'app_locale': 'en',
-        },
-      );
-    });
-    final Object? rawCollection = payload['collection'];
-    final List<dynamic> collection = rawCollection is List<dynamic>
-        ? rawCollection
-        : <dynamic>[];
-    return collection
-        .map(_asStringMap)
-        .whereType<Map<String, dynamic>>()
-        .map(_normalizeTrack)
-        .whereType<CatalogTrack>()
-        .toList(growable: false);
+    final int safeOffset = offset < 0 ? 0 : offset;
+    Object? lastError;
+    for (int attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        final Map<String, dynamic> payload = await _webJson((String clientId) {
+          return Uri.parse('$webApiBase/search/tracks').replace(
+            queryParameters: <String, String>{
+              'q': query,
+              'client_id': clientId,
+              'limit': '$safeLimit',
+              'offset': '$safeOffset',
+              'linked_partitioning': '1',
+              'app_locale': 'en',
+            },
+          );
+        });
+        final Object? rawCollection = payload['collection'];
+        final List<dynamic> collection = rawCollection is List<dynamic>
+            ? rawCollection
+            : <dynamic>[];
+        final List<CatalogTrack> tracks = collection
+            .map(_asStringMap)
+            .whereType<Map<String, dynamic>>()
+            .map(_normalizeTrack)
+            .whereType<CatalogTrack>()
+            .toList(growable: false);
+        return SoundCloudSearchPage(
+          tracks: tracks,
+          nextOffset: _nextOffsetFrom(payload['next_href']),
+        );
+      } on FormatException {
+        rethrow;
+      } catch (error) {
+        lastError = error;
+        // Only genuine transport failures get a second chance here. Stale
+        // credentials are already retried inside _webJson, and deterministic
+        // answers (oversized payload, rate limit) must not be repeated.
+        if (attempt == 0 && _isTransientNetworkError(error)) {
+          _invalidateWebClient();
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw lastError ?? Exception('SoundCloud сейчас недоступен');
+  }
+
+  /// Transport-level failures worth one retry on flaky links (mobile data
+  /// handovers, VPN tunnels). Deterministic API answers never qualify.
+  static bool _isTransientNetworkError(Object error) {
+    if (error is TimeoutException || error is http.ClientException) return true;
+    if (!kIsWeb) {
+      final String text = '$error';
+      return text.contains('SocketException') ||
+          text.contains('Connection closed') ||
+          text.contains('Connection reset') ||
+          text.contains('Failed host lookup');
+    }
+    return false;
+  }
+
+  /// Extracts the `offset` cursor from a SoundCloud `next_href`. Refuses
+  /// relative or non-HTTPS cursors: pagination must never loop back or leak
+  /// through an unexpected origin.
+  @visibleForTesting
+  static int? debugNextOffsetFrom(Object? nextHref) => _nextOffsetFrom(nextHref);
+
+  static int? _nextOffsetFrom(Object? nextHref) {
+    if (nextHref is! String || nextHref.isEmpty) return null;
+    final Uri? uri = Uri.tryParse(nextHref);
+    if (uri == null || !uri.hasScheme || uri.scheme != 'https') return null;
+    final String rawOffset = uri.queryParameters['offset'] ?? '';
+    final int? parsed = int.tryParse(rawOffset);
+    return parsed == null || parsed <= 0 ? null : parsed;
   }
 
   Future<CatalogTrack> resolveUrl(String rawUrl) async {
@@ -322,6 +398,32 @@ class SoundCloudClient {
   }
 
   Future<_BoundedHttpResponse> _boundedGet(
+    Uri uri, {
+    required Map<String, String> headers,
+    required Set<String> allowedContentTypes,
+  }) async {
+    Object? lastError;
+    for (int attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await _boundedGetOnce(
+          uri,
+          headers: headers,
+          allowedContentTypes: allowedContentTypes,
+        );
+      } catch (error) {
+        // Only transport-level failures are worth a retry. Content/type errors
+        // and HTTP status codes are deterministic answers, not flaky links.
+        if (!_isTransientNetworkError(error) || attempt > 0) rethrow;
+        lastError = error;
+        await Future<void>.delayed(
+          Duration(milliseconds: 250 * (attempt + 1)),
+        );
+      }
+    }
+    throw lastError ?? Exception('SoundCloud сейчас недоступен');
+  }
+
+  Future<_BoundedHttpResponse> _boundedGetOnce(
     Uri uri, {
     required Map<String, String> headers,
     required Set<String> allowedContentTypes,

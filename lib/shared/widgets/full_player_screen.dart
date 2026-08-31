@@ -20,6 +20,7 @@ import '../../core/utils/url_utils.dart';
 import '../../core/utils/user_utils.dart';
 import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
+import 'resonanse_toast.dart';
 import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
 import '../../features/rooms/room_track_upload_service.dart';
@@ -110,7 +111,7 @@ class FullPlayerScreen extends StatelessWidget {
         children: <Widget>[
           Positioned.fill(
             child: lowEnd
-                ? const ColoredBox(color: Color(0x03FFFFFF))
+                ? const ColoredBox(color: Color(0xB8000000))
                 : BackdropFilter(
                     filter: ImageFilter.blur(
                       sigmaX: animationsDisabled ? 7 : 14,
@@ -217,6 +218,53 @@ class _PlayerBodyState extends State<_PlayerBody> {
   bool _isUploading = false;
   bool _isDownloadingCatalogTrack = false;
 
+  // Swipe-down-to-collapse. The player keeps its BouncingScrollPhysics; this
+  // only *observes* the overscroll stretch at the top and turns a deliberate
+  // downward drag into a route pop. The bounce itself is untouched.
+  double _collapseDragExtent = 0;
+
+  bool _handleCollapseOverscroll(OverscrollNotification notification) {
+    if (notification.overscroll < 0) {
+      // Only reacts when the content is already at the very top and the user
+      // keeps pulling down (negative overscroll = upward boundary stretch).
+      _collapseDragExtent -= notification.overscroll;
+      if (_collapseDragExtent > 90) {
+        _collapseDragExtent = 0;
+        if (mounted && Navigator.of(context).canPop()) {
+          Navigator.of(context).pop();
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _onPlayerScrollNotification(ScrollNotification notification) {
+    if (notification is OverscrollNotification) {
+      return _handleCollapseOverscroll(notification);
+    }
+    if (notification is ScrollEndNotification) {
+      _resetCollapseDrag();
+    }
+    return false;
+  }
+
+  void _resetCollapseDrag() {
+    _collapseDragExtent = 0;
+  }
+
+  /// Header drag: pulling the whole header down collapses the player, like
+  /// the arrow button. Buttons inside the header still win taps; only a
+  /// deliberate vertical drag triggers this.
+  void _onHeaderVerticalDrag(DragEndDetails details) {
+    _resetCollapseDrag();
+    if (details.primaryVelocity == null) return;
+    if (details.primaryVelocity! > 420 &&
+        mounted &&
+        Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _togglePlayback() async {
     if (widget.isRoomMode) {
       widget.roomController.togglePlayback();
@@ -260,18 +308,20 @@ class _PlayerBodyState extends State<_PlayerBody> {
           final double horizontalPadding = viewport.maxWidth < 380 ? 16 : 24;
           final double artworkSize = (viewport.maxWidth - horizontalPadding * 2)
               .clamp(180.0, 330.0);
-          return Column(
-            children: <Widget>[
-              Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: EdgeInsets.all(horizontalPadding),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      // Обложка трека
-                      Center(
-                        child: Container(
+          return NotificationListener<ScrollNotification>(
+            onNotification: _onPlayerScrollNotification,
+            child: Column(
+              children: <Widget>[
+                Expanded(
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: EdgeInsets.all(horizontalPadding),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        // Обложка трека
+                        Center(
+                          child: Container(
                           width: artworkSize,
                           height: artworkSize,
                           decoration: BoxDecoration(
@@ -673,7 +723,8 @@ class _PlayerBodyState extends State<_PlayerBody> {
                     ],
                   ),
                 ),
-            ],
+              ],
+            ),
           );
         },
       ),
@@ -708,11 +759,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
       return;
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Нет подключения к комнате. Черновик сохранён.'),
-      ),
-    );
+    showResonanseToast(context, 'Нет подключения к комнате. Черновик сохранён.');
   }
 
   Future<void> _pickAndUploadTrack() async {
@@ -832,9 +879,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
                   .toString()
                   .replaceFirst('Exception: ', '')
                   .replaceFirst('Bad state: ', '');
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Ошибка загрузки: $message')));
+        showResonanseToast(context, 'Ошибка загрузки: $message');
       }
     } finally {
       if (pickedFile?.isTemporary == true) {
@@ -864,10 +909,6 @@ class _PlayerBodyState extends State<_PlayerBody> {
 
     if (current.isDownloaded && current.filePath.trim().isNotEmpty) {
       if (await File(current.filePath).exists()) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Трек уже доступен офлайн')),
-        );
         return;
       }
       await widget.libraryController.clearMissingDownloadedCatalogTrack(
@@ -901,10 +942,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
         filePath: filePath,
         artworkPath: artworkPath,
       );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Трек сохранён для офлайн-прослушивания')),
-      );
+      // No success snackbar: the download icon already shows the saved state.
     } catch (error, stackTrace) {
       await ErrorLogService.record(
         'FullPlayerScreen.downloadCatalogTrack',
@@ -916,9 +954,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
           .toString()
           .replaceFirst('Exception: ', '')
           .replaceFirst('Bad state: ', '');
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(message)));
+      showResonanseToast(context, message);
     } finally {
       if (mounted) setState(() => _isDownloadingCatalogTrack = false);
     }
@@ -927,39 +963,28 @@ class _PlayerBodyState extends State<_PlayerBody> {
   void _retryPendingRoomTrack() {
     final bool published = widget.roomController.retryPendingRoomTrack();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          published
-              ? 'Трек опубликован в комнате.'
-              : 'Нет подключения или вы больше не лидер. Трек сохранён для повтора.',
-        ),
-      ),
+    showResonanseToast(
+      context,
+      published
+          ? 'Трек опубликован в комнате.'
+          : 'Нет подключения или вы больше не лидер. Трек сохранён для повтора.',
     );
   }
 
   void _showUploadUnavailable() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Загрузка доступна только лидеру при активном подключении к комнате.',
-        ),
-      ),
+    showResonanseToast(
+      context,
+      'Загрузка доступна только лидеру при активном подключении к комнате.',
     );
   }
 
   void _showPendingUpload() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: const Text(
-          'Трек загружен, но связь потеряна. Он сохранён для публикации после подключения.',
-        ),
-        action: SnackBarAction(
-          label: 'Повторить',
-          onPressed: _retryPendingRoomTrack,
-        ),
-      ),
+    showResonanseToast(
+      context,
+      'Трек загружен, но связь потеряна. Он сохранён для публикации после подключения.',
+      actionLabel: 'Повторить',
+      onAction: _retryPendingRoomTrack,
     );
   }
 
@@ -1242,13 +1267,15 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
         builder: (BuildContext context, BoxConstraints viewport) {
           final bool compact = viewport.maxWidth < 380;
           final double horizontalPadding = compact ? 14 : 20;
-          return CustomScrollView(
-            key: const ValueKey<String>('full-player-scroll'),
-            physics: const AlwaysScrollableScrollPhysics(
-              parent: BouncingScrollPhysics(),
-            ),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            slivers: <Widget>[
+          return NotificationListener<ScrollNotification>(
+            onNotification: _onPlayerScrollNotification,
+            child: CustomScrollView(
+              key: const ValueKey<String>('full-player-scroll'),
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              slivers: <Widget>[
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   horizontalPadding,
@@ -1273,6 +1300,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                 ),
               ),
             ],
+            ),
           );
         },
       ),
@@ -1281,62 +1309,70 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
 
   Widget _buildHeader(bool compact) {
     final String? owner = widget.roomController.ownerNickname;
-    return _GlassSurface(
-      radius: 30,
-      opacity: 0.13,
-      blur: 7,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 62),
-        child: Row(
-          children: <Widget>[
-            _GlassIconButton(
-              tooltip: 'Свернуть',
-              icon: Icons.keyboard_arrow_down_rounded,
-              iconSize: 38,
-              onPressed: () => Navigator.of(context).pop(),
-            ),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Text(
-                    widget.isRoomMode ? 'Комната' : 'Локальный плеер',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.1,
-                    ),
-                  ),
-                  if (widget.isRoomMode && owner != null && owner.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        owner.toUpperCase(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: Colors.white70,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 3,
-                        ),
+    return GestureDetector(
+      // Swipe the header down to collapse the player — same as the arrow.
+      // The header is not a scrollable, so this never fights the bounce.
+      onVerticalDragEnd: _onHeaderVerticalDrag,
+      behavior: HitTestBehavior.opaque,
+      child: _GlassSurface(
+        radius: 30,
+        opacity: 0.13,
+        blur: 7,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 62),
+          child: Row(
+            children: <Widget>[
+              _GlassIconButton(
+                tooltip: 'Свернуть',
+                icon: Icons.keyboard_arrow_down_rounded,
+                iconSize: 38,
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      widget.isRoomMode ? 'Комната' : 'Локальный плеер',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.1,
                       ),
                     ),
-                ],
+                    if (widget.isRoomMode && owner != null && owner.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          owner.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(
+                            context,
+                          ).textTheme.labelSmall?.copyWith(
+                            color: Colors.white70,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 3,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            if (widget.isRoomMode)
-              _GlassIconButton(
-                tooltip: 'Настройки комнаты',
-                icon: Icons.settings_rounded,
-                onPressed: _showRoomOptions,
-              )
-            else
-              const SizedBox(width: 48),
-          ],
+              if (widget.isRoomMode)
+                _GlassIconButton(
+                  tooltip: 'Настройки комнаты',
+                  icon: Icons.settings_rounded,
+                  onPressed: _showRoomOptions,
+                )
+              else
+                const SizedBox(width: 48),
+            ],
+          ),
         ),
       ),
     );
@@ -1796,15 +1832,11 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       message: message,
     );
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          reported
-              ? 'Жалоба отправлена на проверку'
-              : widget.roomController.lastError ??
-                    'Не удалось отправить жалобу',
-        ),
-      ),
+    showResonanseToast(
+      context,
+      reported
+          ? 'Жалоба отправлена на проверку'
+          : widget.roomController.lastError ?? 'Не удалось отправить жалобу',
     );
   }
 
@@ -1836,23 +1868,14 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       participant.userId,
     );
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          blocked
-              ? '${participant.displayName} заблокирован'
-              : widget.roomController.lastError ??
-                    'Не удалось заблокировать пользователя',
-        ),
-        action: blocked
-            ? SnackBarAction(
-                label: 'Отменить',
-                onPressed: () {
-                  widget.roomController.unblockParticipant(participant.userId);
-                },
-              )
-            : null,
-      ),
+    // The block confirmation already explained the consequence; an "Отменить"
+    // action would need a persistent bar, so a plain toast suffices here.
+    showResonanseToast(
+      context,
+      blocked
+          ? '${participant.displayName} заблокирован'
+          : widget.roomController.lastError ??
+                'Не удалось заблокировать пользователя',
     );
   }
 
@@ -2114,11 +2137,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       return;
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Нет подключения к комнате. Черновик сохранён.'),
-      ),
-    );
+    showResonanseToast(context, 'Нет подключения к комнате. Черновик сохранён.');
   }
 
   @override

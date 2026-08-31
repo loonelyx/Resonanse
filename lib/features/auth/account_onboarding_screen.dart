@@ -5,6 +5,7 @@ import '../../core/utils/auth_service.dart';
 import '../../core/utils/external_link_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
+import '../../shared/widgets/resonanse_toast.dart';
 
 enum AccountOnboardingMode { signUpDetails, signUpPassword, login }
 
@@ -194,11 +195,7 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
       '$base/governance/$document',
     );
     if (!opened && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Не удалось открыть документ. Проверьте подключение.'),
-        ),
-      );
+      showResonanseToast(context, 'Не удалось открыть документ. Проверьте подключение.');
     }
   }
 

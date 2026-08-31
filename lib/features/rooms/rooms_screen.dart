@@ -15,6 +15,7 @@ import '../../shared/widgets/shimmer_loading.dart';
 import 'room_controller.dart';
 import 'room_summary.dart';
 import 'rooms_api.dart';
+import '../../shared/widgets/resonanse_toast.dart';
 
 class RoomsScreen extends StatefulWidget {
   const RoomsScreen({
@@ -688,9 +689,7 @@ class RoomsScreenState extends State<RoomsScreen> {
 
   void _showRoomError(String message) {
     if (!mounted || message.isEmpty) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
+    showResonanseToast(context, message);
   }
 
   Future<void> _openRoom(RoomSummary room) async {

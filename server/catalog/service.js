@@ -185,8 +185,8 @@ class CatalogService {
     if (startWorker) this.wakeWorker();
   }
 
-  async search(query, { limit = 20 } = {}) {
-    const found = await this.provider.search(query, { limit });
+  async search(query, { limit = 20, offset = 0 } = {}) {
+    const found = await this.provider.search(query, { limit, offset });
     const tracks = [];
     for (const track of found) {
       const existing = await this.db.getCatalogTrack(track.catalogId);
@@ -198,6 +198,7 @@ class CatalogService {
         tracks.push(discoveredTrack(track));
       }
     }
+    tracks.nextOffset = found.nextOffset;
     return tracks;
   }
 

@@ -2117,8 +2117,9 @@ app.get(
   asyncHandler(async (req, res) => {
     const query = String(req.query.q || "");
     const limit = Number.parseInt(String(req.query.limit || "20"), 10);
-    const tracks = await catalogService.search(query, { limit });
-    return res.json({ tracks, provider: "soundcloud" });
+    const offset = Number.parseInt(String(req.query.offset || "0"), 10);
+    const tracks = await catalogService.search(query, { limit, offset });
+    return res.json({ tracks, provider: "soundcloud", nextOffset: tracks.nextOffset ?? null });
   }),
 );
 

@@ -11,6 +11,7 @@ import '../../core/utils/external_link_service.dart';
 import '../../core/utils/ui_color_utils.dart';
 import '../../features/rooms/room_controller.dart';
 import 'blurred_container.dart';
+import 'resonanse_toast.dart';
 
 enum AppStatusOrbKind { checking, offline, syncing, slow, stable }
 
@@ -481,17 +482,13 @@ class _StatusDetailsSheet extends StatelessWidget {
     } else {
       room.requestSync();
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Запрос синхронизации отправлен')),
-    );
+    showResonanseToast(context, 'Запрос синхронизации отправлен');
   }
 
   Future<void> _openUpdate(BuildContext context, String? url) async {
     final bool opened = await ExternalLinkService.openHttpsUrl(url);
     if (!opened && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Не удалось открыть ссылку обновления')),
-      );
+      showResonanseToast(context, 'Не удалось открыть ссылку обновления');
     }
   }
 }

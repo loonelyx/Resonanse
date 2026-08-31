@@ -14,6 +14,7 @@ import '../features/rooms/room_controller.dart';
 import '../shared/widgets/shader_background.dart';
 import 'home_screen.dart';
 import 'theme.dart';
+import '../shared/widgets/resonanse_toast.dart';
 
 class ResonanseApp extends StatefulWidget {
   const ResonanseApp({super.key});
@@ -100,16 +101,12 @@ class BackendStatusGate extends StatelessWidget {
 
   Future<void> _openUpdateSource(BuildContext context, String? rawUrl) async {
     if (rawUrl == null || !rawUrl.startsWith('https://')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ссылка на обновление пока недоступна')),
-      );
+      showResonanseToast(context, 'Ссылка на обновление пока недоступна');
       return;
     }
     final bool opened = await ExternalLinkService.openHttpsUrl(rawUrl);
     if (!opened && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Не удалось открыть ссылку')),
-      );
+      showResonanseToast(context, 'Не удалось открыть ссылку');
     }
   }
 

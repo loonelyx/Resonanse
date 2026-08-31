@@ -16,6 +16,7 @@ import '../../shared/widgets/blurred_container.dart';
 import '../library/library_controller.dart';
 import '../rooms/room_controller.dart';
 import 'widgets/marquee_text.dart';
+import '../../shared/widgets/resonanse_toast.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -191,25 +192,7 @@ class _ProfilePageState extends State<ProfilePage> {
         message = 'Никнейм обновлён';
       }
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            message,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.onSurface,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-          backgroundColor: Theme.of(
-            context,
-          ).colorScheme.surfaceContainerHighest,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-          margin: const EdgeInsets.all(16),
-        ),
-      );
+      showResonanseToast(context, message);
     }
   }
 
@@ -298,9 +281,7 @@ class _ProfilePageState extends State<ProfilePage> {
     passwordController.dispose();
     if (password == null || !mounted) return;
     if (password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Введите пароль от аккаунта')),
-      );
+      showResonanseToast(context, 'Введите пароль от аккаунта');
       return;
     }
     final String? deletedAccountId = AuthService.instance.accountId;
@@ -308,13 +289,9 @@ class _ProfilePageState extends State<ProfilePage> {
     final bool deleted = await AuthService.instance.deleteAccount(password);
     if (!mounted) return;
     if (!deleted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            AuthService.instance.lastErrorMessage ??
-                'Не удалось удалить аккаунт',
-          ),
-        ),
+      showResonanseToast(
+        context,
+        AuthService.instance.lastErrorMessage ?? 'Не удалось удалить аккаунт',
       );
       return;
     }
@@ -351,9 +328,7 @@ class _ProfilePageState extends State<ProfilePage> {
       AccountExportResult.unavailable =>
         'Не удалось открыть системное меню сохранения',
     };
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    showResonanseToast(context, message);
   }
 
   String _formatDate(DateTime date) {
@@ -417,23 +392,18 @@ class _ProfilePageState extends State<ProfilePage> {
     if (confirmed != true || !mounted) return;
     final bool shared = await DiagnosticShareService.shareText(report);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          shared
-              ? 'Открыто системное меню отправки'
-              : 'Не удалось открыть системное меню отправки',
-        ),
-      ),
+    showResonanseToast(
+      context,
+      shared
+          ? 'Открыто системное меню отправки'
+          : 'Не удалось открыть системное меню отправки',
     );
   }
 
   Future<void> _clearErrorReport() async {
     await ErrorLogService.clear();
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Журнал ошибок очищен')));
+    showResonanseToast(context, 'Журнал ошибок очищен');
   }
 
   void toggleSettings() {

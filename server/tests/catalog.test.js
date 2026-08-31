@@ -275,6 +275,32 @@ describe("SoundCloud catalog provider", () => {
     expect(searchUrl.searchParams.get("client_id")).toBe(webClientId);
   });
 
+  test("web search honors the offset cursor and reports the next page", async () => {
+    const calls = [];
+    const webClientId = "p".repeat(32);
+    const provider = new SoundCloudProvider({
+      clientId: "",
+      clientSecret: "",
+      publicWebEnabled: true,
+      fetchImpl: async (url) => {
+        calls.push(String(url));
+        if (String(url).startsWith("https://m.soundcloud.com/search/sounds")) {
+          return fakeResponse(nextDataHtml({ runtimeConfig: { clientId: webClientId } }));
+        }
+        return fakeResponse({
+          collection: [{ id: 99, kind: "track", title: "Paged", permalink_url: "https://soundcloud.com/a/paged" }],
+          next_href: "https://api-v2.soundcloud.com/search/tracks?q=paged&offset=40&linked_partitioning=1",
+        });
+      },
+    });
+
+    const found = await provider.search("paged", { limit: 20, offset: 20 });
+    expect(found[0]).toEqual(expect.objectContaining({ catalogId: "soundcloud_99" }));
+    expect(found.nextOffset).toBe(40);
+    const searchUrl = new URL(calls[1]);
+    expect(searchUrl.searchParams.get("offset")).toBe("20");
+  });
+
   test("falls back to the legacy web bootstrap when the mobile page is unavailable", async () => {
     const webClientId = "f".repeat(32);
     const provider = new SoundCloudProvider({

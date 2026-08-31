@@ -31,10 +31,25 @@ class CatalogPlayback {
   final String mode;
 }
 
+/// One page of catalog search results plus the cursor for the next page.
+class CatalogSearchPage {
+  const CatalogSearchPage({required this.tracks, this.nextOffset});
+
+  final List<CatalogTrack> tracks;
+
+  /// Offset of the next results page, or null when results are exhausted.
+  final int? nextOffset;
+}
+
 class CatalogService {
   CatalogService._();
 
   static SoundCloudClient _soundCloud = SoundCloudClient();
+
+  /// Shared keep-alive client for artwork downloads. A fresh client per
+  /// artwork paid a full TCP+TLS handshake on every cover — slow on mobile
+  /// data and fragile behind VPNs, where extra handshakes multiply failures.
+  static final http.Client _artworkHttpClient = http.Client();
   static bool _serverConnected = false;
   static final Map<String, CatalogTrack> _pendingServerCopies =
       <String, CatalogTrack>{};
@@ -47,30 +62,52 @@ class CatalogService {
     if (connected) unawaited(_flushServerCopies());
   }
 
+  /// Convenience wrapper: first page of results only. Used by flows that
+  /// resolve one specific track, not by the search UI (which pages through).
   static Future<List<CatalogTrack>> search(
     String query, {
     int limit = 20,
   }) async {
+    return (await searchPage(query, limit: limit)).tracks;
+  }
+
+  /// One page of search results. Returns the page SoundCloud (direct or via
+  /// the Resonanse server) produced for [offset], together with the cursor for
+  /// the next page when more results exist.
+  static Future<CatalogSearchPage> searchPage(
+    String query, {
+    int limit = 20,
+    int offset = 0,
+  }) async {
     final String cleaned = query.trim();
-    if (cleaned.length < 2) return <CatalogTrack>[];
+    if (cleaned.length < 2) {
+      return const CatalogSearchPage(tracks: <CatalogTrack>[]);
+    }
     if (_isSoundCloudUrl(cleaned)) {
-      return <CatalogTrack>[await resolveUrl(cleaned)];
+      final CatalogTrack resolved = await resolveUrl(cleaned);
+      return CatalogSearchPage(tracks: <CatalogTrack>[resolved]);
     }
 
     if (directSoundCloudEnabled) {
       try {
-        final List<CatalogTrack> direct = await _soundCloud.search(
+        final SoundCloudSearchPage direct = await _soundCloud.searchPage(
           cleaned,
           limit: limit,
+          offset: offset,
         );
-        if (direct.isNotEmpty || !isServerConnected) return direct;
+        if (direct.tracks.isNotEmpty || !isServerConnected) {
+          return CatalogSearchPage(
+            tracks: direct.tracks,
+            nextOffset: direct.nextOffset,
+          );
+        }
       } catch (directError, directStackTrace) {
         if (!isServerConnected) {
           Error.throwWithStackTrace(directError, directStackTrace);
         }
       }
     }
-    return _searchFromServer(cleaned, limit: limit);
+    return _searchPageFromServer(cleaned, limit: limit, offset: offset);
   }
 
   static Future<CatalogTrack> importUrl(String url) async {
@@ -372,15 +409,17 @@ class CatalogService {
         .toList(growable: false);
   }
 
-  static Future<List<CatalogTrack>> _searchFromServer(
+  static Future<CatalogSearchPage> _searchPageFromServer(
     String query, {
     required int limit,
+    required int offset,
   }) async {
     final Uri endpoint = Uri(
       path: '/catalog/search',
       queryParameters: <String, String>{
         'q': query,
         'limit': '${limit.clamp(1, 50)}',
+        if (offset > 0) 'offset': '$offset',
       },
     );
     final http.Response response = await ResonanseApiClient.get(
@@ -392,11 +431,16 @@ class CatalogService {
     if (rawTracks is! List) {
       throw const FormatException('Сервер не вернул список треков');
     }
-    return rawTracks
+    final List<CatalogTrack> tracks = rawTracks
         .whereType<Map<String, dynamic>>()
         .map(CatalogTrack.fromJson)
         .where((CatalogTrack track) => track.id.isNotEmpty)
         .toList(growable: false);
+    final Object? rawNextOffset = payload['nextOffset'];
+    final int? nextOffset = rawNextOffset is num && rawNextOffset > 0
+        ? rawNextOffset.toInt()
+        : null;
+    return CatalogSearchPage(tracks: tracks, nextOffset: nextOffset);
   }
 
   static Future<String?> cacheArtwork(CatalogTrack track) async {
@@ -411,12 +455,7 @@ class CatalogService {
 
       Uint8List? bytes;
       for (final Uri uri in candidates) {
-        final http.Client client = http.Client();
-        try {
-          bytes = await _downloadArtwork(client, uri);
-        } finally {
-          client.close();
-        }
+        bytes = await _downloadArtwork(_artworkHttpClient, uri);
         if (bytes != null) break;
       }
       if (bytes == null || bytes.isEmpty) return null;
@@ -431,6 +470,34 @@ class CatalogService {
     Uri uri,
   ) async {
     const int maxArtworkBytes = 8 * 1024 * 1024;
+    Object? lastError;
+    for (int attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await _downloadArtworkOnce(client, uri, maxArtworkBytes);
+      } catch (error) {
+        final bool transient = error is TimeoutException ||
+            error is http.ClientException ||
+            '$error'.contains('SocketException') ||
+            '$error'.contains('Connection closed') ||
+            '$error'.contains('Connection reset');
+        if (!transient) return null;
+        lastError = error;
+        // A transient transport hiccup (mobile data, VPN handover) deserves
+        // one retry on the shared keep-alive connection.
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+      }
+    }
+    debugPrint('[CatalogService] artwork download failed: $lastError');
+    return null;
+  }
+
+  static Future<Uint8List?> _downloadArtworkOnce(
+    http.Client client,
+    Uri uri,
+    int maxArtworkBytes,
+  ) async {
     final http.Request request = http.Request('GET', uri)
       ..headers['accept'] = 'image/jpeg,image/png,image/webp';
     final http.StreamedResponse response = await client
@@ -442,6 +509,9 @@ class CatalogService {
         (contentLength != null && contentLength > maxArtworkBytes) ||
         (contentType != null &&
             !contentType.toLowerCase().startsWith('image/'))) {
+      // Drain the body so the keep-alive connection can be reused instead of
+      // being torn down after every non-200 candidate.
+      await response.stream.drain<void>().catchError((Object _) {});
       return null;
     }
 
