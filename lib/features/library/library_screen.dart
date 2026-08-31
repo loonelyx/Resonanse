@@ -445,9 +445,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
       child: Column(
         children: <Widget>[
           // A scan does not know how many tracks it will find — it may find
-          // none. Three track-shaped rows would promise three tracks, so this
-          // is one neutral block: work is happening, the outcome is open.
-          const ShimmerLoading(child: ShimmerBox(height: 62, borderRadius: 8)),
+          // none, so an honest spinner replaces any content-shaped skeleton.
+          const SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
           const SizedBox(height: 16),
           Text(
             library.scanProgressMessage ?? 'Сканирование устройства...',

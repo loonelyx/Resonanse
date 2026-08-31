@@ -16,7 +16,6 @@ import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../../features/rooms/room_controller.dart';
-import 'shimmer_loading.dart';
 import 'resonanse_toast.dart';
 
 const double searchFieldCollapsedHeight = 40;
@@ -843,16 +842,28 @@ class _SearchOverlayState extends State<SearchOverlay> {
           MediaQuery.viewPaddingOf(context).bottom,
     );
 
-    // A pending query has no known result count — it may return nothing at all.
-    // Five row-shaped placeholders promised five tracks and then dissolved into
-    // "Ничего не найдено", so loading shows one neutral block instead.
+    // A pending query has no known result count — it may return nothing at
+    // all, so an honest spinner replaces any row-shaped skeleton.
     if (_isLoading && _tracks.isEmpty) {
-      return ListView(
-        padding: listPadding,
-        physics: const NeverScrollableScrollPhysics(),
-        children: const <Widget>[
-          ShimmerLoading(child: ShimmerBox(height: 57, borderRadius: 11)),
-        ],
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 42),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: const <Widget>[
+              SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              SizedBox(height: 14),
+              Text(
+                'Ищу треки…',
+                style: TextStyle(color: Colors.white54, fontSize: 13),
+              ),
+            ],
+          ),
+        ),
       );
     }
 

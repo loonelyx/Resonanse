@@ -13,6 +13,7 @@ import '../../core/utils/local_auth_store.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
 import '../../shared/widgets/blurred_container.dart';
+import '../../shared/widgets/shimmer_loading.dart';
 import '../library/library_controller.dart';
 import '../rooms/room_controller.dart';
 import 'widgets/marquee_text.dart';
@@ -57,7 +58,8 @@ class ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      // Guaranteed structure (see _ProfilePageState.build): shimmer skeleton.
+      return const _ProfileLoadingSkeleton();
     }
 
     return ProfilePage(
@@ -415,7 +417,11 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      // The profile structure is guaranteed: the identity card, the stats
+      // card and the settings card always exist — only their values load.
+      // A shimmer skeleton mirroring that structure is honest here, unlike
+      // screens whose content count is unknown.
+      return const _ProfileLoadingSkeleton();
     }
 
     return SafeArea(
@@ -838,6 +844,84 @@ class _AccountSyncBannerState extends State<_AccountSyncBanner> {
                       label: Text(_isRetrying ? 'Синхронизация…' : 'Повторить'),
                     ),
                   ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shimmer skeleton mirroring the profile page's guaranteed structure:
+/// identity card (avatar circle + two text bars), stats card and settings
+/// card. It promises exactly the panels that always render — no invented
+/// row counts.
+class _ProfileLoadingSkeleton extends StatelessWidget {
+  const _ProfileLoadingSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    Widget panel({required Widget child}) {
+      return Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.035),
+          borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
+            width: UIConstants.borderWidth,
+          ),
+        ),
+        child: child,
+      );
+    }
+
+    return ShimmerLoading(
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            panel(
+              child: Row(
+                children: <Widget>[
+                  const ShimmerBox(width: 68, height: 68, borderRadius: 34),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: const <Widget>[
+                        ShimmerBox(width: 150, height: 18, borderRadius: 7),
+                        SizedBox(height: 8),
+                        ShimmerBox(width: 96, height: 14, borderRadius: 7),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: const <Widget>[
+                  ShimmerBox(width: 132, height: 16, borderRadius: 7),
+                  SizedBox(height: 14),
+                  ShimmerBox(height: 40, borderRadius: 8),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: const <Widget>[
+                  ShimmerBox(width: 110, height: 16, borderRadius: 7),
+                  SizedBox(height: 14),
+                  ShimmerBox(height: 52, borderRadius: 8),
                 ],
               ),
             ),

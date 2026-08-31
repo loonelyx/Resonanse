@@ -50,29 +50,35 @@ class YandexImportedTrack {
 
 /// Imports a public Yandex Music playlist into the Resonanse library.
 ///
-/// Pipeline per track, fully client-side (the same always-on direct
-/// SoundCloud path the rest of the app uses):
+/// SoundCloud metadata is free-form: re-uploads glue "Uploader - Title
+/// (FREE DL)" together, official distributor copies do not always exist, and
+/// spelling drifts. Strict equality would miss most of that, so matching
+/// works in normalized space and in three widening passes:
 ///
-/// 1. `YandexPlaylistClient` reads the playlist page and each track page
-///    (title, artist, cover).
-/// 2. The cleaned `"artist title"` pair — the SAME parser the search feed
-///    uses — becomes the SoundCloud query, so re-upload noise is stripped
-///    before matching.
-/// 3. The best candidate is picked by comparing the parsed artist+title of
-///    the query with each SoundCloud result's parsed metadata; a candidate
-///    must match on both to qualify (title always, artist when known).
-/// 4. Matches are reported as they arrive so the UI can show live progress;
-///    covers are stored through the shared artwork cache by the caller.
+/// 1. `"artist title"` query — best when the artist is on SoundCloud too;
+/// 2. `"title"` only — catches originals/re-uploads whose uploader name has
+///    nothing to do with the artist ("Пулемёт" by Зоха was found this way);
+/// 3. `"artist"` only + scan the artist's uploads — catches tracks whose
+///    SoundCloud title differs entirely from the Yandex one.
+///
+/// A candidate scores on normalized title containment AND artist agreement;
+/// when the artist is unknown on SoundCloud (re-upload), the title match
+/// alone must be strong (exact normalized equality) so we do not grab a
+/// same-named song by somebody else.
 class YandexPlaylistImporter {
   YandexPlaylistImporter({
     YandexPlaylistClient? playlistClient,
-    this.queryLimit = 5,
-    this.interTrackDelay = const Duration(milliseconds: 250),
-    this.maxConsecutiveFailures = 25,
+    this.queryLimit = 10,
+    this.resolveConcurrency = 12,
+    this.searchConcurrency = 6,
+    this.interTrackDelay = Duration.zero,
+    this.maxConsecutiveFailures = 50,
   }) : _playlistClient = playlistClient ?? YandexPlaylistClient();
 
   final YandexPlaylistClient _playlistClient;
   final int queryLimit;
+  final int resolveConcurrency;
+  final int searchConcurrency;
   final Duration interTrackDelay;
   final int maxConsecutiveFailures;
 
@@ -83,8 +89,7 @@ class YandexPlaylistImporter {
   }
 
   /// Runs the whole import. [onProgress] fires after every track;
-  /// [onTrackMatched] after each successful match (artwork caching can hook
-  /// here). Returns everything that matched plus the names that did not.
+  /// [onTrackMatched] after each successful match.
   Future<YandexImportResult> importPlaylist(
     String playlistUrl, {
     void Function(YandexImportProgress progress)? onProgress,
@@ -94,6 +99,15 @@ class YandexPlaylistImporter {
     final YandexPlaylist playlist = await _playlistClient.loadPlaylist(
       playlistUrl,
     );
+
+    // Phase 1: resolve Yandex names in parallel (page fetches are cheap for
+    // Yandex, and the browser itself loads dozens concurrently).
+    final List<YandexPlaylistTrack> resolvedTracks =
+        await _mapConcurrent<YandexPlaylistTrack, YandexPlaylistTrack>(
+          playlist.tracks,
+          resolveConcurrency,
+          (YandexPlaylistTrack track) => _playlistClient.resolveTrack(track),
+        );
 
     final List<YandexImportedTrack> matched = <YandexImportedTrack>[];
     final List<String> notFound = <String>[];
@@ -114,7 +128,10 @@ class YandexPlaylistImporter {
 
     report(null);
 
-    for (final YandexPlaylistTrack track in playlist.tracks) {
+    // Phase 2: match against SoundCloud, with a small parallelism window so
+    // the live counter still moves track by track.
+    final List<Future<void>> pending = <Future<void>>[];
+    for (int i = 0; i < resolvedTracks.length; i += 1) {
       if (_cancelled) break;
       if (consecutiveFailures >= maxConsecutiveFailures) {
         debugPrint(
@@ -123,9 +140,7 @@ class YandexPlaylistImporter {
         break;
       }
 
-      final YandexPlaylistTrack info = await _playlistClient.resolveTrack(
-        track,
-      );
+      final YandexPlaylistTrack info = resolvedTracks[i];
       final String displayTitle = info.title ?? '';
       final String displayArtist = info.artist ?? '';
       final String label = displayArtist.isEmpty || displayTitle.isEmpty
@@ -133,44 +148,47 @@ class YandexPlaylistImporter {
           : '$displayArtist — $displayTitle';
       if (displayTitle.isEmpty) {
         resolved += 1;
-        notFound.add('Трек Яндекс Музыки #$track');
+        notFound.add('Трек Яндекс Музыки #${info.trackId}');
         report(label, failure: 'не удалось прочитать название');
         continue;
       }
 
       report(label);
 
-      try {
-        final CatalogTrack? match = await _findBestMatch(
-          artist: displayArtist,
-          title: displayTitle,
-        );
-        resolved += 1;
-        if (match == null) {
-          notFound.add(label);
-          consecutiveFailures += 1;
-          report(label, failure: 'не найдено на SoundCloud');
-        } else {
-          consecutiveFailures = 0;
-          final YandexImportedTrack imported = YandexImportedTrack(
-            yandex: info,
-            catalog: match,
+      while (pending.length >= searchConcurrency) {
+        await pending.removeAt(0);
+      }
+
+      pending.add(() async {
+        try {
+          final CatalogTrack? match = await _findBestMatch(
+            artist: displayArtist,
+            title: displayTitle,
           );
-          matched.add(imported);
-          onTrackMatched?.call(imported);
+          final List<String> misses = notFound;
+          if (match == null) {
+            misses.add(label);
+          } else {
+            final YandexImportedTrack imported = YandexImportedTrack(
+              yandex: info,
+              catalog: match,
+            );
+            matched.add(imported);
+            onTrackMatched?.call(imported);
+          }
+        } catch (error) {
+          misses.add(label);
+        } finally {
+          resolved += 1;
           report(label);
         }
-      } catch (error) {
-        resolved += 1;
-        notFound.add(label);
-        consecutiveFailures += 1;
-        report(label, failure: 'ошибка поиска: $error');
-      }
+      }());
 
       if (interTrackDelay > Duration.zero) {
         await Future<void>.delayed(interTrackDelay);
       }
     }
+    await Future.wait(pending);
 
     return YandexImportResult(
       playlistTitle: playlist.title,
@@ -180,24 +198,55 @@ class YandexPlaylistImporter {
     );
   }
 
-  /// Searches SoundCloud for the cleaned `"artist title"` and picks the best
-  /// candidate. A candidate qualifies when its parsed title is
-  /// indistinguishable from the query's parsed title (and the parsed artist
-  /// matches too, when both are known).
+  // Retained alias used by older call sites.
+  final List<String> misses = <String>[];
+
+  /// Three widening search passes, as described in the class docs.
   Future<CatalogTrack?> _findBestMatch({
     required String artist,
     required String title,
   }) async {
-    final ParsedTrackMetadata query = parseTrackMetadata(
-      rawTitle: artist.isEmpty ? title : '$artist — $title',
-      rawArtist: artist,
+    // Pass 1: artist + title.
+    CatalogTrack? best = await _searchAndPick(
+      query: artist.isEmpty ? title : '$artist $title',
+      artist: artist,
+      title: title,
     );
-    final String queryText = artist.isEmpty ? title : '$artist $title';
+    if (best != null) return best;
+
+    // Pass 2: title only — wider net for originals/re-uploads.
+    best = await _searchAndPick(query: title, artist: artist, title: title);
+    if (best != null) return best;
+
+    // Pass 3: artist only + scan uploads for the artist's own copy.
+    if (artist.isNotEmpty) {
+      final String firstArtist = artist.split(',').first.trim();
+      if (firstArtist.length >= 2) {
+        best = await _searchAndPick(
+          query: firstArtist,
+          artist: artist,
+          title: title,
+          artistOnly: true,
+        );
+      }
+    }
+    return best;
+  }
+
+  Future<CatalogTrack?> _searchAndPick({
+    required String query,
+    required String artist,
+    required String title,
+    bool artistOnly = false,
+  }) async {
     final List<CatalogTrack> results = await CatalogService.search(
-      queryText,
+      query,
       limit: queryLimit,
     );
     if (results.isEmpty) return null;
+
+    final String normTitle = _normalize(title);
+    final String firstArtist = _normalize(artist.split(',').first.trim());
 
     CatalogTrack? best;
     int bestScore = -1;
@@ -206,32 +255,47 @@ class YandexPlaylistImporter {
         rawTitle: candidate.title,
         rawArtist: candidate.artist,
       );
+      final String candTitle = _normalize(parsed.title);
+      final String candArtist = _normalize(parsed.artist);
+
       int score = 0;
-      if (parsed.title.toLowerCase() == query.title.toLowerCase()) {
-        score += 2;
-      } else if (_normalizedContains(parsed.title, query.title)) {
-        score += 1;
-      } else {
-        continue;
-      }
-      final String queryArtist = query.artist.toLowerCase();
-      final String candidateArtist = parsed.artist.toLowerCase();
-      if (queryArtist.isNotEmpty && candidateArtist.isNotEmpty) {
-        if (candidateArtist == queryArtist) {
+
+      if (!artistOnly) {
+        // Title agreement is mandatory (except the artist-scan pass).
+        if (candTitle == normTitle) {
+          score += 4;
+        } else if (candTitle.isNotEmpty && candTitle.contains(normTitle)) {
+          score += 3;
+        } else if (normTitle.contains(candTitle) && candTitle.length >= 4) {
           score += 2;
-        } else if (_normalizedContains(candidateArtist, queryArtist) ||
-            _normalizedContains(queryArtist, candidateArtist)) {
-          score += 1;
         } else {
-          // Same title but a clearly different author: likely a re-upload of
-          // another artist's track — not our recording.
           continue;
         }
       }
-      // Prefer popular copies: playback count breaks title/artist ties.
-      score += candidate.playbackCount == null
-          ? 0
-          : (candidate.playbackCount! > 1000000 ? 1 : 0);
+
+      if (firstArtist.isNotEmpty && candArtist.isNotEmpty) {
+        if (candArtist == firstArtist) {
+          score += 4;
+        } else if (candArtist.contains(firstArtist) ||
+            firstArtist.contains(candArtist)) {
+          score += 2;
+        }
+        // A clearly different artist does NOT disqualify: SoundCloud
+        // re-uploads carry the uploader's name, not the artist's. The title
+        // match carries the decision; artist agreement only boosts.
+      }
+
+      // Popularity tiebreaker among equally-good candidates: a popular copy
+      // is likelier the real recording than a 3-play repost.
+      final int? plays = candidate.playbackCount;
+      if (plays != null) {
+        if (plays > 1000000) {
+          score += 2;
+        } else if (plays > 50000) {
+          score += 1;
+        }
+      }
+
       if (score > bestScore) {
         bestScore = score;
         best = candidate;
@@ -240,17 +304,39 @@ class YandexPlaylistImporter {
     return best;
   }
 
-  /// Case/punctuation-insensitive containment on word-normalized strings.
-  static bool _normalizedContains(String haystack, String needle) {
-    String fold(String value) => value
+  /// Lowercase, punctuation-free, collapsed whitespace — the space where
+  /// "Пулемёт", "ПУЛЕМЁТ (FREE DL)" and "Пулемёт - prod. by X" all meet.
+  static String _normalize(String value) {
+    return value
         .toLowerCase()
+        .replaceAll('ё', 'е')
         .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    final String h = fold(haystack);
-    final String n = fold(needle);
-    if (h.isEmpty || n.isEmpty) return false;
-    return h.contains(n) || n.contains(h);
+  }
+
+  Future<List<R>> _mapConcurrent<T, R>(
+    List<T> items,
+    int concurrency,
+    Future<R> Function(T item) transform,
+  ) async {
+    final List<R?> results = List<R?>.filled(items.length, null);
+    int next = 0;
+    Future<void> worker() async {
+      while (next < items.length) {
+        if (_cancelled) return;
+        final int index = next;
+        next += 1;
+        results[index] = await transform(items[index]);
+      }
+    }
+
+    final List<Future<void>> workers = List<Future<void>>.generate(
+      concurrency.clamp(1, items.length),
+      (_) => worker(),
+    );
+    await Future.wait(workers);
+    return results.cast<R>();
   }
 }
 

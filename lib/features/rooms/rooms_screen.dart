@@ -332,26 +332,28 @@ class RoomsScreenState extends State<RoomsScreen> {
 
   /// Loading placeholder for the rooms list.
   ///
-  /// One neutral panel, not a stack of fake room cards. The request may return
-  /// no rooms at all, and four card-shaped rows dissolving into "нет комнат"
-  /// promised content that never existed. The panel says only "a list is being
-  /// fetched", which is the one thing that is actually known.
+  /// The request may return no rooms at all, so a card-shaped skeleton would
+  /// promise content that never exists. An honest spinner is the owner's
+  /// preference wherever nothing is guaranteed.
   Widget _buildRoomsLoadingSkeleton() {
     return ListView(
       key: const ValueKey<String>('rooms-loading-skeleton'),
       physics: const NeverScrollableScrollPhysics(),
-      children: <Widget>[
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.035),
-            borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: UIConstants.borderOpacity),
-              width: UIConstants.borderWidth,
-            ),
+      children: const <Widget>[
+        SizedBox(height: 64),
+        Center(
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          child: const ShimmerBox(height: 62, borderRadius: 8),
+        ),
+        SizedBox(height: 14),
+        Center(
+          child: Text(
+            'Загружаю комнаты…',
+            style: TextStyle(color: Colors.white54, fontSize: 13),
+          ),
         ),
       ],
     );
