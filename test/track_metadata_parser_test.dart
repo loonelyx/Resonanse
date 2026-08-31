@@ -213,4 +213,44 @@ void main() {
       expect(parsed.artist, 'Basement Tapes');
     });
   });
+
+group('hashtags, symbols and unicode survive untouched', () {
+  test('georgian/mixed alias splits from the title, unicode kept', () {
+    // Real-world shape: SoundCloud reports the uploader profile as artist,
+    // and the re-upload title glues "alias — title" together.
+    final ParsedTrackMetadata parsed = parseTrackMetadata(
+      rawTitle: 'VZk1ll Turbo 2000 — what for რის',
+      rawArtist: 'VZk1ll Turbo 2000',
+      uploaderProfile: 'VZk1ll Turbo 2000',
+    );
+    expect(parsed.title, 'what for რის');
+    expect(parsed.artist, 'VZk1ll Turbo 2000');
+  });
+
+  test('a title with no uploader/artist duplication stays byte-identical', () {
+    final ParsedTrackMetadata parsed = parseTrackMetadata(
+      rawTitle: 'VZk1ll Turbo 2000 — what for რის',
+      rawArtist: 'someone else',
+    );
+    // Nothing matches: the title is the artist's own naming, kept as-is.
+    expect(parsed.title, 'VZk1ll Turbo 2000 — what for რის');
+    expect(parsed.artist, 'someone else');
+  });
+
+  test('hashtags in the title are kept', () {
+    final ParsedTrackMetadata parsed = parseTrackMetadata(
+      rawTitle: 'bass #hardcore #acid forever',
+      rawArtist: 'Act',
+    );
+    expect(parsed.title, 'bass #hardcore #acid forever');
+  });
+
+  test('unicode symbols are kept', () {
+    final ParsedTrackMetadata parsed = parseTrackMetadata(
+      rawTitle: r'100% $WAG & x@y',
+      rawArtist: 'Act',
+    );
+    expect(parsed.title, r'100% $WAG & x@y');
+  });
+});
 }

@@ -18,23 +18,71 @@ CatalogTrack _searchResult({String? sourceUrl}) => CatalogTrack(
   storageState: 'remote',
 );
 
-http.Response _playbackResponse() => http.Response(
+http.Response _playbackResponse({
+  String storageState = 'stored',
+  String mode = 'managed',
+}) => http.Response(
   jsonEncode(<String, dynamic>{
     'track': <String, dynamic>{
       'id': 'soundcloud_505',
       'provider': 'soundcloud',
       'title': 'Expired',
       'artist': 'Artist',
-      'storageState': 'remote',
+      'storageState': storageState,
     },
     'playback': <String, dynamic>{
-      'mode': 'remote',
+      'mode': mode,
       'url': 'https://cf-media.sndcdn.com/expired.mp3',
     },
   }),
   200,
   headers: <String, String>{'content-type': 'application/json'},
 );
+
+
+Future<http.Response> _directSoundCloudHandler(http.Request request) async {
+  if (request.url.host == 'm.soundcloud.com') {
+    return http.Response(
+      '<script id="__NEXT_DATA__" type="application/json">'
+      '{"runtimeConfig":{"clientId":"${'a' * 32}"}}'
+      '</script>',
+      200,
+    );
+  }
+  if (request.url.path == '/tracks/505') {
+    return http.Response(
+      jsonEncode(<String, dynamic>{
+        'kind': 'track',
+        'id': '505',
+        'title': 'Expired',
+        'permalink_url': 'https://soundcloud.com/a/expired',
+        'streamable': true,
+        'duration': 180000,
+        'full_duration': 180000,
+        'publisher_metadata': <String, dynamic>{'artist': 'Artist'},
+        'media': <String, dynamic>{
+          'transcodings': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'url': 'https://api-v2.soundcloud.com/media/505/progressive',
+              'preset': 'mp3_0_1',
+              'format': <String, dynamic>{
+                'protocol': 'progressive',
+                'mime_type': 'audio/mpeg',
+              },
+            },
+          ],
+        },
+      }),
+      200,
+    );
+  }
+  return http.Response(
+    jsonEncode(<String, dynamic>{
+      'url': 'https://cf-media.sndcdn.com/direct.mp3',
+    }),
+    200,
+  );
+}
 
 void main() {
   group('CatalogService.play', () {
@@ -102,6 +150,50 @@ void main() {
 
       expect(sentBodies.single.containsKey('sourceUrl'), isFalse);
     });
+
+    test(
+      'plays the managed server copy when the catalog holds the track',
+      () async {
+        final CatalogPlayback playback = await CatalogService.play(
+          'soundcloud_505',
+          track: _searchResult(sourceUrl: 'https://soundcloud.com/a/kept'),
+          serverConnected: true,
+        );
+        expect(playback.mode, 'managed');
+        expect(playback.url, 'https://cf-media.sndcdn.com/expired.mp3');
+      },
+    );
+
+    test(
+      'falls back to direct SoundCloud when the server lacks the track',
+      () async {
+        ResonanseApiClient.debugPostJsonHandler =
+            (
+              String path,
+              Map<String, dynamic> body, {
+              Map<String, String>? headers,
+              bool skipAuth = false,
+              String method = 'POST',
+            }) async {
+              sentBodies.add(body);
+              // Server is reachable but only proxies a remote stream.
+              return _playbackResponse(storageState: 'remote', mode: 'remote');
+            };
+        CatalogService.soundCloudClientForTesting = SoundCloudClient(
+          httpClient: MockClient(_directSoundCloudHandler),
+        );
+
+        final CatalogPlayback playback = await CatalogService.play(
+          'soundcloud_505',
+          track: _searchResult(sourceUrl: 'https://soundcloud.com/a/direct'),
+          serverConnected: true,
+        );
+
+        // The direct stream won over the server's proxied remote answer.
+        expect(playback.mode, 'soundcloud');
+        expect(playback.url, 'https://cf-media.sndcdn.com/direct.mp3');
+      },
+    );
 
     test('offline server copies flush after the backend reconnects', () async {
       CatalogService.updateServerConnection(false);

@@ -59,7 +59,7 @@ Map<String, dynamic> _trackJson({
 
 void main() {
   test(
-    'direct SoundCloud access is enabled for development/profile builds',
+    'direct SoundCloud access is always enabled, with or without a server',
     () {
       expect(directSoundCloudEnabled, isTrue);
     },

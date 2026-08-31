@@ -33,8 +33,16 @@ flutter run --dart-define=API_BASE_URL=http://127.0.0.1:4444 --dart-define=WS_UR
 # Проверка всей цепочки SoundCloud (поиск -> play -> ingest -> library):
 #   cd server && node scripts/catalog-live-smoke.js http://127.0.0.1:4444
 
-# Profile APK для реального Android-телефона (подставить LAN IPv4 компьютера)
-flutter build apk --profile --target-platform android-arm,android-arm64,android-x64 --dart-define=RESONANSE_ENABLE_DIRECT_SOUNDCLOUD=true --dart-define=API_BASE_URL=http://192.168.0.13:4444 --dart-define=WS_URL=ws://192.168.0.13:4444
+# Profile APK для реального Android-телефона (подставить LAN IPv4 компьютера).
+# Прямой SoundCloud включён всегда (const в catalog_service.dart); dart-define
+# больше не нужен и оставлен здесь только для совместимости окружения.
+flutter build apk --profile --target-platform android-arm,android-arm64,android-x64 --dart-define=API_BASE_URL=http://192.168.0.13:4444 --dart-define=WS_URL=ws://192.168.0.13:4444
+
+# Логика воспроизведения каталога (владельческая модель):
+#   сервер доступен  -> сначала проверить каталог сервера; трек есть = играть
+#                       управляемую копию с сервера; нет = прямой SoundCloud
+#                       (и best-effort копия в каталог сервера на будущее)
+#   сервер недоступен -> прямой SoundCloud безусловно, ничего никуда не пишется
 ```
 
 ## Структура проекта

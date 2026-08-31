@@ -11,13 +11,12 @@ import 'catalog_audio_cache.dart';
 import 'resonanse_api_client.dart';
 import 'soundcloud_client.dart';
 
-const bool directSoundCloudEnabled = bool.fromEnvironment(
-  'RESONANSE_ENABLE_DIRECT_SOUNDCLOUD',
-  // Direct discovery is a development/profile capability. Production keeps
-  // the existing release gate unless the owner explicitly opts in at build
-  // time with the dart define above.
-  defaultValue: !kReleaseMode,
-);
+/// Direct SoundCloud access is ALWAYS on. The owner's model: the client talks
+/// to SoundCloud itself whether or not a Resonanse server exists. When a
+/// server IS connected it additionally receives copies of played/downloaded
+/// tracks (best-effort server-copy flush); without one, nothing is saved
+/// anywhere and playback/search/downloads keep working standalone.
+const bool directSoundCloudEnabled = true;
 
 class CatalogPlayback {
   const CatalogPlayback({
@@ -166,33 +165,37 @@ class CatalogService {
     bool? serverConnected,
   }) async {
     if (serverConnected != null) updateServerConnection(serverConnected);
-    final bool shouldSyncServer = serverConnected ?? isServerConnected;
-    if (!directSoundCloudEnabled) {
-      return _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
+    // Owner's playback order: a connected server is consulted FIRST — if its
+    // catalog actually holds this track, the managed server copy is played.
+    // Anything else (server absent, track unknown there, or a mere remote
+    // proxy) falls back to the always-on direct SoundCloud path, which also
+    // schedules a best-effort copy into the server catalog for next time.
+    if (isServerConnected) {
+      try {
+        final CatalogPlayback serverPlayback = await _playFromServer(
+          catalogId,
+          sourceUrl: track?.sourceUrl,
+        );
+        if (serverPlayback.track.isStored || serverPlayback.mode == 'managed') {
+          return serverPlayback;
+        }
+        // The server answered without a stored copy (a proxied remote
+        // stream): keep the owner's preferred direct path instead.
+      } catch (_) {
+        // Track not in the server catalog (or server hiccup): direct next.
+      }
     }
 
-    try {
-      final SoundCloudStream stream = await _soundCloud.playback(
-        catalogId,
-        fallbackTrack: track,
-      );
-      _scheduleServerCopy(stream.track);
-      return CatalogPlayback(
-        track: stream.track,
-        url: stream.url,
-        mode: 'soundcloud',
-      );
-    } catch (directError, directStackTrace) {
-      if (shouldSyncServer) {
-        try {
-          return await _playFromServer(catalogId, sourceUrl: track?.sourceUrl);
-        } catch (_) {
-          // Keep the direct SoundCloud failure: it describes why independent
-          // playback failed, while the server request is only a fallback.
-        }
-      }
-      Error.throwWithStackTrace(directError, directStackTrace);
-    }
+    final SoundCloudStream stream = await _soundCloud.playback(
+      catalogId,
+      fallbackTrack: track,
+    );
+    _scheduleServerCopy(stream.track);
+    return CatalogPlayback(
+      track: stream.track,
+      url: stream.url,
+      mode: 'soundcloud',
+    );
   }
 
   /// Downloads a progressive SoundCloud stream into the app-private account
