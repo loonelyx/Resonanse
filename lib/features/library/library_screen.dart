@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,11 +8,16 @@ import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
 import '../../core/audio/latest_operation_queue.dart';
 import '../../core/audio/local_player_controller.dart';
+import 'package:http/http.dart' as http;
+
+import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_service.dart';
+import '../../core/utils/yandex_playlist_importer.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../shared/widgets/artwork_image.dart';
 import '../../shared/widgets/blurred_container.dart';
 import '../../shared/widgets/glass_dialog.dart';
+import '../../shared/widgets/yandex_import_sheet.dart';
 import '../../shared/widgets/shimmer_loading.dart';
 import '../rooms/room_controller.dart';
 import '../rooms/room_track_upload_service.dart';
@@ -375,33 +381,62 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   Future<void> _showImportDialog(BuildContext context) async {
-    await showDialog<void>(
+    final LibraryController library = context.read<LibraryController>();
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (BuildContext dialogContext) {
-        return GlassDialog(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              const Text(
-                'Перенос из других сервисов',
-                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Импорт из VK Музыки, Яндекс Музыки и Spotify появится в следующем этапе.',
-                style: TextStyle(color: Colors.white70, height: 1.4),
-              ),
-              const SizedBox(height: 22),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Понятно'),
-              ),
-            ],
-          ),
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        return YandexImportSheet(
+          onImportTrack: (YandexImportedTrack imported) async {
+            // 1. Persist as a catalog track (not yet played).
+            await library.rememberCatalogTrack(
+              imported.catalog,
+              artworkPath: null,
+              markPlayed: false,
+            );
+            // 2. Like it: imports land directly in "Избранные".
+            await library.toggleLike(imported.catalog.id);
+            // 3. Cache the Yandex cover as the track's artwork so the row
+            //    shows art even before any SoundCloud artwork is fetched.
+            unawaited(_cacheImportedArtwork(imported));
+          },
         );
       },
     );
+  }
+
+  /// Stores the Yandex cover (800x800) through the shared artwork disk cache
+  /// and attaches it to the remembered track. Best-effort: a missing cover
+  /// never fails the import.
+  Future<void> _cacheImportedArtwork(YandexImportedTrack imported) async {
+    final String? coverUrl = imported.yandex.coverUrl;
+    if (coverUrl == null) return;
+    // Captured before the first await: this callback outlives the sheet.
+    final LibraryController library = context.read<LibraryController>();
+    try {
+      final http.Client client = http.Client();
+      try {
+        final http.Response response = await client
+            .get(Uri.parse(coverUrl))
+            .timeout(const Duration(seconds: 12));
+        final String? contentType = response.headers['content-type'];
+        if (response.statusCode == 200 &&
+            response.bodyBytes.isNotEmpty &&
+            (contentType == null || contentType.startsWith('image/'))) {
+          final String? path = await ArtworkCacheManager.instance
+              .storeCatalogArtwork(imported.catalog.id, response.bodyBytes);
+          if (path != null) {
+            await library.setTrackArtworkPath(imported.catalog.id, path);
+          }
+        }
+      } finally {
+        client.close();
+      }
+    } catch (_) {
+      // Artwork caching is decorative; ignore failures.
+    }
   }
 
   Widget _buildScanProgress(LibraryController library) {

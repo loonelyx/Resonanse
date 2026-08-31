@@ -43,6 +43,12 @@ flutter build apk --profile --target-platform android-arm,android-arm64,android-
 #                       управляемую копию с сервера; нет = прямой SoundCloud
 #                       (и best-effort копия в каталог сервера на будущее)
 #   сервер недоступен -> прямой SoundCloud безусловно, ничего никуда не пишется
+#
+# Перенос из Яндекс Музыки (кнопка в библиотеке): YandexPlaylistClient читает
+# публичный плейлист (flight-пейлоад страницы) и трек-страницы (og:meta),
+# YandexPlaylistImporter матчит каждый трек через SoundCloud-поиск и парсер
+# метаданных; найденное попадает в «Избранные», обложки — в artwork cache.
+# VK/Spotify — следующий этап.
 ```
 
 ## Структура проекта

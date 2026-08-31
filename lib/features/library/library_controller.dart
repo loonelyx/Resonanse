@@ -1238,6 +1238,41 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
+  /// Attaches an artwork file path to a track (e.g. a cover fetched during a
+  /// playlist import). No-op for unknown ids so import flows never crash on
+  /// a library that was swapped mid-run.
+  Future<void> setTrackArtworkPath(String trackId, String artworkPath) async {
+    final int index = _tracks.indexWhere((Track t) => t.id == trackId);
+    if (index < 0) return;
+    final Track existing = _tracks[index];
+    if (existing.artworkPath == artworkPath) return;
+    final Track updated = Track(
+      id: existing.id,
+      title: existing.title,
+      artist: existing.artist,
+      filePath: existing.filePath,
+      album: existing.album,
+      duration: existing.duration,
+      artworkPath: artworkPath,
+      artworkUrl: existing.artworkUrl,
+      catalogId: existing.catalogId,
+      sourceUrl: existing.sourceUrl,
+      isLiked: existing.isLiked,
+      lastPlayed: existing.lastPlayed,
+      isLocal: existing.isLocal,
+      isDownloaded: existing.isDownloaded,
+      isStoredOnServer: existing.isStoredOnServer,
+      sourceFileSizeBytes: existing.sourceFileSizeBytes,
+      sourceModifiedAtMs: existing.sourceModifiedAtMs,
+    );
+    _tracks[index] = updated;
+    _replaceTrackInCurrentPlaylist(updated);
+    _recentlyPlayedCache = null;
+    _downloadedTracksCache = null;
+    await _saveTrack(updated);
+    notifyListeners();
+  }
+
   // Установить текущий плейлист и трек
   void setCurrentPlaylist(List<Track> playlist, String trackId) {
     _currentPlaylist = List<Track>.unmodifiable(playlist);
