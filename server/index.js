@@ -2316,6 +2316,7 @@ app.post(
     // player on a network without direct SoundCloud access plays through the
     // server, while the direct URL remains available.
     if (result.playback?.mode === "remote" && result.playback?.url) {
+      audioRelay.registerSource(result.playback.url);
       result.playback.relayUrl = createAudioRelayUrl(req, result.playback.url);
     }
     return res.json(result);

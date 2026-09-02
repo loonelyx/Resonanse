@@ -86,6 +86,9 @@ class AudioRelay {
     this.inFlight = new Map(); // cacheKey -> Promise
     this.activeFetches = 0;
     this.pendingQueue = [];
+    // Signed-URL key -> upstream source, seeded by registerSource() so a relay
+    // URL can be served before its first download.
+    this.sourceByKey = new Map();
   }
 
   initialize() {
@@ -113,9 +116,40 @@ class AudioRelay {
     if (!/^[a-f0-9]{64}$/.test(safeKey)) return null;
     const cached = this._getCached(safeKey);
     if (cached) return cached;
+    const registered = this.sourceByKey.get(safeKey);
+    if (registered) return this.resolve(registered);
     const sourceUrl = await this._readSourceSidecar(safeKey);
     if (!sourceUrl) return null;
     return this.resolve(sourceUrl);
+  }
+
+  /**
+   * Seeds the key -> source mapping for a stream the server is about to hand
+   * out as a signed relay URL. The player may hit that URL before any download
+   * happened; without the mapping the first request would 404.
+   *
+   * An explicit [cacheKey] may be supplied when the key was derived from the
+   * stream URL (the normal case); re-registering an existing key with a
+   * different source is refused so a signed URL can never be redirected to
+   * another upstream.
+   */
+  registerSource(sourceUrl, cacheKey = null) {
+    const source = String(sourceUrl || "").trim();
+    if (!isAllowedStreamUrl(source)) return false;
+    const key = cacheKey || AudioRelay.cacheKeyFor(source);
+    if (!/^[a-f0-9]{64}$/.test(key)) return false;
+    const known = this.sourceByKey.get(key);
+    if (known && known !== source) return false;
+    if (known === source) return true;
+    this.sourceByKey.set(key, source);
+    // Persist immediately: a restart between signing and the player's request
+    // must not lose the mapping.
+    fs.promises.writeFile(
+      this._sourceSidecarPath(key),
+      source,
+      "utf8",
+    ).catch(() => {});
+    return true;
   }
 
   // Sidecar `<key>.src` files survive LRU eviction of the media file and let

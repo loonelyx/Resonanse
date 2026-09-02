@@ -13,6 +13,7 @@ import '../utils/catalog_service.dart';
 import '../utils/error_log_service.dart';
 import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
+import 'next_track_prefetch.dart';
 import 'playback_future.dart';
 import 'playback_queue_runner.dart';
 import 'remembered_catalog_playback.dart';
@@ -50,6 +51,7 @@ class AudioPlayerService {
   int _queueNavigationRevision = 0;
   final LatestOperationQueue _localOperations = LatestOperationQueue();
   Timer? _engineStateReconcileTimer;
+  NextTrackPrefetch? _prefetch;
   final ValueNotifier<bool> roomPlaybackSuppression = ValueNotifier<bool>(
     false,
   );
@@ -70,6 +72,7 @@ class AudioPlayerService {
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
+    _prefetch?.reset();
     _localPlayerController.updatePlaybackIntent(false);
     _localPlayerController.updateLoadingState(false);
     _localPlayerController.updatePlayingState(false);
@@ -200,6 +203,7 @@ class AudioPlayerService {
           if (_mode == PlaybackMode.local &&
               !_localPlayerController.isLoading) {
             _localPlayerController.updatePosition(position);
+            _scheduleNextTrackPrefetch(position: position);
           }
         }),
       );
@@ -306,6 +310,63 @@ class AudioPlayerService {
     } finally {
       _isHandlingLocalCompletion = false;
     }
+  }
+
+  // --- Next-track prefetch -------------------------------------------------
+
+  /// Resolves the playback URL (and caches the artwork) of the upcoming queue
+  /// track while the current one is still playing. Reliability over latency:
+  /// the owner wants every transition to work regardless of VPN, so the
+  /// whole resolve chain (with its offline timeout cost) must happen here,
+  /// during playback, instead of after the current track ends.
+  void _ensurePrefetchCoordinator() {
+    final NextTrackPrefetch? existing = _prefetch;
+    if (existing != null) return;
+    _prefetch = NextTrackPrefetch(
+      resolvePlayback: defaultNextTrackResolver(
+        play: (String catalogId, {CatalogTrack? track}) =>
+            CatalogService.play(catalogId, track: track),
+        search: (String query, {int limit = 20}) =>
+            CatalogService.search(query, limit: limit),
+      ),
+      prefetchArtwork: (CatalogTrack track) async {
+        await CatalogService.cacheArtwork(track);
+      },
+    );
+  }
+
+  /// Prefetch trigger points: once playback is comfortably underway (a few
+  /// seconds in) and periodically afterwards. Cheap no-ops when the next
+  /// track is already resolved or a prefetch is running. Local (non-catalog)
+  /// files need no prefetch: they play from disk.
+  static const Duration _prefetchStartPosition = Duration(seconds: 5);
+
+  void _scheduleNextTrackPrefetch({Duration? position}) {
+    if (_mode != PlaybackMode.local || _libraryController == null) return;
+    final Track? current = _libraryController!.currentTrack;
+    if (current == null || current.catalogId == null) return;
+    final List<Track> playlist = _libraryController!.currentPlaylist;
+    final int index = _libraryController!.currentTrackIndex;
+    if (playlist.isEmpty || index < 0 || index >= playlist.length - 1) {
+      // Wrap-around prefetch (last track -> first) is skipped: the queue may
+      // still change before the wrap, and an expired URL helps no one.
+      return;
+    }
+    final Track next = playlist[index + 1];
+    if (next.catalogId == null) return;
+
+    final Duration elapsed = position ?? _player.position;
+    if (elapsed < _prefetchStartPosition) return;
+    _ensurePrefetchCoordinator();
+    _prefetch!.schedule(next);
+  }
+
+  /// Consumes a fresh prefetch for [track] if one exists.
+  CatalogPlayback? _takePrefetched(Track track) {
+    final NextTrackPrefetch? prefetch = _prefetch;
+    if (prefetch == null) return null;
+    final String trackId = track.catalogId ?? track.id;
+    return prefetch.take(trackId);
   }
 
   /// Воспроизвести локальный трек
@@ -517,13 +578,19 @@ class AudioPlayerService {
     );
     if (usedCache || navigationRevision != _queueNavigationRevision) return;
 
-    final CatalogPlayback playback = await resolveRememberedCatalogPlayback(
-      track: track,
-      play: (String catalogId, {CatalogTrack? track}) =>
-          CatalogService.play(catalogId, track: track),
-      search: (String query, {int limit = 20}) =>
-          CatalogService.search(query, limit: limit),
-    );
+    // A prefetch made while the previous track was still playing removes the
+    // whole resolve chain (and its offline timeout cost) from the critical
+    // transition path. Falls through to the normal resolution when the
+    // prefetched URL is missing or has expired.
+    CatalogPlayback playback =
+        _takePrefetched(track) ??
+        await resolveRememberedCatalogPlayback(
+          track: track,
+          play: (String catalogId, {CatalogTrack? track}) =>
+              CatalogService.play(catalogId, track: track),
+          search: (String query, {int limit = 20}) =>
+              CatalogService.search(query, limit: limit),
+        );
     if (navigationRevision != _queueNavigationRevision) return;
     await _playCatalogTrack(
       trackId: playback.track.id,
@@ -722,6 +789,7 @@ class AudioPlayerService {
     final int generation = _localOperations.supersede();
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
+    _prefetch?.reset();
     _localPlayerController.updatePlaybackIntent(false);
     _localPlayerController.updatePlayingState(false);
     await _localOperations.enqueue(generation, () async {

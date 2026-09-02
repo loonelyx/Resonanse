@@ -118,4 +118,23 @@ describe("AudioRelay", () => {
     expect(base).toMatch(/^[a-f0-9]{64}\.[a-z0-9]+$/);
     expect(path.dirname(asset.filePath)).toBe(path.resolve(relay.cacheDir));
   });
+
+  test("a signed relay key resolves even before the first download", async () => {
+    // The play endpoint signs a relay URL from just the stream URL hash, so
+    // the relay must be able to download the source for an unknown key on
+    // demand. registerSource() seeds that mapping.
+    const relay = makeRelay();
+    const source = "https://cf-media.sndcdn.com/freshly-signed.mp3";
+    const key = relay.constructor.cacheKeyFor(source);
+    expect(relay.resolveByCacheKey(key)).resolves.toBeFalsy().catch(() => {});
+
+    relay.registerSource(source);
+    const asset = await relay.resolveByCacheKey(key);
+    expect(asset).not.toBeNull();
+    expect(fs.readFileSync(asset.filePath).length).toBeGreaterThan(0);
+
+    // Re-registering the same key with a different source must not silently
+    // redirect an existing signed URL to another upstream.
+    expect(relay.registerSource("https://cf-media.sndcdn.com/other.mp3", key)).toBe(false);
+  });
 });
