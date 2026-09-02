@@ -1,7 +1,7 @@
 name: resonanse
 description: Synchronous room-based audio player with chat.
 publish_to: "none"
-version: 1.0.0+6
+version: 1.1.1+7
 
 environment:
   sdk: ">=3.9.2 <4.0.0"
