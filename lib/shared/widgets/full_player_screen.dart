@@ -322,407 +322,407 @@ class _PlayerBodyState extends State<_PlayerBody> {
                         // Обложка трека
                         Center(
                           child: Container(
-                          width: artworkSize,
-                          height: artworkSize,
-                          decoration: BoxDecoration(
-                            color: Theme.of(
-                              context,
-                            ).colorScheme.surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(
-                              14,
-                            ), // 🎯 RADIUS: Скругление обложки
-                          ),
-                          child: artworkPath != null
-                              ? ClipRRect(
-                                  borderRadius: BorderRadius.circular(
-                                    14,
-                                  ), // 🎯 RADIUS: Скругление обложки
-                                  child: ArtworkImage.square(
-                                    path: artworkPath,
-                                    dimension: artworkSize,
-                                    fallback: _buildArtworkFallback(
-                                      context,
-                                      null,
-                                      null,
+                            width: artworkSize,
+                            height: artworkSize,
+                            decoration: BoxDecoration(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(
+                                14,
+                              ), // 🎯 RADIUS: Скругление обложки
+                            ),
+                            child: artworkPath != null
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(
+                                      14,
+                                    ), // 🎯 RADIUS: Скругление обложки
+                                    child: ArtworkImage.square(
+                                      path: artworkPath,
+                                      dimension: artworkSize,
+                                      fallback: _buildArtworkFallback(
+                                        context,
+                                        null,
+                                        null,
+                                      ),
                                     ),
-                                  ),
-                                )
-                              : _buildArtworkFallback(context, null, null),
+                                  )
+                                : _buildArtworkFallback(context, null, null),
+                          ),
                         ),
-                      ),
-                      SizedBox(height: viewport.maxHeight < 700 ? 24 : 40),
-                      // Название трека
-                      Text(
-                        trackName,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (artistName.isNotEmpty) ...<Widget>[
-                        const SizedBox(
-                          height: 8,
-                        ), // 🎯 SPACING: Отступ между названием и исполнителем
+                        SizedBox(height: viewport.maxHeight < 700 ? 24 : 40),
+                        // Название трека
                         Text(
-                          artistName,
-                          style: Theme.of(context).textTheme.bodyLarge
-                              ?.copyWith(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.onSurfaceVariant,
-                              ),
+                          trackName,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(fontWeight: FontWeight.w600),
                           textAlign: TextAlign.center,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                      ],
-                      const SizedBox(
-                        height: 30,
-                      ), // 🎯 SPACING: Отступ между исполнителем и прогресс-баром
-                      // Прогресс бар
-                      StreamBuilder<Duration>(
-                        stream:
-                            AudioPlayerService.instance.player.positionStream,
-                        builder:
-                            (
-                              BuildContext context,
-                              AsyncSnapshot<Duration> snapshot,
-                            ) {
-                              final Duration position = _isSeeking
-                                  ? _seekPosition
-                                  : (snapshot.data ?? Duration.zero);
-                              final Duration? duration = widget.isRoomMode
-                                  ? widget.roomController.currentDuration
-                                  : widget.localPlayer.duration;
-                              final bool canSeek =
-                                  !widget.isRoomMode ||
-                                  widget.roomController.isRoomLeader;
+                        if (artistName.isNotEmpty) ...<Widget>[
+                          const SizedBox(
+                            height: 8,
+                          ), // 🎯 SPACING: Отступ между названием и исполнителем
+                          Text(
+                            artistName,
+                            style: Theme.of(context).textTheme.bodyLarge
+                                ?.copyWith(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        const SizedBox(
+                          height: 30,
+                        ), // 🎯 SPACING: Отступ между исполнителем и прогресс-баром
+                        // Прогресс бар
+                        StreamBuilder<Duration>(
+                          stream:
+                              AudioPlayerService.instance.player.positionStream,
+                          builder: (BuildContext context, AsyncSnapshot<Duration> snapshot) {
+                            final Duration position = _isSeeking
+                                ? _seekPosition
+                                : (snapshot.data ?? Duration.zero);
+                            final Duration? duration = widget.isRoomMode
+                                ? widget.roomController.currentDuration
+                                : widget.localPlayer.duration;
+                            final bool canSeek =
+                                !widget.isRoomMode ||
+                                widget.roomController.isRoomLeader;
 
-                              return Column(
-                                children: <Widget>[
-                                  SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      trackHeight:
-                                          3, // 🎯 SIZE: Высота трека прогресс-бара
-                                      thumbShape: const RoundSliderThumbShape(
-                                        enabledThumbRadius: 5,
-                                      ), // 🎯 SIZE: Радиус ползунка
-                                      overlayShape:
-                                          const RoundSliderOverlayShape(
-                                            overlayRadius: 8,
-                                          ), // 🎯 SIZE: Радиус области нажатия
-                                    ),
-                                    child: Slider(
-                                      value:
-                                          duration != null &&
-                                              duration.inMilliseconds > 0
-                                          ? (position.inMilliseconds /
-                                                    duration.inMilliseconds)
-                                                .clamp(0.0, 1.0)
-                                          : 0.0,
-                                      onChanged: canSeek
-                                          ? (double value) {
-                                              if (duration != null) {
-                                                setState(() {
-                                                  _isSeeking = true;
-                                                  _seekPosition = Duration(
-                                                    milliseconds:
-                                                        (value *
-                                                                duration
-                                                                    .inMilliseconds)
-                                                            .round(),
-                                                  );
-                                                });
-                                              }
-                                            }
-                                          : null,
-                                      onChangeEnd: canSeek
-                                          ? (double value) async {
-                                              if (duration != null) {
-                                                final Duration
-                                                newPosition = Duration(
+                            return Column(
+                              children: <Widget>[
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight:
+                                        3, // 🎯 SIZE: Высота трека прогресс-бара
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 5,
+                                    ), // 🎯 SIZE: Радиус ползунка
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 8,
+                                    ), // 🎯 SIZE: Радиус области нажатия
+                                  ),
+                                  child: Slider(
+                                    value:
+                                        duration != null &&
+                                            duration.inMilliseconds > 0
+                                        ? (position.inMilliseconds /
+                                                  duration.inMilliseconds)
+                                              .clamp(0.0, 1.0)
+                                        : 0.0,
+                                    onChanged: canSeek
+                                        ? (double value) {
+                                            if (duration != null) {
+                                              setState(() {
+                                                _isSeeking = true;
+                                                _seekPosition = Duration(
                                                   milliseconds:
                                                       (value *
                                                               duration
                                                                   .inMilliseconds)
                                                           .round(),
                                                 );
-                                                if (widget.isRoomMode) {
-                                                  widget.roomController
-                                                      .seekRoom(newPosition);
-                                                } else {
-                                                  await AudioPlayerService
-                                                      .instance
-                                                      .seek(newPosition);
-                                                }
-                                                setState(() {
-                                                  _isSeeking = false;
-                                                });
-                                              }
+                                              });
                                             }
-                                          : null,
-                                    ),
+                                          }
+                                        : null,
+                                    onChangeEnd: canSeek
+                                        ? (double value) async {
+                                            if (duration != null) {
+                                              final Duration
+                                              newPosition = Duration(
+                                                milliseconds:
+                                                    (value *
+                                                            duration
+                                                                .inMilliseconds)
+                                                        .round(),
+                                              );
+                                              if (widget.isRoomMode) {
+                                                widget.roomController.seekRoom(
+                                                  newPosition,
+                                                );
+                                              } else {
+                                                await AudioPlayerService
+                                                    .instance
+                                                    .seek(newPosition);
+                                              }
+                                              setState(() {
+                                                _isSeeking = false;
+                                              });
+                                            }
+                                          }
+                                        : null,
                                   ),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                    ), // 🎯 PADDING: Отступы времени от краёв
-                                    child: Row(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.spaceBetween,
-                                      children: <Widget>[
-                                        Text(
-                                          _formatDuration(position),
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ), // 🎯 PADDING: Отступы времени от краёв
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: <Widget>[
+                                      Text(
+                                        _formatDuration(position),
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                      Text(
+                                        _formatDuration(
+                                          duration ?? Duration.zero,
                                         ),
-                                        Text(
-                                          _formatDuration(
-                                            duration ?? Duration.zero,
-                                          ),
-                                          style: Theme.of(
-                                            context,
-                                          ).textTheme.bodySmall,
-                                        ),
-                                      ],
-                                    ),
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                      ),
+                                    ],
                                   ),
-                                ],
-                              );
-                            },
-                      ),
-                      const SizedBox(
-                        height: 14,
-                      ), // 🎯 SPACING: Отступ между прогресс-баром и кнопками
-                      // Кнопки управления
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          // Previous
-                          IconButton(
-                            icon: const Icon(
-                              Icons.skip_previous_rounded,
-                              size: 52,
-                            ), // 🎯 SIZE: Размер иконки prev
-                            onPressed: widget.isRoomMode || _isNavigating
-                                ? null
-                                : () async {
-                                    if (_isNavigating) return;
-                                    setState(() => _isNavigating = true);
-                                    try {
-                                      await AudioPlayerService.instance
-                                          .skipToPrevious();
-                                    } finally {
-                                      await Future<void>.delayed(
-                                        const Duration(milliseconds: 500),
-                                      );
-                                      if (mounted) {
-                                        setState(() => _isNavigating = false);
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                        const SizedBox(
+                          height: 14,
+                        ), // 🎯 SPACING: Отступ между прогресс-баром и кнопками
+                        // Кнопки управления
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            // Previous
+                            IconButton(
+                              icon: const Icon(
+                                Icons.skip_previous_rounded,
+                                size: 52,
+                              ), // 🎯 SIZE: Размер иконки prev
+                              onPressed: widget.isRoomMode || _isNavigating
+                                  ? null
+                                  : () async {
+                                      if (_isNavigating) return;
+                                      setState(() => _isNavigating = true);
+                                      try {
+                                        await AudioPlayerService.instance
+                                            .skipToPrevious();
+                                      } finally {
+                                        await Future<void>.delayed(
+                                          const Duration(milliseconds: 500),
+                                        );
+                                        if (mounted) {
+                                          setState(() => _isNavigating = false);
+                                        }
                                       }
-                                    }
-                                  },
-                          ),
-                          const SizedBox(
-                            width: 14,
-                          ), // 🎯 SPACING: Отступ между кнопками prev и play
-                          // Play/Pause
-                          IconButton(
-                            icon: Icon(
-                              isPlaying
-                                  ? Icons.pause_circle_filled_rounded
-                                  : Icons.play_circle_filled_rounded,
-                              size: 72, // 🎯 SIZE: Размер иконки play/pause
+                                    },
                             ),
-                            tooltip:
-                                widget.isRoomMode &&
-                                    !widget.roomController.isRoomLeader
-                                ? 'Управляет лидер комнаты'
-                                : (isPlaying ? 'Пауза' : 'Воспроизвести'),
-                            onPressed:
-                                widget.isRoomMode &&
-                                    (!widget.roomController.isConnected ||
-                                        !widget.roomController.isRoomLeader)
-                                ? null
-                                : _togglePlayback,
-                          ),
-                          const SizedBox(
-                            width: 14,
-                          ), // 🎯 SPACING: Отступ между кнопками play и next
-                          // Next
-                          IconButton(
-                            icon: const Icon(
-                              Icons.skip_next_rounded,
-                              size: 52,
-                            ), // 🎯 SIZE: Размер иконки next
-                            onPressed: widget.isRoomMode || _isNavigating
-                                ? null
-                                : () async {
-                                    if (_isNavigating) return;
-                                    setState(() => _isNavigating = true);
-                                    try {
-                                      await AudioPlayerService.instance
-                                          .skipToNext();
-                                    } finally {
-                                      await Future<void>.delayed(
-                                        const Duration(milliseconds: 500),
-                                      );
-                                      if (mounted) {
-                                        setState(() => _isNavigating = false);
+                            const SizedBox(
+                              width: 14,
+                            ), // 🎯 SPACING: Отступ между кнопками prev и play
+                            // Play/Pause
+                            IconButton(
+                              icon: Icon(
+                                isPlaying
+                                    ? Icons.pause_circle_filled_rounded
+                                    : Icons.play_circle_filled_rounded,
+                                size: 72, // 🎯 SIZE: Размер иконки play/pause
+                              ),
+                              tooltip:
+                                  widget.isRoomMode &&
+                                      !widget.roomController.isRoomLeader
+                                  ? 'Управляет лидер комнаты'
+                                  : (isPlaying ? 'Пауза' : 'Воспроизвести'),
+                              onPressed:
+                                  widget.isRoomMode &&
+                                      (!widget.roomController.isConnected ||
+                                          !widget.roomController.isRoomLeader)
+                                  ? null
+                                  : _togglePlayback,
+                            ),
+                            const SizedBox(
+                              width: 14,
+                            ), // 🎯 SPACING: Отступ между кнопками play и next
+                            // Next
+                            IconButton(
+                              icon: const Icon(
+                                Icons.skip_next_rounded,
+                                size: 52,
+                              ), // 🎯 SIZE: Размер иконки next
+                              onPressed: widget.isRoomMode || _isNavigating
+                                  ? null
+                                  : () async {
+                                      if (_isNavigating) return;
+                                      setState(() => _isNavigating = true);
+                                      try {
+                                        await AudioPlayerService.instance
+                                            .skipToNext();
+                                      } finally {
+                                        await Future<void>.delayed(
+                                          const Duration(milliseconds: 500),
+                                        );
+                                        if (mounted) {
+                                          setState(() => _isNavigating = false);
+                                        }
                                       }
-                                    }
-                                  },
+                                    },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(
+                          height: 32,
+                        ), // 🎯 SPACING: Отступ между кнопками и дополнительным контентом
+                        // Кнопка загрузки трека (только для комнат)
+                        if (widget.isRoomMode) ...<Widget>[
+                          ElevatedButton.icon(
+                            onPressed:
+                                widget.roomController.canControlRoom &&
+                                    !_isUploading
+                                ? widget.roomController.pendingRoomTrack != null
+                                      ? _retryPendingRoomTrack
+                                      : _pickAndUploadTrack
+                                : null,
+                            icon: _isUploading
+                                ? const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.upload_file_rounded,
+                                    size: 20,
+                                  ),
+                            label: Text(
+                              _isUploading
+                                  ? 'Подготовка трека...'
+                                  : widget.roomController.pendingRoomTrack !=
+                                        null
+                                  ? 'Повторить публикацию'
+                                  : 'Загрузить трек',
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          // Кнопка синхронизации
+                          if ((!widget.roomController.isLocallyInSync ||
+                                  widget.roomController.isPlaybackSuppressed) &&
+                              widget.roomController.participants.length > 1)
+                            ElevatedButton(
+                              onPressed: () =>
+                                  widget.roomController.resumeRoomPlayback(),
+                              child: const Text('Вернуться к потоку'),
+                            ),
+                          const SizedBox(height: 12),
+                          // Чат
+                          Text(
+                            'Чат',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: (viewport.maxHeight * 0.28).clamp(
+                              160.0,
+                              280.0,
+                            ),
+                            child: ListView.builder(
+                              physics: const BouncingScrollPhysics(),
+                              itemCount: widget.roomController.messages.length,
+                              itemBuilder: (BuildContext context, int index) {
+                                final ChatMessage message =
+                                    widget.roomController.messages[index];
+                                final String authorLabel =
+                                    message.userId.toLowerCase() == 'system'
+                                    ? 'Сервер'
+                                    : message.nickname ??
+                                          formatUsername(
+                                            message.username ?? message.userId,
+                                          );
+
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 4,
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        authorLabel,
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .labelMedium
+                                            ?.copyWith(
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.primary,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        message.text,
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodyMedium,
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
                           ),
                         ],
-                      ),
-                      const SizedBox(
-                        height: 32,
-                      ), // 🎯 SPACING: Отступ между кнопками и дополнительным контентом
-                      // Кнопка загрузки трека (только для комнат)
-                      if (widget.isRoomMode) ...<Widget>[
-                        ElevatedButton.icon(
-                          onPressed:
-                              widget.roomController.canControlRoom &&
-                                  !_isUploading
-                              ? widget.roomController.pendingRoomTrack != null
-                                    ? _retryPendingRoomTrack
-                                    : _pickAndUploadTrack
-                              : null,
-                          icon: _isUploading
-                              ? const SizedBox.square(
-                                  dimension: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.upload_file_rounded, size: 20),
-                          label: Text(
-                            _isUploading
-                                ? 'Подготовка трека...'
-                                : widget.roomController.pendingRoomTrack != null
-                                ? 'Повторить публикацию'
-                                : 'Загрузить трек',
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        // Кнопка синхронизации
-                        if ((!widget.roomController.isLocallyInSync ||
-                                widget.roomController.isPlaybackSuppressed) &&
-                            widget.roomController.participants.length > 1)
-                          ElevatedButton(
-                            onPressed: () =>
-                                widget.roomController.resumeRoomPlayback(),
-                            child: const Text('Вернуться к потоку'),
-                          ),
-                        const SizedBox(height: 12),
-                        // Чат
-                        Text(
-                          'Чат',
-                          style: Theme.of(context).textTheme.labelLarge,
-                        ),
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          height: (viewport.maxHeight * 0.28).clamp(
-                            160.0,
-                            280.0,
-                          ),
-                          child: ListView.builder(
-                            physics: const BouncingScrollPhysics(),
-                            itemCount: widget.roomController.messages.length,
-                            itemBuilder: (BuildContext context, int index) {
-                              final ChatMessage message =
-                                  widget.roomController.messages[index];
-                              final String authorLabel =
-                                  message.userId.toLowerCase() == 'system'
-                                  ? 'Сервер'
-                                  : message.nickname ??
-                                        formatUsername(
-                                          message.username ?? message.userId,
-                                        );
-
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 4,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: <Widget>[
-                                    Text(
-                                      authorLabel,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .labelMedium
-                                          ?.copyWith(
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      message.text,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodyMedium,
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                        ),
                       ],
-                    ],
-                  ),
-                ),
-              ),
-              // Поле ввода сообщения (только для комнат)
-              if (widget.isRoomMode)
-                Container(
-                  padding: EdgeInsets.only(
-                    left: 16,
-                    right: 16,
-                    top: 8,
-                    bottom: 8 + MediaQuery.of(context).viewInsets.bottom,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surface,
-                    border: Border(
-                      top: BorderSide(
-                        color: Theme.of(context).colorScheme.outlineVariant,
-                        width: 1,
-                      ),
                     ),
                   ),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: TextField(
-                          controller: _chatController,
-                          maxLength: 1000,
-                          maxLines: 3,
-                          minLines: 1,
-                          decoration: const InputDecoration(
-                            hintText: 'Написать сообщение...',
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            counterText: '',
-                          ),
-                          onSubmitted: (String text) => _sendMessage(),
+                ),
+                // Поле ввода сообщения (только для комнат)
+                if (widget.isRoomMode)
+                  Container(
+                    padding: EdgeInsets.only(
+                      left: 16,
+                      right: 16,
+                      top: 8,
+                      bottom: 8 + MediaQuery.of(context).viewInsets.bottom,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.surface,
+                      border: Border(
+                        top: BorderSide(
+                          color: Theme.of(context).colorScheme.outlineVariant,
+                          width: 1,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        icon: const Icon(Icons.send_rounded),
-                        onPressed: _sendMessage,
-                      ),
-                    ],
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            controller: _chatController,
+                            maxLength: 1000,
+                            maxLines: 3,
+                            minLines: 1,
+                            decoration: const InputDecoration(
+                              hintText: 'Написать сообщение...',
+                              contentPadding: EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 12,
+                              ),
+                              counterText: '',
+                            ),
+                            onSubmitted: (String text) => _sendMessage(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          icon: const Icon(Icons.send_rounded),
+                          onPressed: _sendMessage,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           );
@@ -759,7 +759,10 @@ class _PlayerBodyState extends State<_PlayerBody> {
       return;
     }
     if (!mounted) return;
-    showResonanseToast(context, 'Нет подключения к комнате. Черновик сохранён.');
+    showResonanseToast(
+      context,
+      'Нет подключения к комнате. Черновик сохранён.',
+    );
   }
 
   Future<void> _pickAndUploadTrack() async {
@@ -1276,30 +1279,30 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
               ),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               slivers: <Widget>[
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  horizontalPadding,
-                  10,
-                  horizontalPadding,
-                  28 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                sliver: SliverList.list(
-                  children: <Widget>[
-                    _buildHeader(compact),
-                    const SizedBox(height: 10),
-                    _buildNowPlayingCard(viewport, compact),
-                    const SizedBox(height: 18),
-                    _buildQueueSection(compact),
-                    if (widget.isRoomMode) ...<Widget>[
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPadding,
+                    10,
+                    horizontalPadding,
+                    28 + MediaQuery.of(context).viewInsets.bottom,
+                  ),
+                  sliver: SliverList.list(
+                    children: <Widget>[
+                      _buildHeader(compact),
+                      const SizedBox(height: 10),
+                      _buildNowPlayingCard(viewport, compact),
                       const SizedBox(height: 18),
-                      _buildParticipantsSection(),
-                      const SizedBox(height: 18),
-                      _buildChatSection(),
+                      _buildQueueSection(compact),
+                      if (widget.isRoomMode) ...<Widget>[
+                        const SizedBox(height: 18),
+                        _buildParticipantsSection(),
+                        const SizedBox(height: 18),
+                        _buildChatSection(),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
             ),
           );
         },
@@ -1350,14 +1353,13 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                           owner.toUpperCase(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(
-                            context,
-                          ).textTheme.labelSmall?.copyWith(
-                            color: Colors.white70,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 3,
-                          ),
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(
+                                color: Colors.white70,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 3,
+                              ),
                         ),
                       ),
                   ],
@@ -2137,7 +2139,10 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
       return;
     }
     if (!mounted) return;
-    showResonanseToast(context, 'Нет подключения к комнате. Черновик сохранён.');
+    showResonanseToast(
+      context,
+      'Нет подключения к комнате. Черновик сохранён.',
+    );
   }
 
   @override

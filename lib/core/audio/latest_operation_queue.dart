@@ -27,10 +27,8 @@ class LatestOperationQueue {
       if (!isCurrent(generation)) return;
       await operation().timeout(
         timeout,
-        onTimeout: () => throw TimeoutException(
-          'Playback operation timed out',
-          timeout,
-        ),
+        onTimeout: () =>
+            throw TimeoutException('Playback operation timed out', timeout),
       );
     });
 

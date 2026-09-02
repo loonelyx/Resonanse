@@ -35,23 +35,26 @@ void main() {
     },
   );
 
-  test('a hung operation times out and does not block the next command', () async {
-    final LatestOperationQueue queue = LatestOperationQueue(
-      timeout: const Duration(milliseconds: 50),
-    );
-    final int hungGeneration = queue.supersede();
-    final Completer<void> never = Completer<void>();
+  test(
+    'a hung operation times out and does not block the next command',
+    () async {
+      final LatestOperationQueue queue = LatestOperationQueue(
+        timeout: const Duration(milliseconds: 50),
+      );
+      final int hungGeneration = queue.supersede();
+      final Completer<void> never = Completer<void>();
 
-    await expectLater(
-      queue.enqueue(hungGeneration, () => never.future),
-      throwsA(isA<TimeoutException>()),
-    );
+      await expectLater(
+        queue.enqueue(hungGeneration, () => never.future),
+        throwsA(isA<TimeoutException>()),
+      );
 
-    var ran = false;
-    final int nextGeneration = queue.supersede();
-    await queue.enqueue(nextGeneration, () async => ran = true);
-    expect(ran, isTrue);
-  });
+      var ran = false;
+      final int nextGeneration = queue.supersede();
+      await queue.enqueue(nextGeneration, () async => ran = true);
+      expect(ran, isTrue);
+    },
+  );
 
   test('a failed operation does not block the next command', () async {
     final LatestOperationQueue queue = LatestOperationQueue();

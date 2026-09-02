@@ -211,7 +211,8 @@ class SoundCloudClient {
   /// relative or non-HTTPS cursors: pagination must never loop back or leak
   /// through an unexpected origin.
   @visibleForTesting
-  static int? debugNextOffsetFrom(Object? nextHref) => _nextOffsetFrom(nextHref);
+  static int? debugNextOffsetFrom(Object? nextHref) =>
+      _nextOffsetFrom(nextHref);
 
   static int? _nextOffsetFrom(Object? nextHref) {
     if (nextHref is! String || nextHref.isEmpty) return null;
@@ -415,9 +416,7 @@ class SoundCloudClient {
         // and HTTP status codes are deterministic answers, not flaky links.
         if (!_isTransientNetworkError(error) || attempt > 0) rethrow;
         lastError = error;
-        await Future<void>.delayed(
-          Duration(milliseconds: 250 * (attempt + 1)),
-        );
+        await Future<void>.delayed(Duration(milliseconds: 250 * (attempt + 1)));
       }
     }
     throw lastError ?? Exception('SoundCloud сейчас недоступен');

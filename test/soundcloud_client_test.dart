@@ -264,45 +264,50 @@ void main() {
     );
   });
 
-  test('search pages through SoundCloud results with a next_href cursor', () async {
-    final List<Map<String, dynamic>> pages = <Map<String, dynamic>>[
-      <String, dynamic>{
-        'collection': <Map<String, dynamic>>[_trackJson(id: '1')],
-        'next_href':
-            'https://api-v2.soundcloud.com/search/tracks?q=x&offset=20&linked_partitioning=1',
-      },
-      <String, dynamic>{
-        'collection': <Map<String, dynamic>>[_trackJson(id: '2')],
-        'next_href': null,
-      },
-    ];
-    final List<int> offsets = <int>[];
-    final MockClient httpClient = MockClient((http.Request request) async {
-      if (request.url.host == 'm.soundcloud.com') {
-        return http.Response(_bootstrapHtml(), 200);
-      }
-      offsets.add(int.parse(request.url.queryParameters['offset'] ?? '0'));
-      final int index = offsets.length == 1 ? 0 : 1;
-      return http.Response(jsonEncode(pages[index]), 200);
-    });
+  test(
+    'search pages through SoundCloud results with a next_href cursor',
+    () async {
+      final List<Map<String, dynamic>> pages = <Map<String, dynamic>>[
+        <String, dynamic>{
+          'collection': <Map<String, dynamic>>[_trackJson(id: '1')],
+          'next_href':
+              'https://api-v2.soundcloud.com/search/tracks?q=x&offset=20&linked_partitioning=1',
+        },
+        <String, dynamic>{
+          'collection': <Map<String, dynamic>>[_trackJson(id: '2')],
+          'next_href': null,
+        },
+      ];
+      final List<int> offsets = <int>[];
+      final MockClient httpClient = MockClient((http.Request request) async {
+        if (request.url.host == 'm.soundcloud.com') {
+          return http.Response(_bootstrapHtml(), 200);
+        }
+        offsets.add(int.parse(request.url.queryParameters['offset'] ?? '0'));
+        final int index = offsets.length == 1 ? 0 : 1;
+        return http.Response(jsonEncode(pages[index]), 200);
+      });
 
-    final SoundCloudClient client = SoundCloudClient(httpClient: httpClient);
-    final SoundCloudSearchPage first = await client.searchPage('resonanse');
-    expect(first.tracks, hasLength(1));
-    expect(first.nextOffset, 20);
+      final SoundCloudClient client = SoundCloudClient(httpClient: httpClient);
+      final SoundCloudSearchPage first = await client.searchPage('resonanse');
+      expect(first.tracks, hasLength(1));
+      expect(first.nextOffset, 20);
 
-    final SoundCloudSearchPage second = await client.searchPage(
-      'resonanse',
-      offset: first.nextOffset!,
-    );
-    expect(second.tracks.single.id, 'soundcloud_2');
-    expect(second.nextOffset, isNull);
-    expect(offsets, <int>[0, 20]);
-  });
+      final SoundCloudSearchPage second = await client.searchPage(
+        'resonanse',
+        offset: first.nextOffset!,
+      );
+      expect(second.tracks.single.id, 'soundcloud_2');
+      expect(second.nextOffset, isNull);
+      expect(offsets, <int>[0, 20]);
+    },
+  );
 
   test('search rejects a non-HTTPS next_href cursor', () async {
     expect(
-      SoundCloudClient.debugNextOffsetFrom('http://api-v2.soundcloud.com/search/tracks?offset=20'),
+      SoundCloudClient.debugNextOffsetFrom(
+        'http://api-v2.soundcloud.com/search/tracks?offset=20',
+      ),
       isNull,
     );
     expect(
@@ -310,11 +315,15 @@ void main() {
       isNull,
     );
     expect(
-      SoundCloudClient.debugNextOffsetFrom('https://api-v2.soundcloud.com/search/tracks?offset=0'),
+      SoundCloudClient.debugNextOffsetFrom(
+        'https://api-v2.soundcloud.com/search/tracks?offset=0',
+      ),
       isNull,
     );
     expect(
-      SoundCloudClient.debugNextOffsetFrom('https://api-v2.soundcloud.com/search/tracks?offset=40'),
+      SoundCloudClient.debugNextOffsetFrom(
+        'https://api-v2.soundcloud.com/search/tracks?offset=40',
+      ),
       40,
     );
   });

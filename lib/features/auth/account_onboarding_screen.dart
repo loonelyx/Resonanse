@@ -195,7 +195,10 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
       '$base/governance/$document',
     );
     if (!opened && mounted) {
-      showResonanseToast(context, 'Не удалось открыть документ. Проверьте подключение.');
+      showResonanseToast(
+        context,
+        'Не удалось открыть документ. Проверьте подключение.',
+      );
     }
   }
 

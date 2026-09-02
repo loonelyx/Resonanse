@@ -64,8 +64,9 @@ void main() {
           '"id":72962770,"albumId":12614029}]}',
         ),
       ].join('\n');
-      final YandexPlaylist playlist =
-          YandexPlaylistClient.parsePlaylistHtml(html);
+      final YandexPlaylist playlist = YandexPlaylistClient.parsePlaylistHtml(
+        html,
+      );
       expect(playlist.title, 'Мне нравится');
       expect(playlist.tracks, hasLength(2));
       expect(playlist.tracks.first.trackId, 145550520);
@@ -78,8 +79,9 @@ void main() {
         '{"tracks":[{"originalIndex":0,"originalShuffleIndex":0,'
         '"id":42,"albumId":7}]}',
       );
-      final YandexPlaylist playlist =
-          YandexPlaylistClient.parsePlaylistHtml(html);
+      final YandexPlaylist playlist = YandexPlaylistClient.parsePlaylistHtml(
+        html,
+      );
       expect(playlist.tracks, hasLength(1));
       expect(playlist.tracks.single.trackId, 42);
     });
@@ -90,8 +92,9 @@ void main() {
         '{"originalIndex":0,"originalShuffleIndex":0,"id":42,"albumId":7},'
         '{"originalIndex":1,"originalShuffleIndex":1,"id":42,"albumId":7}]}',
       );
-      final YandexPlaylist playlist =
-          YandexPlaylistClient.parsePlaylistHtml(html);
+      final YandexPlaylist playlist = YandexPlaylistClient.parsePlaylistHtml(
+        html,
+      );
       expect(playlist.tracks, hasLength(1));
     });
 
@@ -99,8 +102,9 @@ void main() {
       final String html = pushScript(
         '{"tracks":[{"originalIndex":0,"originalShuffleIndex":0,"id":42,"albumId":7}]}',
       );
-      final YandexPlaylist playlist =
-          YandexPlaylistClient.parsePlaylistHtml(html);
+      final YandexPlaylist playlist = YandexPlaylistClient.parsePlaylistHtml(
+        html,
+      );
       expect(playlist.title, 'Плейлист Яндекс Музыки');
     });
 
@@ -125,8 +129,10 @@ void main() {
         trackId: 145550520,
         albumId: 39392314,
       );
-      final YandexPlaylistTrack parsed =
-          YandexPlaylistClient.parseTrackHtml(html, input);
+      final YandexPlaylistTrack parsed = YandexPlaylistClient.parseTrackHtml(
+        html,
+        input,
+      );
       expect(parsed.title, 'Ветром Снегом Зноем');
       expect(parsed.artist, 'Хаски');
       expect(
@@ -142,8 +148,10 @@ void main() {
         trackId: 1,
         albumId: 2,
       );
-      final YandexPlaylistTrack parsed =
-          YandexPlaylistClient.parseTrackHtml(html, input);
+      final YandexPlaylistTrack parsed = YandexPlaylistClient.parseTrackHtml(
+        html,
+        input,
+      );
       expect(parsed.title, 'Rock & Roll "Live"');
     });
 
@@ -152,8 +160,10 @@ void main() {
         trackId: 1,
         albumId: 2,
       );
-      final YandexPlaylistTrack parsed =
-          YandexPlaylistClient.parseTrackHtml('<html></html>', input);
+      final YandexPlaylistTrack parsed = YandexPlaylistClient.parseTrackHtml(
+        '<html></html>',
+        input,
+      );
       expect(parsed.title, isNull);
       expect(parsed.trackId, input.trackId);
     });
@@ -165,8 +175,10 @@ void main() {
         trackId: 1,
         albumId: 2,
       );
-      final YandexPlaylistTrack parsed =
-          YandexPlaylistClient.parseTrackHtml(html, input);
+      final YandexPlaylistTrack parsed = YandexPlaylistClient.parseTrackHtml(
+        html,
+        input,
+      );
       expect(parsed.artist, 'Неизвестный исполнитель');
     });
   });

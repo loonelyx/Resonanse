@@ -56,8 +56,9 @@ class BlurredContainer extends StatelessWidget {
       // would let underlying content bleed through and stack unreadably.
       // A dense dark fill approximates what this panel looked like blurred,
       // at zero GPU cost — the weak-device mode stays usable and calm.
-      final double bakedOpacity =
-          opacity >= 0.6 ? opacity : (0.62 + opacity * 0.2).clamp(0.62, 0.9);
+      final double bakedOpacity = opacity >= 0.6
+          ? opacity
+          : (0.62 + opacity * 0.2).clamp(0.62, 0.9);
       return ClipRRect(
         borderRadius: borderRadius ?? BorderRadius.zero,
         child: ColoredBox(

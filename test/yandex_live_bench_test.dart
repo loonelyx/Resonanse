@@ -29,9 +29,13 @@ void main() {
 
       misses.addAll(result.notFound);
       // ignore: avoid_print
-      print('=== elapsed: ${elapsed.inSeconds}s for ${result.matched.length + result.notFound.length} tracks ===');
+      print(
+        '=== elapsed: ${elapsed.inSeconds}s for ${result.matched.length + result.notFound.length} tracks ===',
+      );
       // ignore: avoid_print
-      print('matched: ${result.matched.length}, notFound: ${result.notFound.length}');
+      print(
+        'matched: ${result.matched.length}, notFound: ${result.notFound.length}',
+      );
       for (final String miss in result.notFound) {
         // ignore: avoid_print
         print('  MISS: $miss');

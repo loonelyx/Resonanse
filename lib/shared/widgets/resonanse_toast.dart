@@ -67,7 +67,8 @@ class _ToastPresenter {
       slot,
       actionLabel: actionLabel,
       onAction: onAction,
-      onDismissed: () => _active.removeWhere((_ToastHandle h) => h.slot == slot),
+      onDismissed: () =>
+          _active.removeWhere((_ToastHandle h) => h.slot == slot),
     );
     _active.add(handle);
     handle.show();

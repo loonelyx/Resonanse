@@ -40,10 +40,7 @@ class YandexPlaylistTrack {
 /// A parsed Yandex Music playlist: owner uid, title and the track references
 /// the public page exposes.
 class YandexPlaylist {
-  const YandexPlaylist({
-    required this.title,
-    required this.tracks,
-  });
+  const YandexPlaylist({required this.title, required this.tracks});
 
   final String title;
   final List<YandexPlaylistTrack> tracks;
@@ -132,7 +129,9 @@ class YandexPlaylistClient {
     final RegExpMatch? titleMatch = RegExp(
       r'"kind":\d+,"title":"((?:[^"\\]|\\.)+)"',
     ).firstMatch(payload);
-    String title = titleMatch != null ? _decodeJsonString(titleMatch.group(1)!) : '';
+    String title = titleMatch != null
+        ? _decodeJsonString(titleMatch.group(1)!)
+        : '';
     if (title.isEmpty) title = 'Плейлист Яндекс Музыки';
 
     // Track references. Album ids are optional in the pattern (older
@@ -147,9 +146,7 @@ class YandexPlaylistClient {
       final int albumId = int.parse(match.group(2)!);
       final String key = '$trackId:$albumId';
       if (trackId <= 0 || albumId <= 0 || !seen.add(key)) continue;
-      tracks.add(
-        YandexPlaylistTrack(trackId: trackId, albumId: albumId),
-      );
+      tracks.add(YandexPlaylistTrack(trackId: trackId, albumId: albumId));
     }
     if (tracks.isEmpty) {
       throw const FormatException(
@@ -234,7 +231,9 @@ class YandexPlaylistClient {
     if (title == null || title.isEmpty) return track;
     return track.copyWith(
       title: title,
-      artist: artist == null || artist.isEmpty ? 'Неизвестный исполнитель' : artist,
+      artist: artist == null || artist.isEmpty
+          ? 'Неизвестный исполнитель'
+          : artist,
       coverUrl: coverUrl,
     );
   }
@@ -254,7 +253,9 @@ class YandexPlaylistClient {
       );
     }
     final BytesBuilder body = BytesBuilder(copy: false);
-    await for (final List<int> chunk in response.stream.timeout(requestTimeout)) {
+    await for (final List<int> chunk in response.stream.timeout(
+      requestTimeout,
+    )) {
       if (body.length + chunk.length > maxBytes) {
         throw http.ClientException('Ответ Яндекс Музыки слишком большой', uri);
       }

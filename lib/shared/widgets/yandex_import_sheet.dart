@@ -184,9 +184,7 @@ class _YandexImportSheetState extends State<YandexImportSheet> {
                 ),
               ] else if (_phase == _ImportPhase.importing) ...<Widget>[
                 _buildProgress(),
-              ] else ...<Widget>[
-                _buildSummary(),
-              ],
+              ] else ...<Widget>[_buildSummary()],
             ],
           ),
         ),

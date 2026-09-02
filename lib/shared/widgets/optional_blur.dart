@@ -64,4 +64,3 @@ class OptionalBlur extends StatelessWidget {
 /// light mode paints instead of running one. Matches GlassDialog's 0.72
 /// black panel, so disabled-effects panels and modal dialogs agree.
 const Color _kBakedGlassColor = Color(0xB8000000);
-
