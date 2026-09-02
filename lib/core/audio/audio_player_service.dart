@@ -527,7 +527,9 @@ class AudioPlayerService {
     if (navigationRevision != _queueNavigationRevision) return;
     await _playCatalogTrack(
       trackId: playback.track.id,
-      url: playback.url,
+      // The signed server relay URL (when the server proxied a remote stream)
+      // plays through the Resonanse server; direct SoundCloud otherwise.
+      url: playback.effectiveUrl,
       title: playback.track.title,
       artist: playback.track.artist,
       artworkUrl: track.artworkPath,

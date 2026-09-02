@@ -92,9 +92,7 @@ final RegExp _kFeatPattern = RegExp(
 );
 
 /// Separator between artist and title, e.g. "Artist - Track".
-final RegExp _kArtistTitleSeparator = RegExp(
-  r'\s+[-–—]\s+',
-);
+final RegExp _kArtistTitleSeparator = RegExp(r'\s+[-–—]\s+');
 
 /// Remasters/versions that are PART of the work's name — never dropped.
 final RegExp _kVersionKeepPattern = RegExp(
@@ -130,7 +128,8 @@ ParsedTrackMetadata parseTrackMetadata({
     final String left = title.substring(0, sep.start).trim();
     final String right = title.substring(sep.end).trim();
     final bool cleanPair =
-        left.isNotEmpty && right.isNotEmpty &&
+        left.isNotEmpty &&
+        right.isNotEmpty &&
         !_kArtistTitleSeparator.hasMatch(right);
     if (cleanPair && artist.isEmpty) {
       // Unknown artist: the left chunk names it.
@@ -183,8 +182,9 @@ String _stripUploaderFromTitle(String title, String profile) {
   final String escaped = RegExp.escape(profile);
   // Prefix: "Profile - Track", "Profile | Track", "Profile // Track".
   // Raw strings keep \s, \| and \$ literal for the regex engine.
-  // ignore: prefer_interpolation_to_compose_strings
-  final String prefixSource = '^' + escaped + r'\s*(?://|[-–—|/,])\s*(?<rest>.+)$';
+  final String prefixSource =
+      // ignore: prefer_interpolation_to_compose_strings
+      '^' + escaped + r'\s*(?://|[-–—|/,])\s*(?<rest>.+)$';
   final RegExp prefix = RegExp(prefixSource, caseSensitive: false);
   final RegExpMatch? prefixMatch = prefix.firstMatch(title);
   if (prefixMatch != null) {
@@ -192,8 +192,9 @@ String _stripUploaderFromTitle(String title, String profile) {
     if (rest != null && rest.trim().isNotEmpty) return rest.trim();
   }
   // Suffix: "Track - Profile", "Track | Profile", "Track // Profile".
-  // ignore: prefer_interpolation_to_compose_strings
-  final String suffixSource = r'^(?<body>.+?)\s*(?://|[-–—|/,])\s*' + escaped + r'$';
+  final String suffixSource =
+      // ignore: prefer_interpolation_to_compose_strings
+      r'^(?<body>.+?)\s*(?://|[-–—|/,])\s*' + escaped + r'$';
   final RegExp suffix = RegExp(suffixSource, caseSensitive: false);
   final RegExpMatch? suffixMatch = suffix.firstMatch(title);
   if (suffixMatch != null) {

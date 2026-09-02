@@ -1,0 +1,26 @@
+Proprietary Software License
+Copyright (c) 2026 Resonanse Project Owner. All Rights Reserved.
+
+1. Grant. No license is granted under this notice. All rights in the
+   Resonanse software, its source code, documentation, artwork and build
+   artifacts are reserved exclusively by the copyright holder.
+
+2. Restrictions. Without prior written permission from the copyright holder,
+   you may NOT:
+   (a) copy, modify, merge, publish, distribute, sublicense, or sell any part
+       of this software;
+   (b) reverse engineer, decompile, or disassemble any part of this software,
+       except to the extent such restriction is prohibited by applicable law;
+   (c) remove or alter any copyright, trademark or proprietary notice
+       appearing in or on this software.
+
+3. Third-party components. This software incorporates third-party open-source
+   components governed by their own licenses; see THIRD_PARTY_NOTICES.md and
+   the third_party/ directory for the applicable terms and attribution.
+
+4. No warranty. This software is provided "AS IS", without warranty of any
+   kind, express or implied. In no event shall the copyright holder be liable
+   for any claim, damages or other liability arising from, out of or in
+   connection with this software or its use.
+
+5. Contact. Licensing inquiries: contact the repository owner.

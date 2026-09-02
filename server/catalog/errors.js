@@ -119,6 +119,18 @@ const PUBLIC_CATALOG_ERRORS = Object.freeze({
     status: 502,
     message: "Не удалось сохранить трек",
   },
+  catalog_artwork_rejected: {
+    status: 400,
+    message: "Недопустимый адрес обложки",
+  },
+  catalog_artwork_invalid: {
+    status: 502,
+    message: "Не удалось получить обложку",
+  },
+  catalog_artwork_unavailable: {
+    status: 502,
+    message: "Не удалось получить обложку",
+  },
 });
 
 function safeStatus(value, fallback) {

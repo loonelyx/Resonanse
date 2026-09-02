@@ -1001,11 +1001,14 @@ tests проверяют interface/address filters и cooldown.
 
 ### P2-44. Direct SoundCloud расширял privacy/ToS поверхность — исправлено технически
 
-Клиент сначала и по умолчанию использует собственный backend; direct SoundCloud
-fallback доступен только через явный build define
-`RESONANSE_ENABLE_DIRECT_SOUNDCLOUD=true`, default false. Сторонний `wsrv.nl`
-удалён: artwork остаётся на allowlisted SoundCloud CDN и app cache. Legal scope
-самого каталога остаётся в P2-28, но скрытая device-side поверхность закрыта.
+Клиент использует всегда включённый direct SoundCloud путь (`directSoundCloudEnabled`
+захардкожен `true`); build define `RESONANSE_ENABLE_DIRECT_SOUNDCLOUD` удалён
+из кода и документации, документация больше его не упоминает. Сторонний `wsrv.nl`
+удалён: artwork остаётся на allowlisted SoundCloud CDN и app cache. Когда
+подключён сервер, обложки и remote-аудио дополнительно доступны через
+серверные relay-пути (`/catalog/artwork`, подписанные `/catalog/audio/...`),
+что устраняет зависимость обложек от прямой доступности CDN. Legal scope
+самого каталога остаётся в P2-28.
 
 ### P2-45. HTTP response size проверялся после materialization — исправлено
 

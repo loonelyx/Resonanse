@@ -1,0 +1,25 @@
+# Dependabot keeps the server's npm dependencies current so moderate-severity
+# advisories (like the qs/body-parser chain) surface as PRs instead of living
+# unnoticed inside express until the next manual audit.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /server
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Deliberate majors postponed by the owner; revisit together.
+      - dependency-name: express
+        update-types: [version-update:major]
+      - dependency-name: eslint
+        update-types: [version-update:major]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

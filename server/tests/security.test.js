@@ -36,6 +36,35 @@ describe('security', () => {
     });
   });
 
+  describe('room password hashing', () => {
+    test('uses the domain-separated prehash like account passwords', async () => {
+      const password = `${'д'.repeat(50)}-first-ending`;
+      const samePrefix = `${'д'.repeat(50)}-other-ending`;
+      const hash = await security.hashPassword(password);
+
+      expect(await security.verifyPassword(password, hash)).toBe(true);
+      expect(await security.verifyPassword(samePrefix, hash)).toBe(false);
+    });
+
+    test('room and account prehashes are domain-separated', () => {
+      const password = 'shared-password-123';
+      const roomMaterial = security.roomPasswordMaterial(password);
+      const accountMaterial = security.accountPasswordMaterial(password);
+      expect(roomMaterial).not.toBeNull();
+      expect(roomMaterial).not.toBe(accountMaterial);
+      expect(roomMaterial.startsWith('resonanse-room-v1:')).toBe(true);
+    });
+
+    test('legacy raw-bcrypt room hashes still verify (migration window)', async () => {
+      const bcrypt = require('bcrypt');
+      const password = 'legacy-room-password';
+      const legacyHash = await bcrypt.hash(password, 10);
+
+      expect(await security.verifyPassword(password, legacyHash)).toBe(true);
+      expect(await security.verifyPassword('wrong', legacyHash)).toBe(false);
+    });
+  });
+
   describe('validatePassword', () => {
     test('accepts valid password', () => {
       const result = security.validatePassword('12345678');

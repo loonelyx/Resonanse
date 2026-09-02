@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../../features/library/models/catalog_track.dart';
+import 'api_config.dart';
 import 'artwork_cache_manager.dart';
 import 'catalog_audio_cache.dart';
 import 'resonanse_api_client.dart';
@@ -18,16 +19,85 @@ import 'soundcloud_client.dart';
 /// anywhere and playback/search/downloads keep working standalone.
 const bool directSoundCloudEnabled = true;
 
+/// Server-side artwork relay helpers. When a Resonanse server is connected,
+/// covers are fetched through `/catalog/artwork` so listeners on networks
+/// where SoundCloud's CDN is unreachable still see artwork; the direct CDN
+/// URL stays the fallback.
+class CatalogArtworkUris {
+  /// Relay URL for [artworkUrl], or null when the direct CDN path is the only
+  /// option (no server, or a non-SoundCloud image host the relay refuses).
+  static String? relayUrl(String? artworkUrl) {
+    final String source = artworkUrl?.trim() ?? '';
+    if (source.isEmpty || !CatalogService.isServerConnected) return null;
+    final Uri? base = Uri.tryParse(apiBaseUrl);
+    final Uri? uri = Uri.tryParse(source);
+    if (base == null || base.host.isEmpty) return null;
+    if (uri == null || uri.scheme != 'https') return null;
+    final String host = uri.host.toLowerCase();
+    final bool soundCloudCdn =
+        host == 'sndcdn.com' || host.endsWith('.sndcdn.com');
+    if (!soundCloudCdn) return null;
+    final String prefix = base.path.endsWith('/')
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
+    return base
+        .replace(
+          path: '$prefix/catalog/artwork',
+          queryParameters: <String, String>{'url': source},
+        )
+        .toString();
+  }
+
+  /// Relay path (relative, for the authenticated API client) for [artworkUrl],
+  /// or null when the direct CDN path is the only option.
+  static String? relayPath(String? artworkUrl) {
+    final String source = artworkUrl?.trim() ?? '';
+    if (source.isEmpty || !CatalogService.isServerConnected) return null;
+    final Uri? uri = Uri.tryParse(source);
+    if (uri == null || uri.scheme != 'https') return null;
+    final String host = uri.host.toLowerCase();
+    final bool soundCloudCdn =
+        host == 'sndcdn.com' || host.endsWith('.sndcdn.com');
+    if (!soundCloudCdn) return null;
+    return Uri(
+      path: '/catalog/artwork',
+      queryParameters: <String, String>{'url': source},
+    ).toString();
+  }
+
+  /// Ordered candidates: the relay (server network) first, then SoundCloud's
+  /// own CDN (client network). Empty when the track carries no artwork.
+  static List<Uri> downloadCandidates(String? artworkUrl) {
+    final List<Uri> direct = SoundCloudClient.artworkDownloadUris(artworkUrl);
+    final String? relay = relayUrl(artworkUrl);
+    if (relay == null) return direct;
+    final Uri? relayUri = Uri.tryParse(relay);
+    if (relayUri == null) return direct;
+    return <Uri>[relayUri, ...direct];
+  }
+}
+
 class CatalogPlayback {
   const CatalogPlayback({
     required this.track,
     required this.url,
     required this.mode,
+    this.relayUrl,
   });
 
   final CatalogTrack track;
   final String url;
   final String mode;
+
+  /// Signed server relay URL for a remote stream. Present only when a server
+  /// answered with a proxied remote stream; playing through it keeps audio
+  /// working on networks where SoundCloud's CDN is unreachable.
+  final String? relayUrl;
+
+  /// The URL the player should use: the signed relay when present, otherwise
+  /// the direct stream URL.
+  String get effectiveUrl =>
+      (relayUrl?.trim().isNotEmpty ?? false) ? relayUrl!.trim() : url;
 }
 
 /// One page of catalog search results plus the cursor for the next page.
@@ -167,10 +237,12 @@ class CatalogService {
     if (serverConnected != null) updateServerConnection(serverConnected);
     // Owner's playback order: a connected server is consulted FIRST — if its
     // catalog actually holds this track, the managed server copy is played.
-    // Anything else (server absent, track unknown there, or a mere remote
-    // proxy) falls back to the always-on direct SoundCloud path, which also
-    // schedules a best-effort copy into the server catalog for next time.
+    // A mere proxied remote stream is remembered but not preferred: the
+    // always-on direct path wins while the device can reach SoundCloud, and
+    // the server stream becomes the fallback when it cannot. Without a server
+    // at all, playback/search/downloads keep working standalone.
     if (isServerConnected) {
+      CatalogPlayback? serverRemote;
       try {
         final CatalogPlayback serverPlayback = await _playFromServer(
           catalogId,
@@ -180,9 +252,26 @@ class CatalogService {
           return serverPlayback;
         }
         // The server answered without a stored copy (a proxied remote
-        // stream): keep the owner's preferred direct path instead.
+        // stream): keep the owner's preferred direct path first.
+        serverRemote = serverPlayback;
       } catch (_) {
         // Track not in the server catalog (or server hiccup): direct next.
+      }
+
+      try {
+        final SoundCloudStream stream = await _soundCloud.playback(
+          catalogId,
+          fallbackTrack: track,
+        );
+        _scheduleServerCopy(stream.track);
+        return CatalogPlayback(
+          track: stream.track,
+          url: stream.url,
+          mode: 'soundcloud',
+        );
+      } catch (directError) {
+        if (serverRemote != null) return serverRemote;
+        rethrow;
       }
     }
 
@@ -199,8 +288,9 @@ class CatalogService {
   }
 
   /// Downloads a progressive SoundCloud stream into the app-private account
-  /// cache. This intentionally bypasses the server: a listener can prepare an
-  /// offline copy even while the backend is unavailable.
+  /// cache. Direct download stays the owner's preferred path; when the device
+  /// cannot reach SoundCloud but a server is connected, the download is
+  /// relayed through the server instead of failing outright.
   static Future<String> downloadToCache({
     required CatalogTrack track,
     required String accountId,
@@ -208,10 +298,49 @@ class CatalogService {
     if (!directSoundCloudEnabled) {
       throw StateError('Прямой каталог отключён для этой сборки');
     }
-    final SoundCloudStream stream = await _soundCloud.playback(
-      track.id,
-      fallbackTrack: track,
+    Object? directError;
+    SoundCloudStream? stream;
+    try {
+      stream = await _soundCloud.playback(track.id, fallbackTrack: track);
+    } catch (error) {
+      directError = error;
+    }
+
+    if (stream != null) {
+      try {
+        return await _downloadStreamToCache(
+          stream: stream,
+          track: track,
+          accountId: accountId,
+        );
+      } catch (error) {
+        directError = error;
+        stream = null;
+      }
+    }
+
+    // Server-relayed download: the server resolves the stream with its own
+    // network and hands back a signed relay URL the cache can download.
+    if (isServerConnected) {
+      try {
+        return await _downloadViaServer(track: track, accountId: accountId);
+      } catch (_) {
+        // Fall through to the original direct error for honest reporting.
+      }
+    }
+    if (directError != null) {
+      Error.throwWithStackTrace(directError, StackTrace.current);
+    }
+    throw const FormatException(
+      'Не удалось загрузить трек: SoundCloud и сервер недоступны',
     );
+  }
+
+  static Future<String> _downloadStreamToCache({
+    required SoundCloudStream stream,
+    required CatalogTrack track,
+    required String accountId,
+  }) async {
     if (stream.protocol.toLowerCase() != 'progressive' ||
         stream.codec?.toLowerCase() != 'mp3') {
       throw const FormatException(
@@ -225,6 +354,37 @@ class CatalogService {
     );
     _scheduleServerCopy(stream.track);
     return path;
+  }
+
+  static Future<String> _downloadViaServer({
+    required CatalogTrack track,
+    required String accountId,
+  }) async {
+    final response = await ResonanseApiClient.postJson(
+      '/catalog/tracks/${Uri.encodeComponent(track.id)}/play',
+      <String, dynamic>{
+        if (_isSoundCloudUrl(track.sourceUrl?.trim() ?? ''))
+          'sourceUrl': track.sourceUrl?.trim(),
+      },
+    );
+    final Map<String, dynamic> payload = _decode(response.body);
+    if (response.statusCode != 200) throw Exception(_error(payload));
+    final Map<String, dynamic>? playback =
+        payload['playback'] as Map<String, dynamic>?;
+    final String relayUrl = playback?['relayUrl']?.toString() ?? '';
+    final String directUrl = playback?['url']?.toString() ?? '';
+    // Prefer the signed relay URL: this path only runs when direct failed.
+    final String downloadUrl = relayUrl.isNotEmpty
+        ? relayUrl
+        : (directUrl.isNotEmpty ? directUrl : '');
+    if (downloadUrl.isEmpty) {
+      throw const FormatException('Сервер не вернул поток трека');
+    }
+    return CatalogAudioCache.instance.download(
+      accountId: accountId,
+      catalogId: track.id,
+      url: downloadUrl,
+    );
   }
 
   static Future<void> syncToServer(CatalogTrack track) {
@@ -260,6 +420,7 @@ class CatalogService {
       track: CatalogTrack.fromJson(trackJson),
       url: url,
       mode: playback?['mode']?.toString() ?? 'remote',
+      relayUrl: playback?['relayUrl']?.toString(),
     );
   }
 
@@ -450,11 +611,23 @@ class CatalogService {
     final List<Uri> candidates = SoundCloudClient.artworkDownloadUris(
       track.artworkUrl,
     );
-    if (candidates.isEmpty) return null;
+    if (candidates.isEmpty && !isServerConnected) return null;
     try {
       final ArtworkCacheManager cache = ArtworkCacheManager.instance;
       final String? existing = await cache.findCatalogArtwork(track.id);
       if (existing != null) return existing;
+
+      // Relay-first: with a connected server, download through
+      // /catalog/artwork (authenticated by the API client) so covers still
+      // arrive when SoundCloud's CDN is unreachable from this device.
+      if (isServerConnected) {
+        final Uint8List? relayed = await _downloadArtworkViaServer(
+          track.artworkUrl,
+        );
+        if (relayed != null && relayed.isNotEmpty) {
+          return cache.storeCatalogArtwork(track.id, relayed);
+        }
+      }
 
       Uint8List? bytes;
       for (final Uri uri in candidates) {
@@ -463,6 +636,25 @@ class CatalogService {
       }
       if (bytes == null || bytes.isEmpty) return null;
       return cache.storeCatalogArtwork(track.id, bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches an artwork through the server relay using the authenticated API
+  /// client (client/protocol headers + Bearer), something Image.network and
+  /// the plain http client cannot provide.
+  static Future<Uint8List?> _downloadArtworkViaServer(
+    String? artworkUrl,
+  ) async {
+    final String? relay = CatalogArtworkUris.relayPath(artworkUrl);
+    if (relay == null) return null;
+    try {
+      final http.Response response = await ResonanseApiClient.get(relay);
+      if (response.statusCode != 200) return null;
+      final Uint8List bytes = response.bodyBytes;
+      if (bytes.isEmpty || bytes.length > 8 * 1024 * 1024) return null;
+      return bytes;
     } catch (_) {
       return null;
     }
@@ -478,7 +670,8 @@ class CatalogService {
       try {
         return await _downloadArtworkOnce(client, uri, maxArtworkBytes);
       } catch (error) {
-        final bool transient = error is TimeoutException ||
+        final bool transient =
+            error is TimeoutException ||
             error is http.ClientException ||
             '$error'.contains('SocketException') ||
             '$error'.contains('Connection closed') ||

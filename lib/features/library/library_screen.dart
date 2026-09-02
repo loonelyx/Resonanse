@@ -821,7 +821,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
           'Файл трека не найден: ${track.filePath}',
         );
         if (context.mounted) {
-          showResonanseToast(context, 'Файл трека не найден. Скачайте его или пересканируйте библиотеку.',);
+          showResonanseToast(
+            context,
+            'Файл трека не найден. Скачайте его или пересканируйте библиотеку.',
+          );
         }
         return false;
       }

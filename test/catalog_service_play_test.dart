@@ -39,7 +39,6 @@ http.Response _playbackResponse({
   headers: <String, String>{'content-type': 'application/json'},
 );
 
-
 Future<http.Response> _directSoundCloudHandler(http.Request request) async {
   if (request.url.host == 'm.soundcloud.com') {
     return http.Response(

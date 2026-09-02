@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import 'api_config.dart';
 
 typedef ApplicationSupportDirectoryProvider = Future<Directory> Function();
 typedef CatalogHttpClientFactory = http.Client Function();
@@ -193,11 +196,29 @@ class CatalogAudioCache {
   }
 
   static bool _isAllowedMediaUri(Uri uri) {
-    if (uri.scheme != 'https' || uri.userInfo.isNotEmpty) return false;
+    // Release builds pin the API to https, so relay URLs are https too; dev
+    // builds talk to a LAN server over http and must accept relay URLs on the
+    // same transport.
+    final bool requireHttps = kReleaseMode;
+    if (uri.userInfo.isNotEmpty) return false;
+    if (requireHttps ? uri.scheme != 'https' : uri.scheme.isEmpty) return false;
+    if (!requireHttps && uri.scheme != 'https' && uri.scheme != 'http') {
+      return false;
+    }
     final String host = uri.host.toLowerCase();
-    return host == 'sndcdn.com' ||
+    if (host == 'sndcdn.com' ||
         host.endsWith('.sndcdn.com') ||
-        host == 'playback.media-streaming.soundcloud.cloud';
+        host == 'playback.media-streaming.soundcloud.cloud') {
+      return true;
+    }
+    // Signed server relay URLs are first-party media: only the configured
+    // Resonanse server's origin is accepted, never an arbitrary host that
+    // merely mimics the /catalog/audio path.
+    final Uri? base = Uri.tryParse(apiBaseUrl);
+    return base != null &&
+        base.host.toLowerCase() == host &&
+        (uri.path.contains('/catalog/audio/') ||
+            uri.path.contains('/catalog/media/'));
   }
 
   static const Set<String> _supportedExtensions = <String>{

@@ -44,6 +44,8 @@ describe("published protocol contracts", () => {
       "/auth/refresh",
       "/auth/signup",
       "/auth/ws-ticket",
+      "/catalog/artwork",
+      "/catalog/audio/{expires}/{signature}/{cacheKey}",
       "/catalog/library",
       "/catalog/media/{expires}/{signature}/{catalogId}/{filename}",
       "/catalog/resolve-url",

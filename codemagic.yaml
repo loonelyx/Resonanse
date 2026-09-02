@@ -3,7 +3,9 @@ workflows:
     name: Android Build
     instance_type: linux_x2
     environment:
-      flutter: stable
+      # Pinned: an unpinned `stable` drifts under every build and once broke
+      # the release pipeline weeks after the last code change.
+      flutter: 3.41.9
       android_signing:
         - resonanse_release
     scripts:
@@ -11,6 +13,11 @@ workflows:
         script: |
           flutter --version
           flutter pub get
+      - name: Secret scan (gitleaks)
+        script: |
+          # Fails the build on a committed credential before any signing step.
+          bash <(curl -fsSL https://raw.githubusercontent.com/gitleaks/gitleaks/master/scripts/install.sh) latest
+          gitleaks detect --source . --redact --verbose --exit-code 1
       - name: Analyze and test
         script: |
           dart format --output=none --set-exit-if-changed lib test
@@ -20,7 +27,9 @@ workflows:
           npm ci
           npm run lint
           npm test
-          npm audit --audit-level=high
+          # Moderate findings must fail the gate too: express.json caps bodies
+          # at 32kb but that is mitigation, not a reason to ship known CVEs.
+          npm audit --audit-level=moderate
       - name: Build signed Android APK
         script: |
           cd server

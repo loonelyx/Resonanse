@@ -5,7 +5,11 @@
     "version": "1.0.0",
     "description": "Protocol version 1. Native clients send x-resonanse-client and x-resonanse-protocol; authenticated operations also send a Bearer access token."
   },
-  "servers": [{ "url": "https://api.example.invalid" }],
+  "servers": [
+    {
+      "url": "https://api.example.invalid"
+    }
+  ],
   "x-resonanse-protocol-version": 1,
   "security": [
     {
@@ -22,7 +26,13 @@
         "responses": {
           "200": {
             "description": "Process is alive",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LiveHealth" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveHealth"
+                }
+              }
+            }
           }
         }
       }
@@ -32,83 +42,197 @@
         "operationId": "getReadiness",
         "security": [],
         "responses": {
-          "200": { "$ref": "#/components/responses/Ready" },
-          "503": { "$ref": "#/components/responses/NotReady" }
+          "200": {
+            "$ref": "#/components/responses/Ready"
+          },
+          "503": {
+            "$ref": "#/components/responses/NotReady"
+          }
         }
       }
     },
     "/admin/metrics": {
       "get": {
         "operationId": "getMetrics",
-        "security": [{ "metricsToken": [] }],
+        "security": [
+          {
+            "metricsToken": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Prometheus text exposition",
-            "content": { "text/plain": { "schema": { "type": "string" } } }
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
-          "404": { "description": "Metrics disabled or credentials rejected" }
+          "404": {
+            "description": "Metrics disabled or credentials rejected"
+          }
         }
       }
     },
     "/admin/moderation/reports": {
       "get": {
         "operationId": "listAbuseReports",
-        "security": [{ "moderationToken": [] }],
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "404": { "description": "Moderation API disabled or credentials rejected" } }
+        "security": [
+          {
+            "moderationToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "404": {
+            "description": "Moderation API disabled or credentials rejected"
+          }
+        }
       }
     },
     "/admin/moderation/reports/{reportId}": {
-      "parameters": [{ "name": "reportId", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "parameters": [
+        {
+          "name": "reportId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
       "patch": {
         "operationId": "resolveAbuseReport",
-        "security": [{ "moderationToken": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "204": { "description": "Report updated" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "moderationToken": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "204": {
+            "description": "Report updated"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/admin/moderation/users/{userId}/suspension": {
-      "parameters": [{ "$ref": "#/components/parameters/UserId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
       "put": {
         "operationId": "suspendUser",
-        "security": [{ "moderationToken": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "moderationToken": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       },
       "delete": {
         "operationId": "clearUserSuspension",
-        "security": [{ "moderationToken": [] }],
-        "responses": { "204": { "description": "Suspension cleared" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "moderationToken": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Suspension cleared"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/governance": {
       "get": {
         "operationId": "getGovernanceMetadata",
         "security": [],
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          }
+        }
       }
     },
     "/governance/privacy": {
       "get": {
         "operationId": "getPrivacyPolicy",
         "security": [],
-        "responses": { "200": { "description": "Published privacy policy", "content": { "text/markdown": { "schema": { "type": "string" } } } } }
+        "responses": {
+          "200": {
+            "description": "Published privacy policy",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/governance/terms": {
       "get": {
         "operationId": "getTermsOfUse",
         "security": [],
-        "responses": { "200": { "description": "Published terms of use", "content": { "text/markdown": { "schema": { "type": "string" } } } } }
+        "responses": {
+          "200": {
+            "description": "Published terms of use",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/status": {
       "get": {
         "operationId": "getProductStatus",
-        "security": [{ "clientName": [], "protocolVersion": [] }],
+        "security": [
+          {
+            "clientName": [],
+            "protocolVersion": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Build compatibility and product status",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
           }
         }
       }
@@ -116,158 +240,407 @@
     "/auth/signup": {
       "post": {
         "operationId": "signUp",
-        "security": [{ "clientName": [], "protocolVersion": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/Signup" },
-        "responses": { "201": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "clientName": [],
+            "protocolVersion": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Signup"
+        },
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/AuthSession"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/auth/login": {
       "post": {
         "operationId": "login",
-        "security": [{ "clientName": [], "protocolVersion": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/Login" },
-        "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "clientName": [],
+            "protocolVersion": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Login"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/AuthSession"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/auth/refresh": {
       "post": {
         "operationId": "refreshSession",
-        "security": [{ "clientName": [], "protocolVersion": [] }],
-        "requestBody": { "$ref": "#/components/requestBodies/Refresh" },
-        "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
+        "security": [
+          {
+            "clientName": [],
+            "protocolVersion": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/Refresh"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/AuthSession"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/auth/password": {
       "put": {
         "operationId": "updatePassword",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "200": { "$ref": "#/components/responses/AuthSession" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/AuthSession"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/auth/ws-ticket": {
       "post": {
         "operationId": "createWebSocketTicket",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
         "responses": {
           "200": {
             "description": "One-time short-lived ticket",
-            "content": { "application/json": { "schema": { "type": "object", "required": ["ticket"], "properties": { "ticket": { "type": "string" }, "expiresInMs": { "type": "integer" } } } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ticket"
+                  ],
+                  "properties": {
+                    "ticket": {
+                      "type": "string"
+                    },
+                    "expiresInMs": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
           },
-          "default": { "$ref": "#/components/responses/Error" }
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       }
     },
     "/auth/logout": {
       "post": {
         "operationId": "logout",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "204": { "description": "Logged out" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "204": {
+            "description": "Logged out"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/account": {
       "delete": {
         "operationId": "deleteAccount",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "204": { "description": "Account and server-side user data deleted" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "204": {
+            "description": "Account and server-side user data deleted"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/account/export": {
       "get": {
         "operationId": "exportAccountData",
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/moderation/blocks": {
       "get": {
         "operationId": "listBlockedUsers",
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/moderation/blocks/{userId}": {
-      "parameters": [{ "$ref": "#/components/parameters/UserId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/UserId"
+        }
+      ],
       "put": {
         "operationId": "blockUser",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "204": { "description": "User blocked" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "204": {
+            "description": "User blocked"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       },
       "delete": {
         "operationId": "unblockUser",
-        "responses": { "204": { "description": "User unblocked" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "204": {
+            "description": "User unblocked"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/moderation/reports": {
       "post": {
         "operationId": "createAbuseReport",
-        "requestBody": { "$ref": "#/components/requestBodies/AbuseReport" },
-        "responses": { "201": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/AbuseReport"
+        },
+        "responses": {
+          "201": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/profile": {
       "get": {
         "operationId": "getProfile",
-        "responses": { "200": { "$ref": "#/components/responses/Profile" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Profile"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       },
       "put": {
         "operationId": "updateProfile",
-        "requestBody": { "$ref": "#/components/requestBodies/ProfileUpdate" },
-        "responses": { "200": { "$ref": "#/components/responses/Profile" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/ProfileUpdate"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Profile"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/search": {
       "get": {
         "operationId": "searchCatalog",
         "parameters": [
-          { "name": "q", "in": "query", "required": true, "schema": { "type": "string", "minLength": 2, "maxLength": 120 } },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 50, "default": 20 } }
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 120
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 20
+            }
+          }
         ],
-        "responses": { "200": { "$ref": "#/components/responses/TrackList" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TrackList"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/resolve-url": {
       "post": {
         "operationId": "resolveCatalogUrl",
-        "requestBody": { "$ref": "#/components/requestBodies/CatalogUrl" },
-        "responses": { "200": { "$ref": "#/components/responses/Track" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/CatalogUrl"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Track"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/import-url": {
       "post": {
         "operationId": "importCatalogUrl",
-        "requestBody": { "$ref": "#/components/requestBodies/CatalogUrl" },
-        "responses": { "200": { "$ref": "#/components/responses/Track" }, "202": { "$ref": "#/components/responses/Track" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/CatalogUrl"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Track"
+          },
+          "202": {
+            "$ref": "#/components/responses/Track"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/library": {
       "get": {
         "operationId": "getCatalogLibrary",
-        "responses": { "200": { "$ref": "#/components/responses/TrackList" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/TrackList"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/tracks/{catalogId}": {
-      "parameters": [{ "$ref": "#/components/parameters/CatalogId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/CatalogId"
+        }
+      ],
       "get": {
         "operationId": "getCatalogTrack",
-        "responses": { "200": { "$ref": "#/components/responses/Track" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Track"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       },
       "delete": {
         "operationId": "deleteCatalogTrack",
-        "responses": { "204": { "description": "Removed from the account library" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "204": {
+            "description": "Removed from the account library"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/tracks/{catalogId}/ingest": {
-      "parameters": [{ "$ref": "#/components/parameters/CatalogId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/CatalogId"
+        }
+      ],
       "post": {
         "operationId": "ingestCatalogTrack",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "200": { "$ref": "#/components/responses/Track" }, "202": { "$ref": "#/components/responses/Track" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Track"
+          },
+          "202": {
+            "$ref": "#/components/responses/Track"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/catalog/tracks/{catalogId}/play": {
-      "parameters": [{ "$ref": "#/components/parameters/CatalogId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/CatalogId"
+        }
+      ],
       "post": {
         "operationId": "playCatalogTrack",
-        "requestBody": { "$ref": "#/components/requestBodies/JsonObject" },
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "requestBody": {
+          "$ref": "#/components/requestBodies/JsonObject"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/rooms": {
@@ -276,32 +649,99 @@
         "responses": {
           "200": {
             "description": "Active rooms; an empty array is a successful empty state",
-            "content": { "application/json": { "schema": { "type": "object", "required": ["rooms"], "properties": { "rooms": { "type": "array", "items": { "$ref": "#/components/schemas/RoomSummary" } } } } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "rooms"
+                  ],
+                  "properties": {
+                    "rooms": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/RoomSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
-          "default": { "$ref": "#/components/responses/Error" }
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       },
       "post": {
         "operationId": "createRoom",
-        "requestBody": { "$ref": "#/components/requestBodies/CreateRoom" },
+        "requestBody": {
+          "$ref": "#/components/requestBodies/CreateRoom"
+        },
         "responses": {
           "201": {
             "description": "Created",
-            "content": { "application/json": { "schema": { "type": "object", "required": ["roomId", "name"], "properties": { "roomId": { "type": "string" }, "name": { "type": "string" } } } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "roomId",
+                    "name"
+                  ],
+                  "properties": {
+                    "roomId": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           },
-          "default": { "$ref": "#/components/responses/Error" }
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
         }
       }
     },
     "/upload": {
       "post": {
         "operationId": "uploadRoomTrack",
-        "security": [{ "uploadToken": [] }],
+        "security": [
+          {
+            "uploadToken": []
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "multipart/form-data": { "schema": { "type": "object", "required": ["file"], "properties": { "file": { "type": "string", "contentEncoding": "binary" } } } } }
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "contentEncoding": "binary"
+                  }
+                }
+              }
+            }
+          }
         },
-        "responses": { "200": { "$ref": "#/components/responses/JsonOk" }, "default": { "$ref": "#/components/responses/Error" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/JsonOk"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     },
     "/media/{token}/{filename}": {
@@ -309,11 +749,41 @@
         "operationId": "getRoomMedia",
         "security": [],
         "parameters": [
-          { "name": "token", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "filename", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "Range", "in": "header", "schema": { "type": "string" } }
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "$ref": "#/components/responses/Audio" }, "206": { "$ref": "#/components/responses/Audio" }, "404": { "description": "Missing or expired" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Audio"
+          },
+          "206": {
+            "$ref": "#/components/responses/Audio"
+          },
+          "404": {
+            "description": "Missing or expired"
+          }
+        }
       }
     },
     "/catalog/media/{expires}/{signature}/{catalogId}/{filename}": {
@@ -321,58 +791,837 @@
         "operationId": "getCatalogMedia",
         "security": [],
         "parameters": [
-          { "name": "expires", "in": "path", "required": true, "schema": { "type": "integer" } },
-          { "name": "signature", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "$ref": "#/components/parameters/CatalogId" },
-          { "name": "filename", "in": "path", "required": true, "schema": { "type": "string" } }
+          {
+            "name": "expires",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "signature",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/CatalogId"
+          },
+          {
+            "name": "filename",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "$ref": "#/components/responses/Audio" }, "206": { "$ref": "#/components/responses/Audio" }, "404": { "description": "Missing, invalid or expired" } }
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Audio"
+          },
+          "206": {
+            "$ref": "#/components/responses/Audio"
+          },
+          "404": {
+            "description": "Missing, invalid or expired"
+          }
+        }
+      }
+    },
+    "/catalog/artwork": {
+      "get": {
+        "operationId": "relayCatalogArtwork",
+        "summary": "Server-side relay for SoundCloud catalog artwork",
+        "description": "Fetches a SoundCloud CDN artwork through the server with an on-disk cache, for listeners whose network cannot reach sndcdn.com directly. The source URL must be an HTTPS sndcdn.com artwork; it is normalised to the t500x500 variant server-side.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "url",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "HTTPS artwork URL on sndcdn.com or a subdomain."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artwork bytes with long-lived private caching",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, max-age=604800"
+              }
+            },
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/catalog/audio/{expires}/{signature}/{cacheKey}": {
+      "get": {
+        "operationId": "relayCatalogAudio",
+        "summary": "Signed server-side relay for a remote SoundCloud stream",
+        "description": "Serves byte ranges of a remote SoundCloud stream downloaded by the server. Signed with the catalog media secret; the path carries only the stream's SHA-256 cache key, never the upstream URL. Produced by the play endpoint as playback.relayUrl.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "expires",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "signature",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cacheKey",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audio bytes; supports Range requests",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Content-Range": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
       }
     }
   },
   "components": {
     "securitySchemes": {
-      "bearerAuth": { "type": "http", "scheme": "bearer" },
-      "clientName": { "type": "apiKey", "in": "header", "name": "x-resonanse-client" },
-      "protocolVersion": { "type": "apiKey", "in": "header", "name": "x-resonanse-protocol" },
-      "uploadToken": { "type": "apiKey", "in": "header", "name": "x-upload-token" },
-      "metricsToken": { "type": "apiKey", "in": "header", "name": "x-resonanse-metrics-token" }
-      ,"moderationToken": { "type": "apiKey", "in": "header", "name": "x-resonanse-moderation-token" }
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "clientName": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-resonanse-client"
+      },
+      "protocolVersion": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-resonanse-protocol"
+      },
+      "uploadToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-upload-token"
+      },
+      "metricsToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-resonanse-metrics-token"
+      },
+      "moderationToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-resonanse-moderation-token"
+      }
     },
     "parameters": {
-      "CatalogId": { "name": "catalogId", "in": "path", "required": true, "schema": { "type": "string" } },
-      "UserId": { "name": "userId", "in": "path", "required": true, "schema": { "type": "string", "minLength": 3, "maxLength": 128 } }
+      "CatalogId": {
+        "name": "catalogId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UserId": {
+        "name": "userId",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        }
+      }
     },
     "schemas": {
-      "LiveHealth": { "type": "object", "required": ["ok"], "properties": { "ok": { "const": true } }, "additionalProperties": false },
-      "ReadyHealth": { "type": "object", "required": ["ready"], "properties": { "ready": { "type": "boolean" } }, "additionalProperties": false },
-      "Error": { "type": "object", "properties": { "code": { "type": "string" }, "error": { "type": "string" }, "message": { "type": "string" }, "retryAfterSeconds": { "type": "integer" } }, "additionalProperties": true },
-      "Status": { "type": "object", "required": ["ok", "protocolVersion", "minSupportedProtocolVersion", "latestAppBuild", "minimumAppBuild", "serverTime"], "properties": { "ok": { "const": true }, "protocolVersion": { "type": "integer" }, "minSupportedProtocolVersion": { "type": "integer" }, "latestAppBuild": { "type": "string" }, "minimumAppBuild": { "type": "string" }, "updateUrl": { "type": ["string", "null"] }, "updateMessage": { "type": ["string", "null"] }, "serverTime": { "type": "integer" }, "activeUsers": { "type": "integer", "minimum": 0 }, "activeRooms": { "type": "integer", "minimum": 0 }, "roomParticipants": { "type": "integer", "minimum": 0 }, "roomListeners": { "type": "integer", "minimum": 0 } }, "additionalProperties": true },
-      "AuthSession": { "type": "object", "required": ["userId", "accessToken", "refreshToken"], "properties": { "userId": { "type": "string" }, "accessToken": { "type": "string" }, "refreshToken": { "type": "string" }, "expiresIn": { "type": "integer" }, "username": { "type": "string" }, "nickname": { "type": "string" } }, "additionalProperties": true },
-      "Profile": { "type": "object", "required": ["userId", "username"], "properties": { "userId": { "type": "string" }, "username": { "type": "string" }, "nickname": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" }, "hasPassword": { "type": "boolean" } }, "additionalProperties": false },
-      "RoomSummary": { "type": "object", "required": ["id", "name", "participantsCount", "maxParticipants", "isPrivate"], "properties": { "id": { "type": "string", "minLength": 1 }, "name": { "type": "string", "minLength": 1 }, "participantsCount": { "type": "integer", "minimum": 0 }, "maxParticipants": { "type": "integer", "minimum": 1 }, "isPrivate": { "type": "boolean" }, "hasCurrentTrack": { "type": "boolean" }, "artist": { "type": ["string", "null"] }, "trackTitle": { "type": ["string", "null"] }, "nowPlaying": { "type": "string" }, "currentTrackTitle": { "type": ["string", "null"] } }, "additionalProperties": false },
-      "CatalogTrack": { "type": "object", "required": ["id", "provider", "title", "artist", "storageState", "stored"], "properties": { "id": { "type": "string" }, "provider": { "type": "string" }, "providerTrackId": { "type": "string" }, "title": { "type": "string" }, "artist": { "type": "string" }, "artworkUrl": { "type": ["string", "null"], "format": "uri" }, "durationMs": { "type": ["integer", "null"], "minimum": 0 }, "playbackCount": { "type": ["integer", "null"], "minimum": 0 }, "sourceUrl": { "type": ["string", "null"], "format": "uri" }, "storageState": { "type": "string" }, "stored": { "type": "boolean" }, "playbackUrl": { "type": ["string", "null"], "format": "uri" } }, "additionalProperties": true }
+      "LiveHealth": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadyHealth": {
+        "type": "object",
+        "required": [
+          "ready"
+        ],
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryAfterSeconds": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Status": {
+        "type": "object",
+        "required": [
+          "ok",
+          "protocolVersion",
+          "minSupportedProtocolVersion",
+          "latestAppBuild",
+          "minimumAppBuild",
+          "serverTime"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "protocolVersion": {
+            "type": "integer"
+          },
+          "minSupportedProtocolVersion": {
+            "type": "integer"
+          },
+          "latestAppBuild": {
+            "type": "string"
+          },
+          "minimumAppBuild": {
+            "type": "string"
+          },
+          "updateUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updateMessage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "serverTime": {
+            "type": "integer"
+          },
+          "activeUsers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "activeRooms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "roomParticipants": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "roomListeners": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": true
+      },
+      "AuthSession": {
+        "type": "object",
+        "required": [
+          "userId",
+          "accessToken",
+          "refreshToken"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "accessToken": {
+            "type": "string"
+          },
+          "refreshToken": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "nickname": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Profile": {
+        "type": "object",
+        "required": [
+          "userId",
+          "username"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "nickname": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hasPassword": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RoomSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "participantsCount",
+          "maxParticipants",
+          "isPrivate"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "participantsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxParticipants": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "isPrivate": {
+            "type": "boolean"
+          },
+          "hasCurrentTrack": {
+            "type": "boolean"
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "trackTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nowPlaying": {
+            "type": "string"
+          },
+          "currentTrackTitle": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CatalogTrack": {
+        "type": "object",
+        "required": [
+          "id",
+          "provider",
+          "title",
+          "artist",
+          "storageState",
+          "stored"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "providerTrackId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "artworkUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "durationMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "playbackCount": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "sourceUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          },
+          "storageState": {
+            "type": "string"
+          },
+          "stored": {
+            "type": "boolean"
+          },
+          "playbackUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri"
+          }
+        },
+        "additionalProperties": true
+      }
     },
     "requestBodies": {
-      "JsonObject": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
-      "Signup": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "nickname", "password", "policyAccepted", "acceptedPolicyVersion"], "properties": { "username": { "type": "string" }, "nickname": { "type": "string" }, "password": { "type": "string" }, "policyAccepted": { "const": true }, "acceptedPolicyVersion": { "type": "string" } }, "additionalProperties": false } } } },
-      "Login": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "password"], "properties": { "username": { "type": "string" }, "password": { "type": "string" } }, "additionalProperties": false } } } },
-      "Refresh": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["refreshToken"], "properties": { "refreshToken": { "type": "string" } }, "additionalProperties": false } } } },
-      "ProfileUpdate": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["username", "nickname"], "properties": { "username": { "type": "string" }, "nickname": { "type": "string" } }, "additionalProperties": false } } } },
-      "CatalogUrl": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["url"], "properties": { "url": { "type": "string", "format": "uri", "pattern": "^https://" } }, "additionalProperties": false } } } },
-      "CreateRoom": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["name", "isPrivate"], "properties": { "name": { "type": "string" }, "isPrivate": { "type": "boolean" }, "password": { "type": ["string", "null"] } }, "additionalProperties": false } } } },
-      "AbuseReport": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["category"], "properties": { "reportedUserId": { "type": "string" }, "roomId": { "type": "string" }, "messageId": { "type": "integer", "minimum": 1 }, "category": { "enum": ["spam", "harassment", "hate", "sexual_content", "violence", "illegal_content", "copyright", "other"] }, "comment": { "type": "string", "maxLength": 500 } }, "additionalProperties": false } } } }
+      "JsonObject": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "Signup": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "username",
+                "nickname",
+                "password",
+                "policyAccepted",
+                "acceptedPolicyVersion"
+              ],
+              "properties": {
+                "username": {
+                  "type": "string"
+                },
+                "nickname": {
+                  "type": "string"
+                },
+                "password": {
+                  "type": "string"
+                },
+                "policyAccepted": {
+                  "const": true
+                },
+                "acceptedPolicyVersion": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Login": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "username",
+                "password"
+              ],
+              "properties": {
+                "username": {
+                  "type": "string"
+                },
+                "password": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refresh": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "refreshToken"
+              ],
+              "properties": {
+                "refreshToken": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "ProfileUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "username",
+                "nickname"
+              ],
+              "properties": {
+                "username": {
+                  "type": "string"
+                },
+                "nickname": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "CatalogUrl": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "url"
+              ],
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "format": "uri",
+                  "pattern": "^https://"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "CreateRoom": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "name",
+                "isPrivate"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "isPrivate": {
+                  "type": "boolean"
+                },
+                "password": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "AbuseReport": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "category"
+              ],
+              "properties": {
+                "reportedUserId": {
+                  "type": "string"
+                },
+                "roomId": {
+                  "type": "string"
+                },
+                "messageId": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "category": {
+                  "enum": [
+                    "spam",
+                    "harassment",
+                    "hate",
+                    "sexual_content",
+                    "violence",
+                    "illegal_content",
+                    "copyright",
+                    "other"
+                  ]
+                },
+                "comment": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
     },
     "responses": {
-      "JsonOk": { "description": "JSON response", "content": { "application/json": { "schema": { "type": "object" } } } },
-      "Error": { "description": "Typed error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Ready": { "description": "Ready", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReadyHealth" } } } },
-      "NotReady": { "description": "Not ready", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReadyHealth" } } } },
-      "AuthSession": { "description": "Authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuthSession" } } } },
-      "Profile": { "description": "Profile", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Profile" } } } },
-      "Track": { "description": "Catalog track", "content": { "application/json": { "schema": { "type": "object", "required": ["track"], "properties": { "track": { "$ref": "#/components/schemas/CatalogTrack" } } } } } },
-      "TrackList": { "description": "Catalog tracks", "content": { "application/json": { "schema": { "type": "object", "required": ["tracks"], "properties": { "tracks": { "type": "array", "items": { "$ref": "#/components/schemas/CatalogTrack" } } }, "additionalProperties": true } } } },
-      "Audio": { "description": "Audio bytes", "headers": { "Accept-Ranges": { "schema": { "type": "string" } } }, "content": { "audio/mpeg": { "schema": { "type": "string", "contentEncoding": "binary" } }, "audio/ogg": { "schema": { "type": "string", "contentEncoding": "binary" } } } }
+      "JsonOk": {
+        "description": "JSON response",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "Error": {
+        "description": "Typed error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Ready": {
+        "description": "Ready",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ReadyHealth"
+            }
+          }
+        }
+      },
+      "NotReady": {
+        "description": "Not ready",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ReadyHealth"
+            }
+          }
+        }
+      },
+      "AuthSession": {
+        "description": "Authenticated session",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AuthSession"
+            }
+          }
+        }
+      },
+      "Profile": {
+        "description": "Profile",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Profile"
+            }
+          }
+        }
+      },
+      "Track": {
+        "description": "Catalog track",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "track"
+              ],
+              "properties": {
+                "track": {
+                  "$ref": "#/components/schemas/CatalogTrack"
+                }
+              }
+            }
+          }
+        }
+      },
+      "TrackList": {
+        "description": "Catalog tracks",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "tracks"
+              ],
+              "properties": {
+                "tracks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CatalogTrack"
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "Audio": {
+        "description": "Audio bytes",
+        "headers": {
+          "Accept-Ranges": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "audio/mpeg": {
+            "schema": {
+              "type": "string",
+              "contentEncoding": "binary"
+            }
+          },
+          "audio/ogg": {
+            "schema": {
+              "type": "string",
+              "contentEncoding": "binary"
+            }
+          }
+        }
+      }
     }
   }
 }

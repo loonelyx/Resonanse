@@ -247,10 +247,16 @@ ipconfig
 
 flutter build apk --profile `
   --target-platform android-arm,android-arm64,android-x64 `
-  --dart-define=RESONANSE_ENABLE_DIRECT_SOUNDCLOUD=true `
   --dart-define=API_BASE_URL=http://192.168.0.13:4444 `
   --dart-define=WS_URL=ws://192.168.0.13:4444
 ```
+
+Direct SoundCloud доступ всегда включён (см. `directSoundCloudEnabled` в
+`lib/core/utils/catalog_service.dart`) — отдельный
+`RESONANSE_ENABLE_DIRECT_SOUNDCLOUD` define больше не существует и ни на что
+не влияет. Подключённый сервер дополнительно принимает серверные relay-пути
+для обложек (`/catalog/artwork`) и remote-аудио (подписанные
+`/catalog/audio/...`), когда SoundCloud CDN недоступен с устройства.
 
 Не сокращайте `--target-platform` до одного ABI для APK, который передаётся на
 неизвестное физическое устройство. Универсальный dev APK содержит полный

@@ -1,0 +1,411 @@
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_STREAM_BYTES = 200 * 1024 * 1024;
+const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
+const REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_CONCURRENT = 4;
+
+// SoundCloud progressive/HLS stream CDNs — the same egress allowlist the
+// client enforces. Anything else would turn the relay into an open proxy.
+const STREAM_HOSTS = new Set([
+  "sndcdn.com",
+  "playback.media-streaming.soundcloud.cloud",
+]);
+
+function isAllowedStreamUrl(value) {
+  try {
+    const parsed = new URL(String(value));
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return false;
+    return STREAM_HOSTS.has(parsed.hostname) || parsed.hostname.endsWith(".sndcdn.com");
+  } catch (_err) {
+    return false;
+  }
+}
+
+function audioError(status, code, message) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+function extensionForContentType(contentType) {
+  const type = String(contentType || "").split(";")[0].trim().toLowerCase();
+  switch (type) {
+    case "audio/mpeg":
+    case "audio/mp3":
+      return "mp3";
+    case "audio/mp4":
+      return "m4a";
+    case "audio/aac":
+      return "aac";
+    case "audio/ogg":
+    case "application/ogg":
+      return "ogg";
+    default:
+      return "";
+  }
+}
+
+/**
+ * Server-side relay + cache for remote SoundCloud audio streams.
+ *
+ * A listener whose network cannot reach SoundCloud's stream CDNs asks the
+ * server to relay the audio: the server downloads the stream with its own
+ * network into a content-addressed cache and serves byte ranges to the
+ * player, which supports seeking without buffering the whole file client-side.
+ *
+ * Security mirrors the catalog media route: allowlisted upstream hosts only,
+ * bounded download size, concurrency caps, hash-based filenames (no
+ * caller-controlled path segments), and LRU eviction with a byte budget.
+ */
+class AudioRelay {
+  constructor({
+    cacheDir,
+    maxBytes = DEFAULT_MAX_BYTES,
+    ttlMs = DEFAULT_TTL_MS,
+    maxStreamBytes = DEFAULT_MAX_STREAM_BYTES,
+    maxConcurrent = DEFAULT_MAX_CONCURRENT,
+    fetchImpl = globalThis.fetch,
+    log = () => {},
+    now = Date.now,
+  } = {}) {
+    if (!cacheDir) throw new Error("AudioRelay requires a cache directory");
+    this.cacheDir = path.resolve(cacheDir);
+    this.maxBytes = maxBytes;
+    this.ttlMs = ttlMs;
+    this.maxStreamBytes = maxStreamBytes;
+    this.maxConcurrent = maxConcurrent;
+    this.fetchImpl = fetchImpl;
+    this.log = log;
+    this.now = now;
+    this.entries = new Map(); // cacheKey -> { filePath, contentType, sizeBytes, expiresAt, atime, sourceUrl }
+    this.inFlight = new Map(); // cacheKey -> Promise
+    this.activeFetches = 0;
+    this.pendingQueue = [];
+  }
+
+  initialize() {
+    fs.mkdirSync(this.cacheDir, { recursive: true });
+    this._reindex();
+  }
+
+  get cacheBytes() {
+    let total = 0;
+    for (const entry of this.entries.values()) total += entry.sizeBytes;
+    return total;
+  }
+
+  get cachedFileCount() {
+    return this.entries.size;
+  }
+
+  /**
+   * Resolves an asset by its cache key (the signed URL carries only the hash,
+   * never the upstream stream URL). When the entry expired or was evicted,
+   * the cached-file sidecar index supplies the source URL for a re-fetch.
+   */
+  async resolveByCacheKey(cacheKey) {
+    const safeKey = String(cacheKey || "");
+    if (!/^[a-f0-9]{64}$/.test(safeKey)) return null;
+    const cached = this._getCached(safeKey);
+    if (cached) return cached;
+    const sourceUrl = await this._readSourceSidecar(safeKey);
+    if (!sourceUrl) return null;
+    return this.resolve(sourceUrl);
+  }
+
+  // Sidecar `<key>.src` files survive LRU eviction of the media file and let
+  // a signed relay URL re-fetch its upstream even after the cache dropped it.
+  _sourceSidecarPath(cacheKey) {
+    return this._contained(this.cacheDir, `${cacheKey}.src`);
+  }
+
+  async _writeSourceSidecar(cacheKey, sourceUrl) {
+    await fs.promises.writeFile(
+      this._sourceSidecarPath(cacheKey),
+      String(sourceUrl),
+      "utf8",
+    ).catch(() => {});
+  }
+
+  async _readSourceSidecar(cacheKey) {
+    const raw = await fs.promises.readFile(
+      this._sourceSidecarPath(cacheKey),
+      "utf8",
+    ).catch(() => null);
+    const value = String(raw || "").trim();
+    return isAllowedStreamUrl(value) ? value : null;
+  }
+
+  /**
+   * Returns { filePath, contentType, sizeBytes } for a remote stream URL,
+   * downloading and caching it on miss. Concurrent requests for the same
+   * stream share one upstream fetch.
+   */
+  async resolve(rawUrl) {
+    const source = String(rawUrl || "").trim();
+    if (!isAllowedStreamUrl(source)) {
+      throw audioError(400, "catalog_audio_rejected", "Недопустимый адрес аудиопотока");
+    }
+    const cacheKey = AudioRelay.cacheKeyFor(source);
+    const cached = this._getCached(cacheKey);
+    if (cached) return cached;
+
+    const inFlight = this.inFlight.get(cacheKey);
+    if (inFlight) return inFlight;
+
+    const operation = this._fetchAndStore(source, cacheKey).finally(() => {
+      this.inFlight.delete(cacheKey);
+    });
+    this.inFlight.set(cacheKey, operation);
+    return operation;
+  }
+
+  static cacheKeyFor(source) {
+    return crypto.createHash("sha256").update(String(source), "utf8").digest("hex");
+  }
+
+  _getCached(cacheKey) {
+    const entry = this.entries.get(cacheKey);
+    if (!entry) return null;
+    if (this.now() > entry.expiresAt) {
+      this.entries.delete(cacheKey);
+      fs.promises.unlink(entry.filePath).catch(() => {});
+      return null;
+    }
+    entry.atime = this.now();
+    return {
+      filePath: entry.filePath,
+      contentType: entry.contentType,
+      sizeBytes: entry.sizeBytes,
+    };
+  }
+
+  async _fetchAndStore(source, cacheKey) {
+    await this._acquireFetchSlot();
+    let response;
+    try {
+      response = await this.fetchImpl(source, {
+        headers: { accept: "audio/mpeg,audio/mp4,audio/aac,audio/ogg,*/*;q=0.1" },
+        redirect: "error",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (error) {
+      this._releaseFetchSlot();
+      throw this._upstreamError(error);
+    }
+
+    const contentType = String(response.headers?.get?.("content-type") || "")
+      .split(";")[0].trim().toLowerCase();
+    const extension = extensionForContentType(contentType);
+    if (!response.ok || !extension) {
+      this._releaseFetchSlot();
+      if (!response.ok) throw this._upstreamErrorStatus(response.status);
+      throw audioError(502, "catalog_audio_invalid", "Поток не является аудио");
+    }
+    const declaredLength = Number(response.headers?.get?.("content-length"));
+    if (Number.isFinite(declaredLength) && declaredLength > this.maxStreamBytes) {
+      this._releaseFetchSlot();
+      throw audioError(502, "catalog_audio_invalid", "Поток слишком большой");
+    }
+
+    // Stream to disk with a hard byte cap so a hostile upstream cannot fill
+    // the disk through the relay.
+    const filePath = this._contained(this.cacheDir, `${cacheKey}.${extension}`);
+    const temporaryPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+    try {
+      await this._writeStream(response.body, temporaryPath, this.maxStreamBytes);
+    } catch (error) {
+      this._releaseFetchSlot();
+      await fs.promises.unlink(temporaryPath).catch(() => {});
+      throw error;
+    }
+    try {
+      await fs.promises.rename(temporaryPath, filePath);
+    } catch (error) {
+      this._releaseFetchSlot();
+      await fs.promises.unlink(temporaryPath).catch(() => {});
+      throw error;
+    }
+    this._releaseFetchSlot();
+    const stat = await fs.promises.stat(filePath);
+    await this._writeSourceSidecar(cacheKey, source);
+    this._remember(cacheKey, {
+      filePath,
+      contentType,
+      sizeBytes: stat.size,
+      sourceUrl: source,
+    });
+    return {
+      filePath,
+      contentType,
+      sizeBytes: stat.size,
+    };
+  }
+
+  _writeStream(body, targetPath, maxBytes) {
+    return new Promise((resolve, reject) => {
+      const writeBytes = (bytes) => {
+        if (bytes.length === 0 || bytes.length > maxBytes) {
+          reject(audioError(502, "catalog_audio_invalid", "Поток слишком большой"));
+          return;
+        }
+        fs.promises.writeFile(targetPath, bytes).then(resolve, reject);
+      };
+      // Non-streaming body (Buffer from a test double or a buffered response):
+      // consume it directly; Node Buffers have no arrayBuffer() method.
+      if (body == null) {
+        reject(audioError(502, "catalog_audio_invalid", "Пустой поток"));
+        return;
+      }
+      if (typeof Buffer !== "undefined" && Buffer.isBuffer(body)) {
+        writeBytes(body);
+        return;
+      }
+      if (typeof body.arrayBuffer === "function") {
+        body.arrayBuffer().then(
+          (buffer) => writeBytes(Buffer.from(buffer)),
+          reject,
+        );
+        return;
+      }
+      if (typeof body.getReader !== "function") {
+        reject(audioError(502, "catalog_audio_invalid", "Пустой поток"));
+        return;
+      }
+      const reader = body.getReader();
+      const output = fs.createWriteStream(targetPath);
+      let received = 0;
+      let settled = false;
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        output.destroy();
+        reject(error);
+      };
+      output.on("error", fail);
+      const pump = () => {
+        reader.read().then(({ done, value }) => {
+          if (settled) return;
+          if (done) {
+            if (received === 0) {
+              fail(audioError(502, "catalog_audio_invalid", "Пустой поток"));
+              return;
+            }
+            settled = true;
+            output.end(() => resolve());
+            return;
+          }
+          received += value.length;
+          if (received > maxBytes) {
+            fail(audioError(502, "catalog_audio_invalid", "Поток слишком большой"));
+            return;
+          }
+          output.write(value, pump);
+        }, fail);
+      };
+      pump();
+    });
+  }
+
+  _remember(cacheKey, { filePath, contentType, sizeBytes, sourceUrl }) {
+    this.entries.set(cacheKey, {
+      filePath,
+      contentType,
+      sizeBytes,
+      expiresAt: this.now() + this.ttlMs,
+      atime: this.now(),
+      sourceUrl: sourceUrl || null,
+    });
+    this._evictToBudget();
+  }
+
+  _evictToBudget() {
+    if (this.cacheBytes <= this.maxBytes) return;
+    const ordered = [...this.entries.entries()].sort(
+      (a, b) => a[1].atime - b[1].atime,
+    );
+    for (const [key, entry] of ordered) {
+      if (this.cacheBytes <= this.maxBytes) break;
+      this.entries.delete(key);
+      fs.promises.unlink(entry.filePath).catch(() => {});
+    }
+  }
+
+  _acquireFetchSlot() {
+    if (this.activeFetches < this.maxConcurrent) {
+      this.activeFetches += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.pendingQueue.push(resolve));
+  }
+
+  _releaseFetchSlot() {
+    const next = this.pendingQueue.shift();
+    if (next) next();
+    else this.activeFetches = Math.max(0, this.activeFetches - 1);
+  }
+
+  _upstreamError(cause) {
+    const error = new Error("Не удалось получить аудиопоток");
+    error.status = 502;
+    error.code = "catalog_audio_unavailable";
+    error.cause = cause;
+    return error;
+  }
+
+  _upstreamErrorStatus(status) {
+    const error = new Error("Не удалось получить аудиопоток");
+    error.status = 502;
+    error.code = "catalog_audio_unavailable";
+    error.upstreamStatus = Number(status);
+    return error;
+  }
+
+  // Rebuilds the in-memory index from disk so restarts keep warm entries.
+  _reindex() {
+    this.entries.clear();
+    for (const entry of fs.readdirSync(this.cacheDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const match = /^([a-f0-9]{64})\.(mp3|m4a|aac|ogg)$/.exec(entry.name);
+      if (!match) continue;
+      const filePath = this._contained(this.cacheDir, entry.name);
+      let stat;
+      try {
+        stat = fs.statSync(filePath);
+      } catch (_err) {
+        continue;
+      }
+      if (!stat.isFile() || stat.size <= 0) continue;
+      if (this.now() - stat.mtimeMs > this.ttlMs) {
+        fs.unlinkSync(filePath);
+        continue;
+      }
+      this.entries.set(match[1], {
+        filePath,
+        contentType: `audio/${match[2] === "mp3" ? "mpeg" : (match[2] === "m4a" ? "mp4" : match[2])}`,
+        sizeBytes: stat.size,
+        expiresAt: stat.mtimeMs + this.ttlMs,
+        atime: stat.mtimeMs,
+      });
+    }
+    this._evictToBudget();
+  }
+
+  _contained(root, child) {
+    const resolvedRoot = path.resolve(root);
+    const candidate = path.resolve(resolvedRoot, child);
+    const relative = path.relative(resolvedRoot, candidate);
+    if (!relative || relative.startsWith(`..${path.sep}`) || relative === ".." ||
+        path.isAbsolute(relative)) {
+      throw new Error("Audio path escaped its cache directory");
+    }
+    return candidate;
+  }
+}
+
+module.exports = { AudioRelay, isAllowedStreamUrl };

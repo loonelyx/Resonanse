@@ -548,7 +548,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final LibraryController libraryController = context
         .read<LibraryController>();
     if (roomController.hasActiveRoom) {
-      showResonanseToast(context, 'Сначала выйдите из комнаты для локального прослушивания',);
+      showResonanseToast(
+        context,
+        'Сначала выйдите из комнаты для локального прослушивания',
+      );
       return;
     }
     setState(() => _isStartingTrack = true);
@@ -581,7 +584,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
       if (mounted) await _closeOverlay();
     } catch (error) {
       if (mounted) {
-        showResonanseToast(context, error.toString().replaceFirst('Exception: ', ''),
+        showResonanseToast(
+          context,
+          error.toString().replaceFirst('Exception: ', ''),
         );
       }
     } finally {
@@ -1137,10 +1142,7 @@ class _ArtworkFallbackIcon extends StatelessWidget {
 /// so a later search for the same track — or the same session reopened — shows
 /// the cover instantly and keeps working with no network at all.
 class _CatalogArtworkThumb extends StatefulWidget {
-  const _CatalogArtworkThumb({
-    required this.track,
-    required this.decodeExtent,
-  });
+  const _CatalogArtworkThumb({required this.track, required this.decodeExtent});
 
   final CatalogTrack track;
   final int decodeExtent;
@@ -1188,6 +1190,10 @@ class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
   Widget _buildNetwork() {
     final String? artworkUrl = widget.track.artworkUrl;
     if (artworkUrl == null) return const _ArtworkFallbackIcon();
+    // The disk cache (populated through the relay-first CatalogService) is
+    // the resilient path; this network widget is the first-appearance fast
+    // path over the direct CDN URL.
+    _persistToDisk();
     return Image.network(
       artworkUrl,
       fit: BoxFit.cover,
@@ -1206,8 +1212,6 @@ class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
             bool wasSynchronouslyLoaded,
           ) {
             if (frame == null && !wasSynchronouslyLoaded) {
-              // Persist in the background once decoded, so later sessions and
-              // offline browsing reuse the file instead of the network.
               if (widget.track.artworkUrl != null) {
                 _persistToDisk();
               }

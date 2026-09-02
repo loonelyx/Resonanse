@@ -14,21 +14,8 @@ const compromisedAccountPasswords = new Set([
   'welcome12345',
 ]);
 
-// Хеширование пароля
-async function hashPassword(password) {
-  if (!password || password.length === 0) {
-    return null;
-  }
-  return bcrypt.hash(password, SALT_ROUNDS);
-}
-
-// Проверка пароля
-async function verifyPassword(password, hash) {
-  if (!password || !hash) {
-    return false;
-  }
-  return bcrypt.compare(password, hash);
-}
+// Хеширование и проверка пароля комнаты — см. roomPasswordMaterial ниже
+// (доменный prehash resonanse-room-v1 перед bcrypt).
 
 // bcrypt учитывает только первые 72 байта. Пароли аккаунтов могут быть
 // длиннее и содержать Unicode, поэтому перед bcrypt используется доменно
@@ -46,6 +33,35 @@ async function hashAccountPassword(password) {
 async function verifyAccountPassword(password, hash) {
   if (!password || !hash) return false;
   return bcrypt.compare(accountPasswordMaterial(password), hash);
+}
+
+// Пароли комнат проходят тот же доменно разделённый prehash (отдельный домен
+// `resonanse-room-v1`), поэтому Unicode-пароли комнат длиннее 72 байт не
+// обрезаются молча на границе bcrypt.
+function roomPasswordMaterial(password) {
+  const digest = crypto.createHash('sha256').update(password, 'utf8').digest('base64url');
+  return `resonanse-room-v1:${digest}`;
+}
+
+// Хеширование пароля комнаты
+async function hashPassword(password) {
+  if (!password || password.length === 0) {
+    return null;
+  }
+  return bcrypt.hash(roomPasswordMaterial(password), SALT_ROUNDS);
+}
+
+// Проверка пароля комнаты: сначала доменный prehash; существующие комнаты,
+// чей хеш ещё вычислен без prehash, продолжают открываться через legacy
+// raw-bcrypt сравнение (новые хеши всегда пишутся с prehash).
+async function verifyPassword(password, hash) {
+  if (!password || !hash) {
+    return false;
+  }
+  if (await bcrypt.compare(roomPasswordMaterial(password), hash)) {
+    return true;
+  }
+  return bcrypt.compare(password, hash);
 }
 
 // Валидация пароля
@@ -251,6 +267,8 @@ wsCleanupTimer.unref();
 module.exports = {
   hashPassword,
   verifyPassword,
+  roomPasswordMaterial,
+  accountPasswordMaterial,
   hashAccountPassword,
   verifyAccountPassword,
   validatePassword,

@@ -15,6 +15,8 @@ const validation = require("./validation");
 const auth = require("./auth");
 const authAbuse = require("./auth_abuse");
 const { CatalogService } = require("./catalog/service");
+const { ArtworkRelay } = require("./catalog/artwork_relay");
+const { AudioRelay } = require("./catalog/audio_relay");
 const { publicCatalogFailure, privateCatalogDiagnostic } = require("./catalog/errors");
 const { probeAudioFile } = require("./media_probe");
 const { MediaEgressLimiter } = require("./media_egress");
@@ -183,6 +185,64 @@ const catalogService = new CatalogService({
   publicBaseUrl: PUBLIC_BASE_URL,
   log,
 });
+
+// Server-side artwork relay cache. Kept inside the catalog media tree under a
+// dedicated `artwork` subdirectory so deployments keep one storage root while
+// the stored-MP3 cleaner (which only matches [a-f0-9]{64}.mp3) ignores it.
+const artworkRelay = new ArtworkRelay({
+  cacheDir: process.env.RESONANSE_CATALOG_ARTWORK_DIR ||
+    path.join(catalogService.storage.rootDir, "artwork"),
+  maxBytes: positiveIntegerEnv(
+    "RESONANSE_CATALOG_ARTWORK_MAX_BYTES",
+    256 * 1024 * 1024,
+  ),
+  log,
+});
+artworkRelay.initialize();
+
+// Server-side remote-audio relay cache: a listener whose network cannot reach
+// SoundCloud's stream CDNs downloads through the server instead. Short-lived
+// HMAC-signed URLs (same secret and shape as managed catalog media) let
+// just_audio fetch ranges without replaying the Bearer token.
+const audioRelay = new AudioRelay({
+  cacheDir: process.env.RESONANSE_CATALOG_AUDIO_DIR ||
+    path.join(catalogService.storage.rootDir, "audio-relay"),
+  maxBytes: positiveIntegerEnv(
+    "RESONANSE_CATALOG_AUDIO_MAX_BYTES",
+    2 * 1024 * 1024 * 1024,
+  ),
+  maxConcurrent: positiveIntegerEnv("RESONANSE_CATALOG_AUDIO_MAX_CONCURRENT", 4),
+  log,
+});
+audioRelay.initialize();
+
+// Signs a short-lived relay URL for a remote stream. Mirrors the managed
+// media URL shape but binds the upstream stream URL (not a stored file).
+function createAudioRelayUrl(req, streamUrl, { origin } = {}) {
+  const expires = Math.floor(Date.now() / 1000) + 60 * 60;
+  const resolvedOrigin = origin || catalogService.mediaOrigin(req);
+  const signature = catalogService._sign(
+    expires,
+    "relay",
+    AudioRelay.cacheKeyFor(streamUrl),
+    resolvedOrigin,
+  );
+  return `${resolvedOrigin}/catalog/audio/${expires}/${signature}/${encodeURIComponent(AudioRelay.cacheKeyFor(streamUrl))}`;
+}
+
+async function resolveAudioRelayRequest({ expires, signature, cacheKey, origin }) {
+  const expiry = Number(expires);
+  const safeCacheKey = String(cacheKey || "");
+  if (!/^[a-f0-9]{64}$/.test(safeCacheKey)) return null;
+  if (!Number.isInteger(expiry) || expiry < Math.floor(Date.now() / 1000)) return null;
+  const expected = catalogService._sign(expiry, "relay", safeCacheKey, origin);
+  const supplied = Buffer.from(String(signature || ""));
+  const calculated = Buffer.from(expected);
+  if (supplied.length !== calculated.length ||
+      !crypto.timingSafeEqual(supplied, calculated)) return null;
+  const entry = await audioRelay.resolveByCacheKey(safeCacheKey);
+  return entry || null;
+}
 
 const allowedAudioExtensions = new Set([
   ".mp3",
@@ -1425,6 +1485,30 @@ app.get(
   }),
 );
 
+// Signed relay URL for a remote SoundCloud stream: the player fetches ranges
+// through the server without replaying the Bearer token. The upstream URL
+// itself never appears in the path — only its hash.
+app.get(
+  "/catalog/audio/:expires/:signature/:cacheKey",
+  asyncHandler(async (req, res) => {
+    if (!CATALOG_ENABLED) return res.status(404).end();
+    const origin = requestMediaOrigin(req, { publicOrigin: PUBLIC_BASE_URL });
+    const asset = await resolveAudioRelayRequest({
+      expires: req.params.expires,
+      signature: req.params.signature,
+      cacheKey: req.params.cacheKey,
+      origin,
+    });
+    if (!asset) return res.status(404).end();
+    return sendBoundedMedia(req, res, {
+      filePath: asset.filePath,
+      sizeBytes: asset.sizeBytes,
+      tokenKey: `audio-relay:${req.params.cacheKey}`,
+      cacheControl: "private, max-age=0, must-revalidate",
+    });
+  }),
+);
+
 // Infrastructure probes are deliberately separate from /status. They expose
 // no product versions or usage counters and do not require mobile headers.
 app.get("/health/live", (_req, res) => {
@@ -1563,15 +1647,21 @@ app.use((req, res, next) => {
 
 app.get("/status", asyncHandler(async (req, res) => {
   const token = auth.extractBearerToken(req);
+  let authenticatedUserId = null;
   if (token) {
     try {
       const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
-      if (result.valid) markUserActive(result.userId);
+      if (result.valid) {
+        authenticatedUserId = result.userId;
+        markUserActive(result.userId);
+      }
     } catch (_err) {
       // /status remains public: an expired optional token must not hide health.
     }
   }
-  const usage = usageStats();
+  // Live usage numbers describe other listeners and are reserved for
+  // authenticated clients; anonymous callers get health and version gates.
+  const usage = authenticatedUserId ? usageStats() : null;
   res.json({
     ok: true,
     protocolVersion: PROTOCOL_VERSION,
@@ -1583,7 +1673,7 @@ app.get("/status", asyncHandler(async (req, res) => {
     serverTime: Date.now(),
     catalog: catalogService.status,
     catalogEnabled: CATALOG_ENABLED,
-    ...usage,
+    ...(usage || {}),
   });
 }));
 
@@ -2219,9 +2309,36 @@ app.post(
       req,
       { sourceUrl: req.body?.sourceUrl },
     );
-    return result
-      ? res.json(result)
-      : res.status(404).json({ error: "Сначала найдите трек через поиск" });
+    if (!result) {
+      return res.status(404).json({ error: "Сначала найдите трек через поиск" });
+    }
+    // A proxied remote stream additionally carries a signed relay URL: the
+    // player on a network without direct SoundCloud access plays through the
+    // server, while the direct URL remains available.
+    if (result.playback?.mode === "remote" && result.playback?.url) {
+      result.playback.relayUrl = createAudioRelayUrl(req, result.playback.url);
+    }
+    return res.json(result);
+  }),
+);
+
+// Server-side artwork relay: the client fetches covers through the server when
+// SoundCloud's CDN is unreachable from the listener's network. Responses are
+// cached on the server and bounded by the same media egress limiter as audio.
+app.get(
+  "/catalog/artwork",
+  requireCatalogEnabled,
+  requireAuth,
+  security.catalogSearchLimiter,
+  asyncHandler(async (req, res, _next) => {
+    const artworkUrl = String(req.query.url || "");
+    const asset = await artworkRelay.resolve(artworkUrl);
+    return sendBoundedMedia(req, res, {
+      filePath: asset.filePath,
+      sizeBytes: asset.sizeBytes,
+      tokenKey: `artwork:${ArtworkRelay.cacheKeyFor(artworkUrl)}`,
+      cacheControl: "private, max-age=604800",
+    });
   }),
 );
 
@@ -3335,7 +3452,10 @@ async function startServer({
       }, 30000),
     );
 
-    timers.push(setInterval(cleanupEphemeralTokens, 60 * 60 * 1000));
+    // WS tickets live for WS_TICKET_TTL_MS (60s), so an hourly sweep let a
+    // flood of never-used tickets sit in memory for up to an hour. Admission
+    // re-validates everything anyway; this is just honest garbage collection.
+    timers.push(setInterval(cleanupEphemeralTokens, 2 * 60 * 1000));
 
     timers.push(
       setInterval(() => {

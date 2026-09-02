@@ -50,14 +50,20 @@ describe("server status", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ ok: true, protocolVersion: 1 });
+  });
+
+  test("keeps usage counters out of anonymous status responses", async () => {
+    // An unauthenticated caller gets health and version gates but no usage
+    // numbers about other listeners.
+    const anonymous = await request(app).get("/status").set(headers);
+    expect(anonymous.status).toBe(200);
     for (const field of [
       "activeUsers",
       "activeRooms",
       "roomParticipants",
       "roomListeners",
     ]) {
-      expect(Number.isInteger(response.body[field])).toBe(true);
-      expect(response.body[field]).toBeGreaterThanOrEqual(0);
+      expect(anonymous.body).not.toHaveProperty(field);
     }
   });
 });
