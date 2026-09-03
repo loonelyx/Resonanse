@@ -109,7 +109,8 @@ void main() {
     await tester.pumpWidget(_wrap(service, proxyService));
     await _openSheet(tester);
 
-    expect(find.text('Прокси для SoundCloud'), findsOneWidget);
+    expect(find.text('Прокси'), findsOneWidget);
+    expect(find.text('HTTP'), findsOneWidget);
     expect(find.text('Проксировать обложки'), findsOneWidget);
     expect(find.text('Проксировать треки и поиск'), findsOneWidget);
     // Disabled by default: the address field is visible but inert.
@@ -128,7 +129,7 @@ void main() {
       // The proxy master switch sits next to the section title.
       await tester.tap(
         find.descendant(
-          of: find.widgetWithText(Row, 'Прокси для SoundCloud'),
+          of: find.widgetWithText(Row, 'Прокси'),
           matching: find.byType(Switch),
         ),
       );

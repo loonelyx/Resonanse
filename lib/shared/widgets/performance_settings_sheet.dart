@@ -160,14 +160,33 @@ class _ProxySectionState extends State<_ProxySection> {
         Divider(color: Colors.white.withValues(alpha: 0.08), height: 32),
         Row(
           children: <Widget>[
-            Expanded(
+            Text(
+              'Прокси',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.1),
+                  width: 1,
+                ),
+              ),
               child: Text(
-                'Прокси для SoundCloud',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                'HTTP',
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: Colors.white.withValues(alpha: 0.45),
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                ),
               ),
             ),
+            const Spacer(),
             Switch(
               value: proxy.enabled,
               onChanged: (bool value) => proxy.setEnabled(value),
@@ -177,8 +196,8 @@ class _ProxySectionState extends State<_ProxySection> {
         const SizedBox(height: 4),
         Text(
           'Если треки и обложки SoundCloud не загружаются без VPN, укажите '
-          'HTTP-прокси — весь трафик каталога пойдёт через него. Прокси не '
-          'затрагивает сервер Resonanse.',
+          'адрес прокси — весь трафик каталога пойдёт через него. Сервер '
+          'Resonanse остаётся прямым.',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Colors.white.withValues(alpha: 0.6),
           ),
@@ -217,7 +236,7 @@ class _ProxySectionState extends State<_ProxySection> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.wifi_tethering_rounded, size: 18),
-                label: Text(_testing ? 'Проверяю…' : 'Проверить'),
+                label: Text(_testing ? 'Проверяю…' : 'Проверить подключение'),
               ),
             ),
           ],
