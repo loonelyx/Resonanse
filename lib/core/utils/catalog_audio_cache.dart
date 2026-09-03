@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'api_config.dart';
+import 'soundcloud_client.dart' show soundCloudHttpClientFactory;
 
 typedef ApplicationSupportDirectoryProvider = Future<Directory> Function();
 typedef CatalogHttpClientFactory = http.Client Function();
@@ -18,7 +19,8 @@ class CatalogAudioCache {
     CatalogHttpClientFactory? httpClientFactory,
     this.maxTrackBytes = 256 * 1024 * 1024,
   }) : _supportDirectoryProvider = supportDirectoryProvider,
-       _httpClientFactory = httpClientFactory ?? (() => http.Client());
+       // Stream downloads share the tracks proxy scope with search/resolve.
+       _httpClientFactory = httpClientFactory ?? soundCloudHttpClientFactory;
 
   static final CatalogAudioCache instance = CatalogAudioCache();
 

@@ -41,13 +41,18 @@ class _BoundedHttpResponse {
   final Uint8List bodyBytes;
 }
 
+/// Injectable factory for the HTTP client used by SoundCloud search/resolve.
+/// Production code points it at the proxy-aware factory (see main.dart);
+/// tests inject fakes.
+http.Client Function() soundCloudHttpClientFactory = http.Client.new;
+
 class SoundCloudClient {
   SoundCloudClient({
     http.Client? httpClient,
     this.webBase = 'https://soundcloud.com',
     this.mobileWebBase = 'https://m.soundcloud.com',
     this.webApiBase = 'https://api-v2.soundcloud.com',
-  }) : _httpClient = httpClient ?? http.Client();
+  }) : _httpClient = httpClient ?? soundCloudHttpClientFactory();
 
   static const int _maxResponseBytes = 2 * 1024 * 1024;
   static final RegExp _artworkSizeSuffix = RegExp(

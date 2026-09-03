@@ -19,6 +19,10 @@ import 'soundcloud_client.dart';
 /// anywhere and playback/search/downloads keep working standalone.
 const bool directSoundCloudEnabled = true;
 
+/// Injectable factory for the HTTP client used by artwork downloads;
+/// production wires it to the proxy-aware factory, tests inject fakes.
+http.Client Function() artworkHttpClientFactory = http.Client.new;
+
 /// Server-side artwork relay helpers. When a Resonanse server is connected,
 /// covers are fetched through `/catalog/artwork` so listeners on networks
 /// where SoundCloud's CDN is unreachable still see artwork; the direct CDN
@@ -118,7 +122,10 @@ class CatalogService {
   /// Shared keep-alive client for artwork downloads. A fresh client per
   /// artwork paid a full TCP+TLS handshake on every cover — slow on mobile
   /// data and fragile behind VPNs, where extra handshakes multiply failures.
-  static final http.Client _artworkHttpClient = http.Client();
+  /// Rebuilt through the injectable factory so a user-configured proxy
+  /// applies to covers without an app restart.
+  static http.Client get _artworkHttpClient => artworkHttpClientFactory();
+
   static bool _serverConnected = false;
   static final Map<String, CatalogTrack> _pendingServerCopies =
       <String, CatalogTrack>{};

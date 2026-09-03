@@ -1,19 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
+import '../../core/network/proxy_settings_service.dart';
 import '../../core/utils/device_performance_service.dart';
 import '../../core/utils/performance_mode_service.dart';
 import 'blurred_container.dart';
 
-/// Opens the lightweight-mode settings sheet ("Для слабых устройств").
-///
-/// Presented in the same glass language as the status center sheet (see
-/// `AppStatusOrb` details): shared blur sigma, dense fallback fill on weak
-/// devices, top radius 26, hairline border and drag handle — so the two
-/// bottom sheets read as one family. The toggle takes effect immediately:
-/// shaders and every BackdropFilter blur swap to solid dark fills while the
-/// sheet is still open.
+/// Opens the settings sheet ("Настройки") shown from the library tab's gear
+/// button: light mode + the user-configured proxy for SoundCloud traffic.
 Future<void> showPerformanceSettingsSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
@@ -102,10 +99,203 @@ class PerformanceSettingsSheet extends StatelessWidget {
                   'телефонах.',
                 ),
               ),
+              const SizedBox(height: 12),
+              const _ProxySection(),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ProxySection extends StatefulWidget {
+  const _ProxySection();
+
+  @override
+  State<_ProxySection> createState() => _ProxySectionState();
+}
+
+class _ProxySectionState extends State<_ProxySection> {
+  late final TextEditingController _urlController;
+  bool _testing = false;
+  ProxyProbeResult? _probeResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _urlController = TextEditingController(
+      text: context.read<ProxySettingsService>().url,
+    );
+  }
+
+  @override
+  void dispose() {
+    _urlController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _testProxy() async {
+    setState(() {
+      _testing = true;
+      _probeResult = null;
+    });
+    try {
+      final ProxyProbeResult result = await probeProxy(_urlController.text);
+      if (!mounted) return;
+      setState(() => _probeResult = result);
+    } finally {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ProxySettingsService proxy = context.watch<ProxySettingsService>();
+    final String? validationError = validateProxyUrl(_urlController.text);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Divider(color: Colors.white.withValues(alpha: 0.08), height: 32),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                'Прокси для SoundCloud',
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            Switch(
+              value: proxy.enabled,
+              onChanged: (bool value) => proxy.setEnabled(value),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Если треки и обложки SoundCloud не загружаются без VPN, укажите '
+          'HTTP-прокси — весь трафик каталога пойдёт через него. Прокси не '
+          'затрагивает сервер Resonanse.',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Colors.white.withValues(alpha: 0.6),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _urlController,
+          enabled: proxy.enabled,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: 'Адрес прокси',
+            hintText: 'http://192.168.1.2:8080',
+            errorText: validationError,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          onChanged: (String value) {
+            proxy.setUrl(value);
+            setState(() => _probeResult = null);
+          },
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed:
+                    (proxy.enabled && validationError == null && !_testing)
+                    ? _testProxy
+                    : null,
+                icon: _testing
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.wifi_tethering_rounded, size: 18),
+                label: Text(_testing ? 'Проверяю…' : 'Проверить'),
+              ),
+            ),
+          ],
+        ),
+        if (_probeResult != null) ...<Widget>[
+          const SizedBox(height: 6),
+          _ProbeResultRow(result: _probeResult!),
+        ],
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: proxy.proxyCovers,
+          onChanged: proxy.isActive
+              ? (bool value) => proxy.setProxyCovers(value)
+              : null,
+          title: const Text(
+            'Проксировать обложки',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: proxy.proxyTracks,
+          onChanged: proxy.isActive
+              ? (bool value) => proxy.setProxyTracks(value)
+              : null,
+          title: const Text(
+            'Проксировать треки и поиск',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProbeResultRow extends StatelessWidget {
+  const _ProbeResultRow({required this.result});
+
+  final ProxyProbeResult result;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!result.validFormat) {
+      return _row(
+        Icons.error_outline_rounded,
+        Colors.orangeAccent,
+        'Неверный формат адреса',
+      );
+    }
+    if (result.reachable) {
+      return _row(
+        Icons.check_circle_outline_rounded,
+        Colors.greenAccent,
+        'Прокси работает (HTTP ${result.httpStatus ?? "ок"})',
+      );
+    }
+    return _row(
+      Icons.cancel_outlined,
+      Colors.redAccent,
+      'Прокси недоступен${result.error == null ? '' : ': ${result.error}'}',
+    );
+  }
+
+  Widget _row(IconData icon, Color color, String text) {
+    return Row(
+      children: <Widget>[
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(color: color.withValues(alpha: 0.9)),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
     );
   }
 }

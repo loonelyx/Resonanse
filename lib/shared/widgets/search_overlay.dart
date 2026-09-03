@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
+import '../../core/network/proxy_aware_network_image.dart';
 import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/performance_mode_service.dart';
@@ -1194,13 +1195,16 @@ class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
     // the resilient path; this network widget is the first-appearance fast
     // path over the direct CDN URL.
     _persistToDisk();
-    return Image.network(
-      artworkUrl,
+    return Image(
+      image: ResizeImage(
+        ProxyAwareNetworkImage(artworkUrl),
+        width: widget.decodeExtent,
+        height: widget.decodeExtent,
+        policy: ResizeImagePolicy.exact,
+      ),
       fit: BoxFit.cover,
-      // Provider artwork arrives far larger than this 43px thumbnail. Without
-      // a decode cap every result row holds a full-resolution bitmap.
-      cacheWidth: widget.decodeExtent,
-      cacheHeight: widget.decodeExtent,
+      // Decode is capped by ResizeImage above (the artwork factory may be
+      // proxied, so Image.network's convenience cap cannot be used).
       errorBuilder:
           (BuildContext context, Object error, StackTrace? stackTrace) =>
               const _ArtworkFallbackIcon(),

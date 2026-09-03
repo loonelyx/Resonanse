@@ -9,6 +9,7 @@ import 'app/app.dart';
 import 'app/bootstrap.dart';
 import 'core/audio/audio_player_service.dart';
 import 'core/audio/local_player_controller.dart';
+import 'core/network/proxy_settings_service.dart';
 import 'core/utils/auth_service.dart';
 import 'core/utils/artwork_cache_manager.dart';
 import 'core/utils/audio_file_picker.dart';
@@ -17,6 +18,7 @@ import 'core/utils/catalog_service.dart';
 import 'core/utils/device_performance_service.dart';
 import 'core/utils/error_log_service.dart';
 import 'core/utils/performance_mode_service.dart';
+import 'core/utils/soundcloud_client.dart';
 import 'features/library/library_controller.dart';
 import 'features/library/models/catalog_track.dart';
 import 'features/library/models/track.dart';
@@ -26,9 +28,23 @@ import 'features/rooms/room_controller.dart';
 /// persisted preference before the first frame renders.
 final PerformanceModeService performanceModeService = PerformanceModeService();
 
+/// User-configured proxy for SoundCloud traffic; wired into every
+/// SoundCloud-bound HTTP client before the UI starts.
+final ProxySettingsService proxySettingsService = ProxySettingsService();
+late final ProxyAwareHttpClientFactory proxyHttpClientFactory;
+
+void _wireProxyFactories() {
+  proxyHttpClientFactory = ProxyAwareHttpClientFactory(proxySettingsService);
+  // Search, resolve and stream downloads share the tracks scope.
+  soundCloudHttpClientFactory = proxyHttpClientFactory.tracksClient;
+  // Artwork downloads use the covers scope.
+  artworkHttpClientFactory = proxyHttpClientFactory.coversClient;
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   ErrorLogService.installGlobalHandlers();
+  _wireProxyFactories();
 
   runApp(
     ResonanseBootstrap(
@@ -37,6 +53,7 @@ void main() {
         initializeDeviceProfile: () async {
           await DevicePerformanceService.initialize();
           await performanceModeService.load();
+          await proxySettingsService.load();
         },
         maintainPickerCache: () async {
           await AudioPickerCacheManager.instance.reconcile(removeAll: true);
@@ -105,6 +122,9 @@ Widget _buildReadyApplication(BuildContext context) {
       ),
       ChangeNotifierProvider<PerformanceModeService>.value(
         value: performanceModeService,
+      ),
+      ChangeNotifierProvider<ProxySettingsService>.value(
+        value: proxySettingsService,
       ),
       ChangeNotifierProvider<LocalPlayerController>.value(
         value: AudioPlayerService.instance.localPlayer,
