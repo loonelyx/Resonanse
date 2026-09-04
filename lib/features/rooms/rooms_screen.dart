@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../app/constants.dart';
 import '../../core/audio/local_player_controller.dart';
 import '../../core/utils/auth_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/ui_color_utils.dart';
 import '../../core/utils/user_utils.dart';
 import '../../shared/widgets/blurred_container.dart';
@@ -118,7 +119,9 @@ class RoomsScreenState extends State<RoomsScreen> {
             'assets/icon/rooms_empty_logo.png',
             key: const ValueKey<String>('rooms-empty-state-logo'),
             fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
+            filterQuality: imageFilterQualityForEffectsDisabled(
+              performanceEffectsDisabledDependency(context),
+            ),
             // The asset is 1000x1000 but draws into 200x200 scaled by 1.55.
             // Decoding it at full size costs ~4 MB of raster cache for a
             // decorative logo; cap the decode at the pixels actually painted.

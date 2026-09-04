@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/utils/api_config.dart';
 import '../../core/utils/auth_service.dart';
 import '../../core/utils/external_link_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/user_utils.dart';
 import '../../core/validation/username_validator.dart';
 import '../../shared/widgets/resonanse_toast.dart';
@@ -322,7 +323,9 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
               width: 256,
               height: 256,
               fit: BoxFit.contain,
-              filterQuality: FilterQuality.high,
+              filterQuality: imageFilterQualityForEffectsDisabled(
+                performanceEffectsDisabledDependency(context),
+              ),
             ),
           )
         else

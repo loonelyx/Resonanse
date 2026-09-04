@@ -34,7 +34,10 @@ bool performanceEffectsDisabledDependency(BuildContext context) {
   }
 }
 
-/// Single switch behind every heavy visual effect in the app: the fragment
+FilterQuality imageFilterQualityForEffectsDisabled(bool effectsDisabled) =>
+    effectsDisabled ? FilterQuality.low : FilterQuality.high;
+
+/// Single switch behind every heavy visual effect
 /// shader background and all BackdropFilter blurs. Opting in manually — or
 /// running on an auto-detected low-end device — replaces them with cheap
 /// solid fills so weak hardware stays usable.
