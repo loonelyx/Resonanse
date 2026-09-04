@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 typedef ArtworkDirectoryProvider = Future<Directory> Function();
@@ -77,6 +78,11 @@ class ArtworkCacheManager {
   String? _activeCatalogArtworkPath;
   int _temporarySequence = 0;
   DateTime? _lastReconcileAt;
+  final Map<String, DateTime> _catalogTouchedAt = <String, DateTime>{};
+  int _catalogTouchCount = 0;
+
+  @visibleForTesting
+  int get catalogTouchCountForTesting => _catalogTouchCount;
 
   Future<String> storeRoomArtwork(List<int> bytes) {
     return _serialized<String>(() async {
@@ -183,6 +189,7 @@ class ArtworkCacheManager {
   );
 
   static const Duration _reconcileInterval = Duration(seconds: 30);
+  static const Duration _catalogTouchInterval = Duration(seconds: 30);
   Timer? _reconcileTimer;
 
   /// Account deletion clears volatile artwork that may reveal listening state.
@@ -370,8 +377,16 @@ class ArtworkCacheManager {
   }
 
   Future<void> _touch(File file) async {
+    final String key = file.absolute.path.toLowerCase();
+    final DateTime now = _clock();
+    final DateTime? previous = _catalogTouchedAt[key];
+    if (previous != null && now.difference(previous) < _catalogTouchInterval) {
+      return;
+    }
+    _catalogTouchedAt[key] = now;
+    _catalogTouchCount += 1;
     try {
-      await file.setLastModified(_clock());
+      await file.setLastModified(now);
     } on FileSystemException {
       // A readable cache hit remains usable on filesystems without mtime write.
     }
