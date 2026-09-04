@@ -30,6 +30,9 @@ import '../shared/widgets/shader_background.dart';
 import '../shared/widgets/search_overlay.dart';
 import 'constants.dart';
 
+@visibleForTesting
+const bool homePageContentUsesSelectorChild = true;
+
 typedef _HomeVisualState = ({
   bool usesRoomPlayback,
   String? artworkPath,
@@ -568,6 +571,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               roomInSync: roomController.isLocallyInSync,
             );
           },
+      child: PageView(
+        controller: _pageController,
+        onPageChanged: _onPageChanged,
+        physics: const BouncingScrollPhysics(),
+        children: <Widget>[
+          ProfileScreen(key: _profileKey),
+          RoomsScreen(
+            key: _roomsKey,
+            onOpenFullPlayer: _openFullPlayer,
+            emptyStateAccent: _topBarAccentFrame,
+          ),
+          const LibraryScreen(),
+        ],
+      ),
       builder: (BuildContext context, _HomeVisualState visualState, Widget? child) {
         final String paletteRequestKey =
             '${visualState.usesRoomPlayback ? 'room' : 'local'}:'
@@ -974,20 +991,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                               // re-rasterised during the gesture.
                               overscroll: false,
                             ),
-                            child: PageView(
-                              controller: _pageController,
-                              onPageChanged: _onPageChanged,
-                              physics: const BouncingScrollPhysics(),
-                              children: <Widget>[
-                                ProfileScreen(key: _profileKey),
-                                RoomsScreen(
-                                  key: _roomsKey,
-                                  onOpenFullPlayer: _openFullPlayer,
-                                  emptyStateAccent: _topBarAccentFrame,
-                                ),
-                                const LibraryScreen(),
-                              ],
-                            ),
+                            child: child!,
                           ),
                         ),
                       ],
