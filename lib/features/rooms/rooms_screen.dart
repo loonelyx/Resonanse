@@ -17,6 +17,10 @@ import 'room_summary.dart';
 import 'rooms_api.dart';
 import '../../shared/widgets/resonanse_toast.dart';
 
+@visibleForTesting
+bool shouldAutoRefreshRooms({required bool isVisible, required bool hasUser}) =>
+    isVisible && hasUser;
+
 class RoomsScreen extends StatefulWidget {
   const RoomsScreen({
     required this.onOpenFullPlayer,
@@ -54,9 +58,16 @@ class RoomsScreenState extends State<RoomsScreen> {
   bool _showEmptyStateMessage = false;
   int _roomsRequestId = 0;
   EdgeInsets? _stableViewPadding;
+  bool _isPageVisible = false;
 
   void showCreateRoomDialog() {
     _showCreateRoomDialog();
+  }
+
+  void setPageVisibility(bool visible) {
+    if (_isPageVisible == visible) return;
+    _isPageVisible = visible;
+    if (visible && _userId != null) unawaited(_loadRooms(silent: true));
   }
 
   void _revealEmptyStateMessage() {
@@ -185,8 +196,12 @@ class RoomsScreenState extends State<RoomsScreen> {
     }
     // Автообновление комнат каждую минуту
     _autoRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted && (_userId != null || widget.roomsApi != null)) {
-        _loadRooms(silent: true);
+      if (mounted &&
+          shouldAutoRefreshRooms(
+            isVisible: _isPageVisible,
+            hasUser: _userId != null || widget.roomsApi != null,
+          )) {
+        unawaited(_loadRooms(silent: true));
       }
     });
   }

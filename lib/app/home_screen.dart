@@ -114,7 +114,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       reverseDuration: fullPlayerExitDuration,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_hydrateCatalogLibrary());
+      if (!mounted) return;
+      _roomsKey.currentState?.setPageVisibility(_selectedTabIndex == 1);
+      unawaited(_hydrateCatalogLibrary());
     });
     AuthService.instance.addListener(_handleAuthSessionChanged);
   }
@@ -438,6 +440,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     setState(() {
       _selectedTabIndex = index;
     });
+    _roomsKey.currentState?.setPageVisibility(index == 1);
     assert(() {
       debugPrint('Page changed to: $index');
       return true;
