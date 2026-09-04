@@ -56,6 +56,25 @@ void main() {
     },
   );
 
+  test('runs timeout cleanup before allowing the next operation', () async {
+    final LatestOperationQueue queue = LatestOperationQueue(
+      timeout: const Duration(milliseconds: 20),
+    );
+    final Completer<void> never = Completer<void>();
+    var cleanupCalls = 0;
+
+    final int generation = queue.supersede();
+    await expectLater(
+      queue.enqueue(
+        generation,
+        () => never.future,
+        onTimeout: () async => cleanupCalls += 1,
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+
+    expect(cleanupCalls, 1);
+  });
   test('a failed operation does not block the next command', () async {
     final LatestOperationQueue queue = LatestOperationQueue();
     final int failedGeneration = queue.supersede();

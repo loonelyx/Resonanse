@@ -416,37 +416,49 @@ class AudioPlayerService {
     );
 
     Future<void>? playbackStarted;
-    await _localOperations.enqueue(generation, () async {
-      if (_mode != PlaybackMode.local ||
-          navigationRevision != _queueNavigationRevision) {
-        return;
-      }
-      try {
-        await _player.setAudioSource(_localAudioSource(filePath));
-        if (!_localOperations.isCurrent(generation) ||
-            _mode != PlaybackMode.local ||
+    await _localOperations.enqueue(
+      generation,
+      () async {
+        if (_mode != PlaybackMode.local ||
             navigationRevision != _queueNavigationRevision) {
           return;
         }
-        _localPlayerController.updateLoadingState(false);
-        // just_audio may keep `playing == true` while replacing a source. Its
-        // corresponding stream event can arrive while loading events are
-        // intentionally ignored, so reconcile the snapshot once loading ends.
-        _localPlayerController.updatePlayingState(_player.playing);
-        playbackStarted = (await _applyLocalIntent(
-          generation,
-          confirmStart: true,
-        ))?.confirmed;
-      } catch (error) {
-        if (_localOperations.isCurrent(generation)) {
-          _setLocalIntent(false);
+        try {
+          await _player.setAudioSource(_localAudioSource(filePath));
+          if (!_localOperations.isCurrent(generation) ||
+              _mode != PlaybackMode.local ||
+              navigationRevision != _queueNavigationRevision) {
+            return;
+          }
           _localPlayerController.updateLoadingState(false);
-          _localPlayerController.updatePlayingState(false);
+          // just_audio may keep `playing == true` while replacing a source. Its
+          // corresponding stream event can arrive while loading events are
+          // intentionally ignored, so reconcile the snapshot once loading ends.
+          _localPlayerController.updatePlayingState(_player.playing);
+          playbackStarted = (await _applyLocalIntent(
+            generation,
+            confirmStart: true,
+          ))?.confirmed;
+        } catch (error) {
+          if (_localOperations.isCurrent(generation)) {
+            _setLocalIntent(false);
+            _localPlayerController.updateLoadingState(false);
+            _localPlayerController.updatePlayingState(false);
+          }
+          debugPrint('[AudioPlayerService] Error playing track: $error');
+          rethrow;
         }
-        debugPrint('[AudioPlayerService] Error playing track: $error');
-        rethrow;
-      }
-    });
+      },
+      onTimeout: () async {
+        // A timed-out native source load may still complete later. Stop the
+        // engine before the next queued command can mutate the player.
+        try {
+          await _player.stop().timeout(const Duration(seconds: 3));
+        } catch (_) {
+          // The next generation still owns the final source state.
+        }
+      },
+    );
     final Future<void>? confirmation = playbackStarted;
     if (confirmation != null) await confirmation;
   }

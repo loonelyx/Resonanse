@@ -22,13 +22,19 @@ class LatestOperationQueue {
 
   bool isCurrent(int generation) => generation == _generation;
 
-  Future<void> enqueue(int generation, Future<void> Function() operation) {
+  Future<void> enqueue(
+    int generation,
+    Future<void> Function() operation, {
+    Future<void> Function()? onTimeout,
+  }) {
     final Future<void> result = _tail.then<void>((_) async {
       if (!isCurrent(generation)) return;
       await operation().timeout(
         timeout,
-        onTimeout: () =>
-            throw TimeoutException('Playback operation timed out', timeout),
+        onTimeout: () async {
+          await onTimeout?.call();
+          throw TimeoutException('Playback operation timed out', timeout);
+        },
       );
     });
 
