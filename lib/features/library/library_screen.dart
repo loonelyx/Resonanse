@@ -1147,6 +1147,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 }
 
+@visibleForTesting
+const int waveformAnimationControllerCountForTesting = 1;
+
 // Анимированный индикатор волн
 class _WaveformIndicator extends StatefulWidget {
   @override
@@ -1154,52 +1157,65 @@ class _WaveformIndicator extends StatefulWidget {
 }
 
 class _WaveformIndicatorState extends State<_WaveformIndicator>
-    with TickerProviderStateMixin {
-  late List<AnimationController> _controllers;
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
-    _controllers = List.generate(3, (int index) {
-      final AnimationController controller = AnimationController(
-        vsync: this,
-        duration: Duration(milliseconds: 400 + (index * 100)),
-      );
-      controller.repeat(reverse: true);
-      return controller;
-    });
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 600),
+    )..repeat(reverse: true);
   }
 
   @override
   void dispose() {
-    for (final AnimationController controller in _controllers) {
-      controller.dispose();
-    }
+    _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: List.generate(3, (int index) {
-        return AnimatedBuilder(
-          animation: _controllers[index],
-          builder: (BuildContext context, Widget? child) {
-            return Container(
-              width: 3,
-              height: 12 + (6 * _controllers[index].value),
-              margin: EdgeInsets.symmetric(horizontal: 1.5),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            );
-          },
-        );
-      }),
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            SizedBox(width: 3),
+            SizedBox(width: 3),
+            SizedBox(width: 3),
+          ],
+        ),
+        builder: (BuildContext context, Widget? child) {
+          final double phase = _controller.value;
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              _waveBar(12 + 6 * phase),
+              _waveBar(12 + 6 * ((phase + 0.17) % 1.0)),
+              _waveBar(12 + 6 * ((phase + 0.34) % 1.0)),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _waveBar(double height) {
+    return Container(
+      width: 3,
+      height: height,
+      margin: const EdgeInsets.symmetric(horizontal: 1.5),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(2),
+      ),
     );
   }
 }

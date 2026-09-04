@@ -1134,6 +1134,20 @@ class _ArtworkFallbackIcon extends StatelessWidget {
   }
 }
 
+/// Prevents persistence work from being started repeatedly during rebuilds.
+/// A new artwork identity is allowed to start a new attempt.
+@visibleForTesting
+class ArtworkPersistenceGate {
+  String? _startedIdentity;
+
+  bool tryStart(String identity) {
+    final String normalized = identity.trim();
+    if (normalized.isEmpty || normalized == _startedIdentity) return false;
+    _startedIdentity = normalized;
+    return true;
+  }
+}
+
 /// Search-result thumbnail that never re-downloads an artwork the app has
 /// already seen.
 ///
@@ -1154,11 +1168,24 @@ class _CatalogArtworkThumb extends StatefulWidget {
 
 class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
   String? _diskPath;
+  final ArtworkPersistenceGate _persistenceGate = ArtworkPersistenceGate();
 
   @override
   void initState() {
     super.initState();
     _hydrateFromDisk();
+    _schedulePersistence();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CatalogArtworkThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.id != widget.track.id ||
+        oldWidget.track.artworkUrl != widget.track.artworkUrl) {
+      _diskPath = null;
+      _hydrateFromDisk();
+      _schedulePersistence();
+    }
   }
 
   Future<void> _hydrateFromDisk() async {
@@ -1191,10 +1218,6 @@ class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
   Widget _buildNetwork() {
     final String? artworkUrl = widget.track.artworkUrl;
     if (artworkUrl == null) return const _ArtworkFallbackIcon();
-    // The disk cache (populated through the relay-first CatalogService) is
-    // the resilient path; this network widget is the first-appearance fast
-    // path over the direct CDN URL.
-    _persistToDisk();
     return Image(
       image: ResizeImage(
         ProxyAwareNetworkImage(artworkUrl),
@@ -1208,21 +1231,14 @@ class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
       errorBuilder:
           (BuildContext context, Object error, StackTrace? stackTrace) =>
               const _ArtworkFallbackIcon(),
-      frameBuilder:
-          (
-            BuildContext context,
-            Widget child,
-            int? frame,
-            bool wasSynchronouslyLoaded,
-          ) {
-            if (frame == null && !wasSynchronouslyLoaded) {
-              if (widget.track.artworkUrl != null) {
-                _persistToDisk();
-              }
-            }
-            return child;
-          },
     );
+  }
+
+  void _schedulePersistence() {
+    final String identity =
+        '${widget.track.id}|${widget.track.artworkUrl ?? ''}';
+    if (!_persistenceGate.tryStart(identity)) return;
+    unawaited(_persistToDisk());
   }
 
   Future<void> _persistToDisk() async {

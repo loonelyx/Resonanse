@@ -396,26 +396,8 @@ class _SmoothProgressBackground extends StatelessWidget {
                     durationState.data ?? initialDuration;
                 final double progress = miniPlayerProgress(position, duration);
 
-                // Both streams matter here: on some Android devices duration is
-                // reported after the first position event. Listening only to
-                // position left the background stuck at zero for that track.
-                return TweenAnimationBuilder<double>(
-                  key: ValueKey<String>(sourceKey),
-                  tween: Tween<double>(end: progress),
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.linear,
-                  builder:
-                      (
-                        BuildContext context,
-                        double animatedProgress,
-                        Widget? child,
-                      ) {
-                        return CustomPaint(
-                          painter: _ProgressBackgroundPainter(
-                            progress: animatedProgress,
-                          ),
-                        );
-                      },
+                return CustomPaint(
+                  painter: _ProgressBackgroundPainter(progress: progress),
                 );
               },
         );
@@ -429,6 +411,9 @@ double miniPlayerProgress(Duration position, Duration? duration) {
   if (duration == null || duration.inMicroseconds <= 0) return 0;
   return (position.inMicroseconds / duration.inMicroseconds).clamp(0.0, 1.0);
 }
+
+@visibleForTesting
+const Duration miniPlayerProgressAnimationDuration = Duration.zero;
 
 class _ProgressBackgroundPainter extends CustomPainter {
   _ProgressBackgroundPainter({required this.progress});

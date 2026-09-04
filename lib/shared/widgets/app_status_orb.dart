@@ -224,9 +224,7 @@ class _StatusOrbVisualState extends State<_StatusOrbVisual>
                 clipBehavior: Clip.none,
                 alignment: Alignment.center,
                 children: <Widget>[
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 450),
-                    curve: Curves.easeOutCubic,
+                  Container(
                     width: 24,
                     height: 24,
                     decoration: BoxDecoration(

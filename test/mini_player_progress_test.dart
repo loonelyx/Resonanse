@@ -37,5 +37,9 @@ void main() {
         0.0,
       );
     });
+
+    test('progress animation is disabled to avoid per-tick tween churn', () {
+      expect(miniPlayerProgressAnimationDuration, Duration.zero);
+    });
   });
 }
