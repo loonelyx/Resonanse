@@ -102,6 +102,16 @@ typedef RoomPlaybackProgress = ({Duration position, Duration? duration});
 MediaItem roomMediaItem({required int revision, required String title}) =>
     MediaItem(id: 'resonanse-room-track-$revision', title: title);
 
+@visibleForTesting
+Duration reconnectDelaySecondsForTesting({
+  required int attempt,
+  required double jitter,
+}) {
+  final int baseSeconds = attempt.clamp(1, 6);
+  final double multiplier = 0.8 + jitter.clamp(0.0, 1.0) * 0.4;
+  return Duration(milliseconds: (baseSeconds * 1000 * multiplier).round());
+}
+
 class RoomController extends ChangeNotifier {
   static const int maxChatMessages = 100;
 
@@ -139,6 +149,7 @@ class RoomController extends ChangeNotifier {
   final Future<void> Function() _enterRoomMode;
   final Future<void> Function() _leaveRoomMode;
   final Future<bool> Function()? _connectWebSocketOverride;
+  final double Function()? _reconnectJitter;
   StreamSubscription<PlayerState>? _playerStateSubscription;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<Duration?>? _durationSubscription;
@@ -219,13 +230,15 @@ class RoomController extends ChangeNotifier {
     Future<void> Function()? enterRoomMode,
     Future<void> Function()? leaveRoomMode,
     @visibleForTesting Future<bool> Function()? connectWebSocket,
+    @visibleForTesting double Function()? reconnectJitter,
     Stream<Duration>? positionStream,
     Stream<Duration?>? durationStream,
   }) : _enterRoomMode =
            enterRoomMode ?? AudioPlayerService.instance.enterRoomMode,
        _leaveRoomMode =
            leaveRoomMode ?? AudioPlayerService.instance.leaveRoomMode,
-       _connectWebSocketOverride = connectWebSocket {
+       _connectWebSocketOverride = connectWebSocket,
+       _reconnectJitter = reconnectJitter {
     AudioPlayerService.instance.roomPlaybackSuppression.addListener(
       _handleRoomPlaybackSuppression,
     );
@@ -504,12 +517,16 @@ class RoomController extends ChangeNotifier {
     if (_lifecycleClosed || _reconnectTimer?.isActive == true) return;
 
     _reconnectAttempts += 1;
-    final int delaySeconds = _reconnectAttempts.clamp(1, 6);
+    final double jitter = _reconnectJitter?.call() ?? 0.5;
+    final Duration delay = reconnectDelaySecondsForTesting(
+      attempt: _reconnectAttempts,
+      jitter: jitter,
+    );
     _log(
-      'schedule reconnect in ${delaySeconds}s (attempt $_reconnectAttempts)',
+      'schedule reconnect in ${delay.inMilliseconds}ms (attempt $_reconnectAttempts)',
     );
 
-    _reconnectTimer = Timer(Duration(seconds: delaySeconds), () async {
+    _reconnectTimer = Timer(delay, () async {
       if (_isLeavingRoom || activeRoomId == null || _userId == null) return;
 
       try {
