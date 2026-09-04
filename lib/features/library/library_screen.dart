@@ -14,6 +14,7 @@ import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/yandex_playlist_importer.dart';
 import '../../core/utils/error_log_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../shared/widgets/artwork_image.dart';
 import '../../shared/widgets/blurred_container.dart';
 import '../../shared/widgets/glass_dialog.dart';
@@ -1150,6 +1151,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
 @visibleForTesting
 const int waveformAnimationControllerCountForTesting = 1;
 
+@visibleForTesting
+bool waveformAnimationEnabledForTesting(bool effectsDisabled) =>
+    !effectsDisabled;
+
 // Анимированный индикатор волн
 class _WaveformIndicator extends StatefulWidget {
   @override
@@ -1159,6 +1164,7 @@ class _WaveformIndicator extends StatefulWidget {
 class _WaveformIndicatorState extends State<_WaveformIndicator>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  bool _effectsDisabled = false;
 
   @override
   void initState() {
@@ -1166,7 +1172,18 @@ class _WaveformIndicatorState extends State<_WaveformIndicator>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 600),
-    )..repeat(reverse: true);
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _effectsDisabled = performanceEffectsDisabledDependency(context);
+    if (!waveformAnimationEnabledForTesting(_effectsDisabled)) {
+      _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
   }
 
   @override
@@ -1177,6 +1194,15 @@ class _WaveformIndicatorState extends State<_WaveformIndicator>
 
   @override
   Widget build(BuildContext context) {
+    if (!waveformAnimationEnabledForTesting(_effectsDisabled)) {
+      return RepaintBoundary(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[_waveBar(15), _waveBar(18), _waveBar(13)],
+        ),
+      );
+    }
+
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: _controller,
