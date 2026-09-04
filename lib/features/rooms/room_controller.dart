@@ -527,6 +527,9 @@ class RoomController extends ChangeNotifier {
     );
 
     _reconnectTimer = Timer(delay, () async {
+      // The timer has fired; clear the guard before awaiting connect. A
+      // disconnect during that await must be able to schedule the next retry.
+      _reconnectTimer = null;
       if (_isLeavingRoom || activeRoomId == null || _userId == null) return;
 
       try {
