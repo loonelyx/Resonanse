@@ -44,6 +44,7 @@ class NextTrackPrefetch {
     required ArtworkPrefetcher prefetchArtwork,
     Clock? clock,
     this.maxAge = const Duration(minutes: 10),
+    this.failureRetryBackoff = const Duration(seconds: 30),
   }) : _resolvePlayback = resolvePlayback,
        _prefetchArtwork = prefetchArtwork,
        _clock = clock ?? DateTime.now;
@@ -52,11 +53,13 @@ class NextTrackPrefetch {
   final ArtworkPrefetcher _prefetchArtwork;
   final Clock _clock;
   final Duration maxAge;
+  final Duration failureRetryBackoff;
 
   PrefetchedPlayback? _pending;
   String? _inFlightTrackId;
   Future<void>? _inFlight;
   int _epoch = 0;
+  final Map<String, DateTime> _failedUntil = <String, DateTime>{};
 
   /// The most recent prefetched playback for [trackId], or null when nothing
   /// was prefetched, it expired, or it belongs to another track.
@@ -84,6 +87,8 @@ class NextTrackPrefetch {
     final String trackId = nextTrack.catalogId ?? nextTrack.id;
     if (_inFlightTrackId == trackId) return;
     if (peek(trackId) != null) return;
+    final DateTime? failedUntil = _failedUntil[trackId];
+    if (failedUntil != null && _clock().isBefore(failedUntil)) return;
     _inFlightTrackId = trackId;
     final int epoch = _epoch;
     _inFlight = _run(nextTrack, trackId, epoch).whenComplete(() {
@@ -107,6 +112,7 @@ class NextTrackPrefetch {
       // URLs, so caching it is useful even if the audio part goes stale.
       unawaited(_prefetchArtwork(playback.track).catchError((Object _) {}));
     } catch (_) {
+      _failedUntil[trackId] = _clock().add(failureRetryBackoff);
       // A failed prefetch must never surface: the transition falls back to
       // the normal resolution path.
     }
@@ -123,6 +129,7 @@ class NextTrackPrefetch {
   void reset() {
     _epoch += 1;
     _pending = null;
+    _failedUntil.clear();
     // Keep the in-flight track marker until its old operation settles. This
     // prevents reset()+schedule() from launching a duplicate resolve while
     // the previous network request is still active.
