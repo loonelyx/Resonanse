@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/utils/performance_mode_service.dart';
+
 class MarqueeText extends StatefulWidget {
   const MarqueeText({
     required this.text,
@@ -24,12 +26,23 @@ class _MarqueeTextState extends State<MarqueeText> {
   // the widget lives. Without this flag it kept running while the profile was
   // off-screen behind another route, animating text nobody could see.
   bool _isVisible = true;
+  bool _effectsDisabled = false;
 
   @override
   void initState() {
     super.initState();
     _scrollController = ScrollController();
     _scheduleMeasurement();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _effectsDisabled = performanceEffectsDisabledDependency(context);
+    if (_effectsDisabled) {
+      _needsScrolling = false;
+      _runId += 1;
+    }
   }
 
   @override
@@ -52,7 +65,7 @@ class _MarqueeTextState extends State<MarqueeText> {
   }
 
   void _checkIfNeedsScrolling() {
-    if (!mounted) return;
+    if (!mounted || _effectsDisabled) return;
 
     if (_scrollController.hasClients) {
       final double maxScroll = _scrollController.position.maxScrollExtent;
@@ -110,7 +123,7 @@ class _MarqueeTextState extends State<MarqueeText> {
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (MediaQuery.disableAnimationsOf(context) || _effectsDisabled) {
       return Text(
         widget.text,
         style: widget.style,

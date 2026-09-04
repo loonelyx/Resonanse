@@ -7,6 +7,7 @@ import '../../app/constants.dart';
 import '../../core/utils/app_version.dart';
 import '../../core/utils/backend_status_service.dart';
 import '../../core/utils/device_performance_service.dart';
+import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/external_link_service.dart';
 import '../../core/utils/ui_color_utils.dart';
 import '../../features/rooms/room_controller.dart';
@@ -186,7 +187,9 @@ class _StatusOrbVisualState extends State<_StatusOrbVisual>
   }
 
   void _syncAnimation() {
-    final bool animationsEnabled = !MediaQuery.disableAnimationsOf(context);
+    final bool effectsAllowed = !performanceEffectsDisabledDependency(context);
+    final bool animationsEnabled =
+        effectsAllowed && !MediaQuery.disableAnimationsOf(context);
     if (_shouldPulse && animationsEnabled) {
       if (!_pulseController.isAnimating) {
         _pulseController.repeat(reverse: true);

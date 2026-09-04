@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../core/utils/performance_mode_service.dart';
+
 /// A single, reusable shimmer pass for skeleton layouts.
 ///
 /// Keep one [ShimmerLoading] around a group of placeholders instead of
@@ -25,11 +27,19 @@ class ShimmerLoading extends StatefulWidget {
 class _ShimmerLoadingState extends State<ShimmerLoading>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  bool _effectsDisabled = false;
 
   @override
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: widget.duration);
+    _syncAnimation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _effectsDisabled = performanceEffectsDisabledDependency(context);
     _syncAnimation();
   }
 
@@ -45,7 +55,7 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
   }
 
   void _syncAnimation() {
-    if (widget.enabled) {
+    if (widget.enabled && !_effectsDisabled) {
       _controller.repeat();
     } else {
       _controller.stop();
@@ -60,7 +70,7 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.enabled) return widget.child;
+    if (!widget.enabled || _effectsDisabled) return widget.child;
 
     return RepaintBoundary(
       child: AnimatedBuilder(
