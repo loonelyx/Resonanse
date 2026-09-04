@@ -322,6 +322,7 @@ class LibraryController extends ChangeNotifier {
   List<Track>? _downloadedTracksCache;
   List<Track>? _recentlyPlayedCache;
   int? _uniqueLibraryTrackCountCache;
+  final Map<String, List<Track>> _playlistTracksCache = <String, List<Track>>{};
 
   @override
   void notifyListeners() {
@@ -330,6 +331,7 @@ class LibraryController extends ChangeNotifier {
     _downloadedTracksCache = null;
     _recentlyPlayedCache = null;
     _uniqueLibraryTrackCountCache = null;
+    _playlistTracksCache.clear();
     super.notifyListeners();
   }
 
@@ -569,8 +571,7 @@ class LibraryController extends ChangeNotifier {
     final List<Track> recent = _uniqueTracks(
       _tracks.where(
         (Track track) =>
-            track.lastPlayed != null &&
-            (!track.isLocal || deviceTracksAllowed),
+            track.lastPlayed != null && (!track.isLocal || deviceTracksAllowed),
       ),
     );
     recent.sort((Track a, Track b) {
@@ -583,13 +584,16 @@ class LibraryController extends ChangeNotifier {
   }
 
   List<Track> tracksForPlaylist(Playlist playlist) {
+    final List<Track>? cached = _playlistTracksCache[playlist.id];
+    if (cached != null) return cached;
     final Map<String, Track> byId = <String, Track>{
       for (final Track track in _tracks) track.id: track,
     };
-    return playlist.trackIds
+    final List<Track> resolved = playlist.trackIds
         .map((String id) => byId[id])
         .whereType<Track>()
-        .toList();
+        .toList(growable: false);
+    return _playlistTracksCache[playlist.id] = resolved;
   }
 
   List<Track> get filteredTracks {
