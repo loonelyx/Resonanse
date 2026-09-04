@@ -43,24 +43,20 @@ class ProxyAwareNetworkImage extends ImageProvider<NetworkImage> {
     ImageDecoderCallback decode,
   ) async {
     final http.Client client = artworkHttpClientFactory();
-    try {
-      final http.Response response = await client
-          .get(
-            uri,
-            headers: const <String, String>{
-              'accept': 'image/jpeg,image/png,image/webp',
-            },
-          )
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
-        throw NetworkImageLoadException(
-          statusCode: response.statusCode,
-          uri: uri,
-        );
-      }
-      return decode(await ui.ImmutableBuffer.fromUint8List(response.bodyBytes));
-    } finally {
-      client.close();
+    final http.Response response = await client
+        .get(
+          uri,
+          headers: const <String, String>{
+            'accept': 'image/jpeg,image/png,image/webp',
+          },
+        )
+        .timeout(const Duration(seconds: 15));
+    if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      throw NetworkImageLoadException(
+        statusCode: response.statusCode,
+        uri: uri,
+      );
     }
+    return decode(await ui.ImmutableBuffer.fromUint8List(response.bodyBytes));
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonanse/core/audio/next_track_prefetch.dart';
 import 'package:resonanse/core/utils/catalog_service.dart';
@@ -115,9 +117,35 @@ void main() {
     );
 
     test(
+      'reset discards a late result and does not duplicate an in-flight track',
+      () async {
+        final Completer<void> release = Completer<void>();
+        var resolveCalls = 0;
+        final NextTrackPrefetch prefetch = NextTrackPrefetch(
+          resolvePlayback: (_) async {
+            resolveCalls += 1;
+            await release.future;
+            return _playback('https://x/late');
+          },
+          prefetchArtwork: (_) async {},
+          clock: () => DateTime(2026, 9, 3, 12),
+        );
+
+        prefetch.schedule(_track('next-1'));
+        await Future<void>.delayed(Duration.zero);
+        prefetch.reset();
+        prefetch.schedule(_track('next-1'));
+        release.complete();
+        await prefetch.flush();
+
+        expect(resolveCalls, 1);
+        expect(prefetch.take('next-1'), isNull);
+      },
+    );
+    test(
       'an artwork prefetch failure never breaks the audio prefetch',
       () async {
-        final prefetch = NextTrackPrefetch(
+        final NextTrackPrefetch prefetch = NextTrackPrefetch(
           resolvePlayback: (_) async => _playback('https://x/relay'),
           prefetchArtwork: (_) async => throw Exception('artwork cdn down'),
           clock: () => DateTime(2026, 9, 3, 12),

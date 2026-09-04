@@ -56,6 +56,7 @@ class NextTrackPrefetch {
   PrefetchedPlayback? _pending;
   String? _inFlightTrackId;
   Future<void>? _inFlight;
+  int _epoch = 0;
 
   /// The most recent prefetched playback for [trackId], or null when nothing
   /// was prefetched, it expired, or it belongs to another track.
@@ -84,14 +85,18 @@ class NextTrackPrefetch {
     if (_inFlightTrackId == trackId) return;
     if (peek(trackId) != null) return;
     _inFlightTrackId = trackId;
-    _inFlight = _run(nextTrack, trackId).whenComplete(() {
-      if (_inFlightTrackId == trackId) _inFlightTrackId = null;
+    final int epoch = _epoch;
+    _inFlight = _run(nextTrack, trackId, epoch).whenComplete(() {
+      if (_inFlightTrackId == trackId) {
+        _inFlightTrackId = null;
+      }
     });
   }
 
-  Future<void> _run(Track track, String trackId) async {
+  Future<void> _run(Track track, String trackId, int epoch) async {
     try {
       final CatalogPlayback playback = await _resolvePlayback(track);
+      if (epoch != _epoch) return;
       if ((playback.effectiveUrl).isEmpty) return;
       _pending = PrefetchedPlayback(
         trackId: trackId,
@@ -116,8 +121,11 @@ class NextTrackPrefetch {
 
   /// Drops any prefetched state (queue changed drastically, mode switch).
   void reset() {
+    _epoch += 1;
     _pending = null;
-    _inFlightTrackId = null;
+    // Keep the in-flight track marker until its old operation settles. This
+    // prevents reset()+schedule() from launching a duplicate resolve while
+    // the previous network request is still active.
   }
 }
 
