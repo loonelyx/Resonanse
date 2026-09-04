@@ -12,6 +12,7 @@ import '../../core/utils/audio_metadata_service.dart';
 import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_audio_cache.dart';
 import '../../core/utils/error_log_service.dart';
+import '../../core/utils/library_preferences_service.dart';
 import 'library_store.dart';
 import 'models/catalog_track.dart';
 import 'models/track.dart';
@@ -202,6 +203,7 @@ class LibraryController extends ChangeNotifier {
     ArtworkCacheClearer? artworkCacheClearer,
     CatalogAudioCacheClearer? catalogAudioCacheClearer,
     LibraryStore? libraryStore,
+    LibraryPreferencesService? libraryPreferences,
     int metadataConcurrency = 4,
     int maxTraversalEntries = 25000,
     Duration maxTraversalDuration = const Duration(seconds: 30),
@@ -219,10 +221,13 @@ class LibraryController extends ChangeNotifier {
        _catalogAudioCacheClearer =
            catalogAudioCacheClearer ?? CatalogAudioCache.instance.clearAccount,
        _libraryStore = libraryStore ?? _defaultLibraryStore(),
+       _libraryPreferences = libraryPreferences,
        _metadataConcurrency = metadataConcurrency,
        _maxTraversalEntries = maxTraversalEntries,
        _maxTraversalDuration = maxTraversalDuration,
-       _accountId = _normalizeAccountId(accountId);
+       _accountId = _normalizeAccountId(accountId) {
+    _libraryPreferences?.addListener(_onLibraryPreferencesChanged);
+  }
 
   static const String _legacyLibrarySnapshotKey = 'library_snapshot_v1';
   static const String _legacyLibraryBackupKey = 'library_snapshot_v1_backup';
@@ -239,6 +244,7 @@ class LibraryController extends ChangeNotifier {
   final ArtworkCacheClearer _artworkCacheClearer;
   final CatalogAudioCacheClearer _catalogAudioCacheClearer;
   final LibraryStore _libraryStore;
+  final LibraryPreferencesService? _libraryPreferences;
   final int _metadataConcurrency;
   final int _maxTraversalEntries;
   final Duration _maxTraversalDuration;
@@ -325,6 +331,18 @@ class LibraryController extends ChangeNotifier {
     _recentlyPlayedCache = null;
     _uniqueLibraryTrackCountCache = null;
     super.notifyListeners();
+  }
+
+  void _onLibraryPreferencesChanged() {
+    // "Недавно прослушанные" is a read-time filter over the preference, so a
+    // toggle flip only needs to drop the memoised section and repaint.
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _libraryPreferences?.removeListener(_onLibraryPreferencesChanged);
+    super.dispose();
   }
 
   List<Track> get likedTracks => _likedTracksCache ??= _uniqueTracks(
@@ -546,8 +564,14 @@ class LibraryController extends ChangeNotifier {
   List<Track> get recentlyPlayed {
     final List<Track>? cached = _recentlyPlayedCache;
     if (cached != null) return cached;
+    final bool deviceTracksAllowed =
+        _libraryPreferences?.deviceTracksInRecent ?? false;
     final List<Track> recent = _uniqueTracks(
-      _tracks.where((Track track) => track.lastPlayed != null),
+      _tracks.where(
+        (Track track) =>
+            track.lastPlayed != null &&
+            (!track.isLocal || deviceTracksAllowed),
+      ),
     );
     recent.sort((Track a, Track b) {
       final DateTime? aTime = a.lastPlayed;
@@ -1241,11 +1265,18 @@ class LibraryController extends ChangeNotifier {
   /// Attaches an artwork file path to a track (e.g. a cover fetched during a
   /// playlist import). No-op for unknown ids so import flows never crash on
   /// a library that was swapped mid-run.
+  ///
+  /// A re-downloaded cover lands at the same deterministic cache path, so an
+  /// unchanged path is not skipped: the file may only now exist on disk and
+  /// the UI must repaint.
   Future<void> setTrackArtworkPath(String trackId, String artworkPath) async {
     final int index = _tracks.indexWhere((Track t) => t.id == trackId);
     if (index < 0) return;
     final Track existing = _tracks[index];
-    if (existing.artworkPath == artworkPath) return;
+    if (existing.artworkPath == artworkPath) {
+      notifyListeners();
+      return;
+    }
     final Track updated = Track(
       id: existing.id,
       title: existing.title,

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../app/constants.dart';
 import '../../core/network/proxy_settings_service.dart';
 import '../../core/utils/device_performance_service.dart';
+import '../../core/utils/library_preferences_service.dart';
 import '../../core/utils/performance_mode_service.dart';
 import 'blurred_container.dart';
 
@@ -100,11 +101,50 @@ class PerformanceSettingsSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
+              const _LibrarySection(),
+              const SizedBox(height: 12),
               const _ProxySection(),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _LibrarySection extends StatelessWidget {
+  const _LibrarySection();
+
+  @override
+  Widget build(BuildContext context) {
+    final LibraryPreferencesService preferences =
+        context.watch<LibraryPreferencesService>();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Divider(color: Colors.white.withValues(alpha: 0.08), height: 32),
+        Text(
+          'Библиотека',
+          style: Theme.of(
+            context,
+          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: preferences.deviceTracksInRecent,
+          onChanged: (bool value) =>
+              preferences.setDeviceTracksInRecent(value),
+          title: const Text(
+            'Добавлять треки с устройства в Недавно прослушанные',
+            style: TextStyle(fontWeight: FontWeight.w600),
+          ),
+          subtitle: const Text(
+            'История копится в любом случае — переключатель лишь показывает '
+            'локальные файлы в разделе.',
+          ),
+        ),
+      ],
     );
   }
 }

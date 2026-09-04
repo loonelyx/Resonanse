@@ -2,18 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:resonanse/core/network/proxy_settings_service.dart';
+import 'package:resonanse/core/utils/library_preferences_service.dart';
 import 'package:resonanse/core/utils/performance_mode_service.dart';
 import 'package:resonanse/shared/widgets/performance_settings_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _wrap(
   PerformanceModeService service,
-  ProxySettingsService proxyService,
-) {
+  ProxySettingsService proxyService, {
+  LibraryPreferencesService? libraryPreferences,
+}) {
   return MultiProvider(
     providers: <ChangeNotifierProvider<dynamic>>[
       ChangeNotifierProvider<PerformanceModeService>.value(value: service),
       ChangeNotifierProvider<ProxySettingsService>.value(value: proxyService),
+      if (libraryPreferences != null)
+        ChangeNotifierProvider<LibraryPreferencesService>.value(
+          value: libraryPreferences,
+        ),
     ],
     child: MaterialApp(
       home: Builder(
@@ -46,6 +52,12 @@ Future<ProxySettingsService> _proxyService() async {
   return service;
 }
 
+Future<LibraryPreferencesService> _libraryPreferences() async {
+  final LibraryPreferencesService service = LibraryPreferencesService();
+  await service.load();
+  return service;
+}
+
 Future<void> _openSheet(WidgetTester tester) async {
   await tester.tap(find.text('open'));
   await tester.pumpAndSettle();
@@ -56,6 +68,11 @@ Future<void> _openSheet(WidgetTester tester) async {
 Finder get _lightModeToggle =>
     find.widgetWithText(SwitchListTile, 'Для слабых устройств');
 
+Finder get _deviceTracksToggle => find.widgetWithText(
+  SwitchListTile,
+  'Добавлять треки с устройства в Недавно прослушанные',
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -64,8 +81,12 @@ void main() {
   ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
     final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
 
-    await tester.pumpWidget(_wrap(service, proxyService));
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
     await _openSheet(tester);
 
     expect(_lightModeToggle, findsOneWidget);
@@ -77,8 +98,12 @@ void main() {
   ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
     final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
 
-    await tester.pumpWidget(_wrap(service, proxyService));
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
     await _openSheet(tester);
 
     await tester.tap(_lightModeToggle);
@@ -93,8 +118,12 @@ void main() {
   ) async {
     final PerformanceModeService service = await _serviceWithMode(true);
     final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
 
-    await tester.pumpWidget(_wrap(service, proxyService));
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
     await _openSheet(tester);
 
     expect(tester.widget<SwitchListTile>(_lightModeToggle).value, isTrue);
@@ -105,8 +134,12 @@ void main() {
   ) async {
     final PerformanceModeService service = await _serviceWithMode(false);
     final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
 
-    await tester.pumpWidget(_wrap(service, proxyService));
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
     await _openSheet(tester);
 
     expect(find.text('Прокси'), findsOneWidget);
@@ -122,8 +155,12 @@ void main() {
     (WidgetTester tester) async {
       final PerformanceModeService service = await _serviceWithMode(false);
       final ProxySettingsService proxyService = await _proxyService();
+      final LibraryPreferencesService libraryPreferences =
+          await _libraryPreferences();
 
-      await tester.pumpWidget(_wrap(service, proxyService));
+      await tester.pumpWidget(
+        _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+      );
       await _openSheet(tester);
 
       // The proxy master switch sits next to the section title.
@@ -145,4 +182,44 @@ void main() {
       expect(proxyService.tracksProxied, isTrue);
     },
   );
+
+  testWidgets('library section shows the device-tracks toggle, off by default', (
+    WidgetTester tester,
+  ) async {
+    final PerformanceModeService service = await _serviceWithMode(false);
+    final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
+
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
+    await _openSheet(tester);
+
+    expect(find.text('Библиотека'), findsOneWidget);
+    expect(_deviceTracksToggle, findsOneWidget);
+    expect(tester.widget<SwitchListTile>(_deviceTracksToggle).value, isFalse);
+  });
+
+  testWidgets('toggling the device-tracks switch persists the preference', (
+    WidgetTester tester,
+  ) async {
+    final PerformanceModeService service = await _serviceWithMode(false);
+    final ProxySettingsService proxyService = await _proxyService();
+    final LibraryPreferencesService libraryPreferences =
+        await _libraryPreferences();
+
+    await tester.pumpWidget(
+      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+    );
+    await _openSheet(tester);
+
+    await tester.tap(_deviceTracksToggle);
+    await tester.pump();
+
+    expect(libraryPreferences.deviceTracksInRecent, isTrue);
+
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('library.device_tracks_in_recent'), isTrue);
+  });
 }

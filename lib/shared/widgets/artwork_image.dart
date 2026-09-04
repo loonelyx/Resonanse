@@ -46,6 +46,14 @@ class ArtworkImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // A failed load is cached by the image cache keyed by path: creating the
+    // Image at all would pin the placeholder forever, even after the cover
+    // file has been re-downloaded to the same path. Render the fallback
+    // instead; the widget rebuilds (and finds the file) once the library
+    // notifies about the recovered artwork path.
+    if (!File(path).existsSync()) {
+      return fallback ?? const SizedBox.shrink();
+    }
     final double ratio = MediaQuery.devicePixelRatioOf(context);
     // A degenerate constraint (an unbounded or zero-sized box) must not produce
     // cacheWidth: 0, which throws. Fall back to full-resolution decoding.
@@ -58,12 +66,12 @@ class ArtworkImage extends StatelessWidget {
 
     return Image.file(
       File(path),
+      gaplessPlayback: true,
       fit: fit,
       cacheWidth: cacheWidth,
       cacheHeight: cacheHeight,
       // The decode happens off the raster thread, so a fade would show a blank
       // box first. Artwork is small enough at these sizes to appear at once.
-      gaplessPlayback: true,
       errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
           fallback ?? const SizedBox.shrink(),
     );

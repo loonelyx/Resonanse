@@ -10,6 +10,7 @@ import 'app/bootstrap.dart';
 import 'core/audio/audio_player_service.dart';
 import 'core/audio/local_player_controller.dart';
 import 'core/network/proxy_settings_service.dart';
+import 'core/utils/artwork_reload_service.dart';
 import 'core/utils/auth_service.dart';
 import 'core/utils/artwork_cache_manager.dart';
 import 'core/utils/audio_file_picker.dart';
@@ -17,6 +18,7 @@ import 'core/utils/backend_status_service.dart';
 import 'core/utils/catalog_service.dart';
 import 'core/utils/device_performance_service.dart';
 import 'core/utils/error_log_service.dart';
+import 'core/utils/library_preferences_service.dart';
 import 'core/utils/performance_mode_service.dart';
 import 'core/utils/soundcloud_client.dart';
 import 'features/library/library_controller.dart';
@@ -32,6 +34,10 @@ final PerformanceModeService performanceModeService = PerformanceModeService();
 /// SoundCloud-bound HTTP client before the UI starts.
 final ProxySettingsService proxySettingsService = ProxySettingsService();
 late final ProxyAwareHttpClientFactory proxyHttpClientFactory;
+
+/// Library-wide user preferences (settings sheet, "Библиотека" section).
+final LibraryPreferencesService libraryPreferencesService =
+    LibraryPreferencesService();
 
 void _wireProxyFactories() {
   proxyHttpClientFactory = ProxyAwareHttpClientFactory(proxySettingsService);
@@ -54,6 +60,7 @@ void main() {
           await DevicePerformanceService.initialize();
           await performanceModeService.load();
           await proxySettingsService.load();
+          await libraryPreferencesService.load();
         },
         maintainPickerCache: () async {
           await AudioPickerCacheManager.instance.reconcile(removeAll: true);
@@ -99,9 +106,19 @@ Widget _buildReadyApplication(BuildContext context) {
       ChangeNotifierProvider<BackendStatusService>(
         create: (_) {
           final BackendStatusService service = BackendStatusService();
+          bool wasConnected = false;
           service.addListener(() {
             CatalogService.updateServerConnection(service.isConnected);
             AuthService.instance.updateServerConnection(service.isConnected);
+            // A regained backend heartbeat is the cheapest signal that cover
+            // retries (server relay or direct CDN) might succeed now.
+            final LibraryController? library = _appLibraryController;
+            if (service.isConnected && !wasConnected && library != null) {
+              artworkReloadServiceFor(
+                library,
+              ).scheduleOnConnectivityRestored();
+            }
+            wasConnected = service.isConnected;
           });
           CatalogService.updateServerConnection(service.isConnected);
           AuthService.instance.updateServerConnection(service.isConnected);
@@ -114,7 +131,9 @@ Widget _buildReadyApplication(BuildContext context) {
         create: (_) {
           final LibraryController controller = LibraryController(
             accountId: AuthService.instance.accountId,
+            libraryPreferences: libraryPreferencesService,
           );
+          _appLibraryController = controller;
           AudioPlayerService.instance.setLibraryController(controller);
           unawaited(_initializeLibraryCatalogSync(controller));
           return controller;
@@ -126,11 +145,28 @@ Widget _buildReadyApplication(BuildContext context) {
       ChangeNotifierProvider<ProxySettingsService>.value(
         value: proxySettingsService,
       ),
+      ChangeNotifierProvider<LibraryPreferencesService>.value(
+        value: libraryPreferencesService,
+      ),
       ChangeNotifierProvider<LocalPlayerController>.value(
         value: AudioPlayerService.instance.localPlayer,
       ),
     ],
     child: const ResonanseApp(),
+  );
+}
+
+/// Re-downloads covers that failed earlier (VPN off, CDN blocked). Runs once
+/// the backend heartbeat confirms connectivity again; feeds recovered paths
+/// back into the library so rows repaint through notifyListeners.
+LibraryController? _appLibraryController;
+ArtworkReloadService? _appArtworkReloadService;
+
+ArtworkReloadService artworkReloadServiceFor(LibraryController controller) {
+  return _appArtworkReloadService ??= ArtworkReloadService(
+    readTracks: () async => <Track>[...controller.tracks],
+    saveArtwork: (Track track, String path) =>
+        controller.setTrackArtworkPath(track.id, path),
   );
 }
 

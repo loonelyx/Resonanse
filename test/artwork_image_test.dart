@@ -88,4 +88,54 @@ void main() {
     final Image image = tester.widget<Image>(find.byType(Image));
     expect(image.image, isA<FileImage>());
   });
+
+  testWidgets('a missing artwork file renders the fallback without an Image', (
+    WidgetTester tester,
+  ) async {
+    final String missingPath = '${temp.path}${Platform.pathSeparator}gone.png';
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox.square(
+            dimension: 50,
+            child: ArtworkImage.square(
+              path: missingPath,
+              dimension: 50,
+              fallback: const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // The image cache keeps failed loads keyed by path: once a FileImage for a
+    // missing file is created, the placeholder survives the file's return.
+    expect(find.byType(Image), findsNothing);
+  });
+
+  testWidgets('artwork appears once the file exists again', (
+    WidgetTester tester,
+  ) async {
+    final String revivingPath =
+        '${temp.path}${Platform.pathSeparator}reviving.png';
+
+    Widget host() => MaterialApp(
+      home: Center(
+        child: SizedBox.square(
+          dimension: 50,
+          child: ArtworkImage.square(path: revivingPath, dimension: 50),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(host());
+    expect(find.byType(Image), findsNothing);
+
+    // Sync IO: real async file writes hang inside the fake-async test zone.
+    File(revivingPath).writeAsBytesSync(_pngBytes);
+    await tester.pumpWidget(host());
+
+    expect(find.byType(Image), findsOneWidget);
+  });
 }

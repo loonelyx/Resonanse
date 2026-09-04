@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:resonanse/core/utils/audio_metadata_service.dart';
+import 'package:resonanse/core/utils/library_preferences_service.dart';
 import 'package:resonanse/features/library/library_controller.dart';
 import 'package:resonanse/features/library/library_store.dart';
 import 'package:resonanse/features/library/models/catalog_track.dart';
@@ -1143,7 +1144,7 @@ void main() {
       expect(recent.last.id, '1');
     });
 
-    test('recentlyPlayed should include local and imported tracks', () {
+    test('recentlyPlayed excludes device tracks by default', () {
       final now = DateTime.now();
       final localTrack = Track(
         id: 'local1',
@@ -1163,9 +1164,74 @@ void main() {
 
       controller.addTracks([localTrack, serverTrack]);
 
-      final recent = controller.recentlyPlayed;
-      expect(recent.length, 2);
-      expect(recent.first.id, 'local1');
+      final List<Track> recent = controller.recentlyPlayed;
+      expect(recent.map((Track t) => t.id), <String>['server1']);
+    });
+
+    test(
+      'recentlyPlayed includes device tracks when the preference allows',
+      () async {
+        final LibraryPreferencesService preferences =
+            LibraryPreferencesService();
+        final LibraryController preferencesController = LibraryController(
+          accountId: 'preferences-account',
+          libraryStore: MemoryLibraryStore(),
+          libraryPreferences: preferences,
+        );
+        addTearDown(preferencesController.dispose);
+
+        final now = DateTime.now();
+        final localTrack = Track(
+          id: 'local1',
+          title: 'Local Song',
+          artist: 'Local Artist',
+          filePath: '/local/path.mp3',
+          isLocal: true,
+        )..lastPlayed = now.subtract(const Duration(hours: 1));
+
+        final serverTrack = Track(
+          id: 'server1',
+          title: 'Server Song',
+          artist: 'Server Artist',
+          filePath: '/server/path.mp3',
+          isLocal: false,
+        )..lastPlayed = now.subtract(const Duration(hours: 2));
+
+        preferencesController.addTracks([localTrack, serverTrack]);
+        expect(
+          preferencesController.recentlyPlayed.map((Track t) => t.id),
+          <String>['server1'],
+        );
+
+        await preferences.setDeviceTracksInRecent(true);
+
+        expect(
+          preferencesController.recentlyPlayed.map((Track t) => t.id),
+          <String>['local1', 'server1'],
+        );
+      },
+    );
+
+    test('setTrackArtworkPath repaints even when the path is unchanged', () async {
+      final Track track = Track(
+        id: 'cover1',
+        title: 'Song',
+        artist: 'Artist',
+        filePath: '/path/1.mp3',
+        artworkPath: '/cache/cover.jpg',
+        catalogId: 'soundcloud/1',
+        isLocal: false,
+      );
+      controller.addTracks([track]);
+
+      var notifications = 0;
+      controller.addListener(() => notifications += 1);
+
+      await controller.setTrackArtworkPath('cover1', '/cache/cover.jpg');
+
+      // A re-download lands at the same deterministic cache path. The file may
+      // only now exist on disk, so the library must still repaint.
+      expect(notifications, 1);
     });
 
     test('setCurrentPlaylist should set playlist and track index', () {
