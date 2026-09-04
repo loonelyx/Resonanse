@@ -59,7 +59,12 @@ class NextTrackPrefetch {
   String? _inFlightTrackId;
   Future<void>? _inFlight;
   int _epoch = 0;
+  static const int _maxFailedBackoffEntries = 256;
+
   final Map<String, DateTime> _failedUntil = <String, DateTime>{};
+
+  @visibleForTesting
+  int get failedBackoffCountForTesting => _failedUntil.length;
 
   /// The most recent prefetched playback for [trackId], or null when nothing
   /// was prefetched, it expired, or it belongs to another track.
@@ -84,6 +89,8 @@ class NextTrackPrefetch {
   /// normal transition path remains the fallback.
   void schedule(Track? nextTrack) {
     if (nextTrack == null) return;
+    final DateTime now = _clock();
+    _failedUntil.removeWhere((_, DateTime retryAt) => !now.isBefore(retryAt));
     final String trackId = nextTrack.catalogId ?? nextTrack.id;
     if (_inFlightTrackId == trackId) return;
     if (peek(trackId) != null) return;
@@ -113,6 +120,15 @@ class NextTrackPrefetch {
       unawaited(_prefetchArtwork(playback.track).catchError((Object _) {}));
     } catch (_) {
       _failedUntil[trackId] = _clock().add(failureRetryBackoff);
+      if (_failedUntil.length > _maxFailedBackoffEntries) {
+        final String oldestKey = _failedUntil.entries
+            .reduce(
+              (MapEntry<String, DateTime> a, MapEntry<String, DateTime> b) =>
+                  a.value.isBefore(b.value) ? a : b,
+            )
+            .key;
+        _failedUntil.remove(oldestKey);
+      }
       // A failed prefetch must never surface: the transition falls back to
       // the normal resolution path.
     }
