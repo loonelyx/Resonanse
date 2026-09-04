@@ -130,6 +130,9 @@ class CatalogService {
   static final Map<String, CatalogTrack> _pendingServerCopies =
       <String, CatalogTrack>{};
   static Future<void>? _serverCopyFlush;
+  static DateTime? _nextServerCopyFlushAt;
+  static DateTime Function() _serverCopyClock = DateTime.now;
+  static const Duration _serverCopyRetryBackoff = Duration(seconds: 10);
 
   static bool get isServerConnected => _serverConnected;
 
@@ -515,6 +518,13 @@ class CatalogService {
   }
 
   static Future<void> _flushServerCopies() {
+    if (!isServerConnected || _pendingServerCopies.isEmpty) {
+      return Future<void>.value();
+    }
+    final DateTime? nextAllowed = _nextServerCopyFlushAt;
+    if (nextAllowed != null && _serverCopyClock().isBefore(nextAllowed)) {
+      return Future<void>.value();
+    }
     final Future<void>? pending = _serverCopyFlush;
     if (pending != null) return pending;
     late final Future<void> tracked;
@@ -543,9 +553,20 @@ class CatalogService {
       } catch (_) {
         // Keep the item for the next successful backend heartbeat. Local
         // playback/download never waits for this best-effort server copy.
+        _nextServerCopyFlushAt = _serverCopyClock().add(
+          _serverCopyRetryBackoff,
+        );
       }
     }
   }
+
+  @visibleForTesting
+  static void setServerCopyClockForTesting(DateTime Function() clock) {
+    _serverCopyClock = clock;
+  }
+
+  @visibleForTesting
+  static Future<void> flushServerCopiesForTesting() => _flushServerCopies();
 
   @visibleForTesting
   static int get pendingServerCopyCount => _pendingServerCopies.length;
@@ -555,6 +576,8 @@ class CatalogService {
     _serverConnected = false;
     _pendingServerCopies.clear();
     _serverCopyFlush = null;
+    _nextServerCopyFlushAt = null;
+    _serverCopyClock = DateTime.now;
   }
 
   @visibleForTesting
