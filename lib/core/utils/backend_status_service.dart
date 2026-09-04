@@ -84,6 +84,7 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
     this.failureRetryInterval = const Duration(seconds: 5),
     this.maxFailureRetryInterval = const Duration(seconds: 60),
     this.checkTimeout = const Duration(seconds: 20),
+    this.resumeCheckCooldown = const Duration(seconds: 2),
     StatusJitterSource? jitterSource,
   }) : _loader = loader ?? _loadStatus,
        _errorReporter = errorReporter ?? _reportError,
@@ -96,6 +97,7 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
   final Duration failureRetryInterval;
   final Duration maxFailureRetryInterval;
   final Duration checkTimeout;
+  final Duration resumeCheckCooldown;
 
   BackendStatus? _status;
   String? _error;
@@ -154,7 +156,11 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
       _isForeground = true;
       _cancelMonitorTimer();
       ResonanseApiClient.resetResolved();
-      if (_isMonitoring) unawaited(_runMonitoredCheck());
+      final DateTime? lastChecked = _lastCheckedAt;
+      final bool cooldownElapsed =
+          lastChecked == null ||
+          DateTime.now().difference(lastChecked) >= resumeCheckCooldown;
+      if (_isMonitoring && cooldownElapsed) unawaited(_runMonitoredCheck());
     } else {
       _isForeground = false;
       _cancelMonitorTimer();
@@ -275,7 +281,7 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _isMonitoring = false;
     _cancelMonitorTimer();
-    if (_isMonitoring) WidgetsBinding.instance.removeObserver(this);
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 }

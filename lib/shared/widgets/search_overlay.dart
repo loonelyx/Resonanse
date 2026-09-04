@@ -102,6 +102,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
   int _searchPageRequestId = 0;
   int _loadedPages = 0;
   static const int _maxBackgroundPages = 40;
+  static const Duration _backgroundPageTimeout = Duration(seconds: 20);
 
   // Display-only metadata derived by [parseTrackMetadata], keyed by track id.
   // The underlying CatalogTrack keeps the ORIGINAL SoundCloud title/artist
@@ -263,7 +264,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
         final CatalogSearchPage page = await CatalogService.searchPage(
           query,
           offset: offset,
-        );
+        ).timeout(_backgroundPageTimeout);
         if (!mounted || requestId != _searchPageRequestId) return;
         final Map<String, CatalogTrack> byId = <String, CatalogTrack>{
           for (final CatalogTrack track in _tracks) track.id: track,

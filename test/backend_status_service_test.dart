@@ -131,6 +131,7 @@ void main() {
         },
         errorReporter: (_, _) async {},
         checkInterval: const Duration(minutes: 1),
+        resumeCheckCooldown: Duration.zero,
         jitterSource: () => 0.5,
       );
 
@@ -157,6 +158,7 @@ void main() {
       errorReporter: (_, _) async {},
       failureRetryInterval: const Duration(seconds: 5),
       maxFailureRetryInterval: const Duration(seconds: 12),
+      resumeCheckCooldown: Duration.zero,
       jitterSource: () => 0.5,
     );
 
