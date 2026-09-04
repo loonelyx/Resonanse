@@ -59,6 +59,11 @@ class RoomsScreenState extends State<RoomsScreen> {
   int _roomsRequestId = 0;
   EdgeInsets? _stableViewPadding;
   bool _isPageVisible = false;
+  bool _roomsLoadInFlight = false;
+
+  @visibleForTesting
+  Future<void> loadRoomsForTesting({bool silent = true}) =>
+      _loadRooms(silent: silent);
 
   void showCreateRoomDialog() {
     _showCreateRoomDialog();
@@ -286,6 +291,8 @@ class RoomsScreenState extends State<RoomsScreen> {
   static const String _kDefaultTrackLabel = 'Ничего не играет';
 
   Future<void> _loadRooms({bool silent = false}) async {
+    if (_roomsLoadInFlight) return;
+    _roomsLoadInFlight = true;
     if (widget.roomsApi == null && AuthService.instance.userId == null) {
       if (mounted) {
         setState(() {
@@ -296,6 +303,7 @@ class RoomsScreenState extends State<RoomsScreen> {
           _isRefreshing = false;
         });
       }
+      _roomsLoadInFlight = false;
       return;
     }
     final int requestId = ++_roomsRequestId;
@@ -335,6 +343,7 @@ class RoomsScreenState extends State<RoomsScreen> {
       if (!mounted || requestId != _roomsRequestId) return;
       setState(() => _roomsError = error);
     } finally {
+      _roomsLoadInFlight = false;
       if (mounted && requestId == _roomsRequestId) {
         setState(() {
           _hasLoadedRooms = true;
