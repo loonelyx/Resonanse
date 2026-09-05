@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonanse/core/utils/artwork_cache_manager.dart';
+import 'package:resonanse/core/utils/artwork_file_availability.dart';
 
 void main() {
   group('ArtworkCacheManager', () {
@@ -16,6 +17,7 @@ void main() {
       int totalMaxBytes = 40,
       Duration roomMaxAge = const Duration(days: 7),
       Duration catalogMaxAge = const Duration(days: 30),
+      ArtworkFileAvailability? fileAvailability,
     }) {
       return ArtworkCacheManager(
         documentsDirectoryProvider: () async => documents,
@@ -25,6 +27,7 @@ void main() {
         totalMaxBytes: totalMaxBytes,
         roomMaxAge: roomMaxAge,
         catalogMaxAge: catalogMaxAge,
+        fileAvailability: fileAvailability,
         clock: () => now,
       );
     }
@@ -62,6 +65,22 @@ void main() {
         expect(file.lastModifiedSync().toUtc(), now);
       },
     );
+
+    test('catalog writes invalidate same-path availability', () async {
+      final ArtworkFileAvailability availability = ArtworkFileAvailability(
+        fileExists: (_) async => false,
+      );
+      final ArtworkCacheManager manager = createManager(
+        fileAvailability: availability,
+      );
+
+      final String path = (await manager.storeCatalogArtwork(
+        'soundcloud/recovered',
+        <int>[1, 2, 3],
+      ))!;
+
+      expect(availability.lastInvalidatedPath, path);
+    });
 
     test(
       'room quota evicts the previous artwork and protects current',

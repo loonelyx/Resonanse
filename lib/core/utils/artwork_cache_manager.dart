@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'artwork_file_availability.dart';
+
 typedef ArtworkDirectoryProvider = Future<Directory> Function();
 
 enum ArtworkCacheKind { room, catalog }
@@ -54,18 +56,21 @@ class ArtworkCacheManager {
     this.totalMaxBytes = 72 * 1024 * 1024,
     this.roomMaxAge = const Duration(days: 7),
     this.catalogMaxAge = const Duration(days: 30),
+    ArtworkFileAvailability? fileAvailability,
     DateTime Function()? clock,
   }) : assert(roomMaxBytes > 0),
        assert(catalogMaxBytes > 0),
        assert(totalMaxBytes > 0),
        _documentsDirectoryProvider = documentsDirectoryProvider,
        _supportDirectoryProvider = supportDirectoryProvider,
+       _fileAvailability = fileAvailability ?? ArtworkFileAvailability.instance,
        _clock = clock ?? DateTime.now;
 
   static final ArtworkCacheManager instance = ArtworkCacheManager();
 
   final ArtworkDirectoryProvider _documentsDirectoryProvider;
   final ArtworkDirectoryProvider _supportDirectoryProvider;
+  final ArtworkFileAvailability _fileAvailability;
   final DateTime Function() _clock;
   final int roomMaxBytes;
   final int catalogMaxBytes;
@@ -99,6 +104,7 @@ class ArtworkCacheManager {
       final File target = File(_join(directory.path, filename));
       await _atomicWrite(target, bytes);
       _activeRoomArtworkPath = target.path;
+      _fileAvailability.invalidate(target.path);
       await _reconcileUnlocked();
       return target.path;
     });
@@ -140,6 +146,7 @@ class ArtworkCacheManager {
         await _touch(target);
       }
       _activeCatalogArtworkPath = target.path;
+      _fileAvailability.invalidate(target.path);
       await _reconcileThrottled();
       return target.path;
     });

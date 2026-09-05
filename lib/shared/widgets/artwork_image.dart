@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../../core/utils/artwork_file_availability.dart';
+
 /// Album artwork loaded from disk at the resolution it is actually displayed at.
 ///
 /// A bare [Image.file] decodes the file at its intrinsic size: an embedded cover
@@ -20,6 +22,7 @@ class ArtworkImage extends StatelessWidget {
     required this.size,
     this.fallback,
     this.fit = BoxFit.cover,
+    this.availability,
     super.key,
   });
 
@@ -28,11 +31,13 @@ class ArtworkImage extends StatelessWidget {
     required String path,
     required double dimension,
     Widget? fallback,
+    ArtworkFileAvailability? availability,
     Key? key,
   }) : this(
          path: path,
          size: Size(dimension, dimension),
          fallback: fallback,
+         availability: availability,
          key: key,
        );
 
@@ -43,37 +48,126 @@ class ArtworkImage extends StatelessWidget {
   final Size size;
   final Widget? fallback;
   final BoxFit fit;
+  final ArtworkFileAvailability? availability;
 
   @override
   Widget build(BuildContext context) {
-    // A failed load is cached by the image cache keyed by path: creating the
-    // Image at all would pin the placeholder forever, even after the cover
-    // file has been re-downloaded to the same path. Render the fallback
-    // instead; the widget rebuilds (and finds the file) once the library
-    // notifies about the recovered artwork path.
-    if (!File(path).existsSync()) {
-      return fallback ?? const SizedBox.shrink();
+    return _ArtworkImageLoader(widget: this);
+  }
+}
+
+class _ArtworkImageLoader extends StatefulWidget {
+  const _ArtworkImageLoader({required this.widget});
+
+  final ArtworkImage widget;
+
+  @override
+  State<_ArtworkImageLoader> createState() => _ArtworkImageLoaderState();
+}
+
+class _ArtworkImageLoaderState extends State<_ArtworkImageLoader> {
+  ArtworkFileAvailability? _availability;
+  String? _listenedPath;
+  bool? _exists;
+  int _checkGeneration = 0;
+
+  ArtworkImage get _artwork => widget.widget;
+
+  @override
+  void initState() {
+    super.initState();
+    _attachAvailability();
+    _checkAvailability();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ArtworkImageLoader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final ArtworkImage oldArtwork = oldWidget.widget;
+    final ArtworkFileAvailability oldAvailability =
+        oldArtwork.availability ?? ArtworkFileAvailability.instance;
+    final ArtworkFileAvailability newAvailability =
+        _artwork.availability ?? ArtworkFileAvailability.instance;
+    if (!identical(oldAvailability, newAvailability) ||
+        oldArtwork.path != _artwork.path) {
+      _detachAvailability();
+      _attachAvailability();
+      _exists = null;
+      _checkAvailability();
+    }
+  }
+
+  void _attachAvailability() {
+    final ArtworkFileAvailability availability =
+        _artwork.availability ?? ArtworkFileAvailability.instance;
+    _availability = availability;
+    _listenedPath = _artwork.path;
+    availability.addPathListener(_listenedPath!, _onAvailabilityChanged);
+  }
+
+  void _detachAvailability() {
+    final ArtworkFileAvailability? availability = _availability;
+    final String? listenedPath = _listenedPath;
+    if (availability != null && listenedPath != null) {
+      availability.removePathListener(listenedPath, _onAvailabilityChanged);
+    }
+    _availability = null;
+    _listenedPath = null;
+  }
+
+  void _onAvailabilityChanged() {
+    if (mounted) _checkAvailability();
+  }
+
+  void _checkAvailability() {
+    final ArtworkFileAvailability? availability = _availability;
+    if (availability == null) return;
+    final String path = _artwork.path;
+    final int generation = ++_checkGeneration;
+    availability.exists(path).then((bool exists) {
+      if (!mounted || generation != _checkGeneration || path != _artwork.path) {
+        return;
+      }
+      setState(() => _exists = exists);
+    });
+  }
+
+  @override
+  void dispose() {
+    _detachAvailability();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Do not construct Image.file until the asynchronous availability check
+    // succeeds. This avoids pinning a failed FileImage in Flutter's image cache
+    // while keeping all filesystem work off the UI build path.
+    if (_exists != true) {
+      return _artwork.fallback ?? const SizedBox.shrink();
     }
     final double ratio = MediaQuery.devicePixelRatioOf(context);
     // A degenerate constraint (an unbounded or zero-sized box) must not produce
     // cacheWidth: 0, which throws. Fall back to full-resolution decoding.
-    final int? cacheWidth = size.width.isFinite && size.width > 0
-        ? (size.width * ratio).round()
+    final int? cacheWidth =
+        _artwork.size.width.isFinite && _artwork.size.width > 0
+        ? (_artwork.size.width * ratio).round()
         : null;
-    final int? cacheHeight = size.height.isFinite && size.height > 0
-        ? (size.height * ratio).round()
+    final int? cacheHeight =
+        _artwork.size.height.isFinite && _artwork.size.height > 0
+        ? (_artwork.size.height * ratio).round()
         : null;
 
     return Image.file(
-      File(path),
+      File(_artwork.path),
       gaplessPlayback: true,
-      fit: fit,
+      fit: _artwork.fit,
       cacheWidth: cacheWidth,
       cacheHeight: cacheHeight,
       // The decode happens off the raster thread, so a fade would show a blank
       // box first. Artwork is small enough at these sizes to appear at once.
       errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
-          fallback ?? const SizedBox.shrink(),
+          _artwork.fallback ?? const SizedBox.shrink(),
     );
   }
 }

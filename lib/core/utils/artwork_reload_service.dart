@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import 'artwork_cache_manager.dart';
+import 'artwork_file_availability.dart';
 import 'catalog_service.dart';
 
 typedef LibraryTracksReader = Future<List<Track>> Function();
@@ -31,16 +32,19 @@ class ArtworkReloadService {
     required LibraryTracksReader readTracks,
     required MissingArtworkSaver saveArtwork,
     ArtworkCacheManager? cacheManager,
+    ArtworkFileAvailability? fileAvailability,
     Future<String?> Function(CatalogTrack track)? fetchArtwork,
     this.maxConcurrent = 4,
   }) : _readTracks = readTracks,
        _saveArtwork = saveArtwork,
        _cacheManager = cacheManager ?? ArtworkCacheManager.instance,
+       _fileAvailability = fileAvailability ?? ArtworkFileAvailability.instance,
        _fetchArtwork = fetchArtwork ?? CatalogService.cacheArtwork;
 
   final LibraryTracksReader _readTracks;
   final MissingArtworkSaver _saveArtwork;
   final ArtworkCacheManager _cacheManager;
+  final ArtworkFileAvailability _fileAvailability;
   final Future<String?> Function(CatalogTrack track) _fetchArtwork;
   final int maxConcurrent;
 
@@ -67,8 +71,7 @@ class ArtworkReloadService {
   void schedule({String reason = 'manual'}) {
     if (_pending) return;
     final DateTime now = DateTime.now();
-    if (reason != 'manual' &&
-        now.difference(_lastCompletedAt) < _minInterval) {
+    if (reason != 'manual' && now.difference(_lastCompletedAt) < _minInterval) {
       return;
     }
     _pending = true;
@@ -137,12 +140,12 @@ class ArtworkReloadService {
             track.catalogId!,
           );
           if (cached != null) {
-            await _saveArtwork(track, cached);
+            await _saveRecoveredArtwork(track, cached);
             continue;
           }
           final String? fetched = await _fetchArtwork(_asCatalogTrack(track));
           if (fetched != null) {
-            await _saveArtwork(track, fetched);
+            await _saveRecoveredArtwork(track, fetched);
           }
         } catch (_) {
           // One failed cover must never abort the pass.
@@ -154,6 +157,13 @@ class ArtworkReloadService {
     await Future.wait(<Future<void>>[
       for (int i = 0; i < workers; i += 1) worker(),
     ]);
+  }
+
+  Future<void> _saveRecoveredArtwork(Track track, String path) async {
+    await _saveArtwork(track, path);
+    // The path is often deterministic and unchanged. Invalidate its previous
+    // missing result so mounted ArtworkImage widgets perform one fresh check.
+    _fileAvailability.invalidate(path);
   }
 
   CatalogTrack _asCatalogTrack(Track track) {

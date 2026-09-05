@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:resonanse/core/utils/artwork_cache_manager.dart';
+import 'package:resonanse/core/utils/artwork_file_availability.dart';
 import 'package:resonanse/core/utils/artwork_reload_service.dart';
 import 'package:resonanse/features/library/models/track.dart';
 
@@ -116,7 +117,10 @@ void main() {
       await service.runForTesting();
 
       expect(fetched, hasLength(3));
-      expect(saved.map((Track t) => t.id), unorderedEquals(<String>['sc-1', 'sc-3']));
+      expect(
+        saved.map((Track t) => t.id),
+        unorderedEquals(<String>['sc-1', 'sc-3']),
+      );
     });
 
     test('ignores local-only tracks without a catalog id', () async {
@@ -199,5 +203,32 @@ void main() {
         expect(runs, 3);
       },
     );
+
+    test('notifies same-path artwork availability after a recovery', () async {
+      final String recoveredPath = '${temp.path}/same-path.jpg';
+      var available = false;
+      final ArtworkFileAvailability availability = ArtworkFileAvailability(
+        fileExists: (_) async => available,
+      );
+      await availability.exists(recoveredPath);
+
+      final ArtworkReloadService service = ArtworkReloadService(
+        readTracks: () async => <Track>[
+          _catalogTrack(id: 'same-path', artworkPath: recoveredPath),
+        ],
+        saveArtwork: (Track track, String path) async {},
+        cacheManager: cacheManager,
+        fileAvailability: availability,
+        fetchArtwork: (_) async {
+          available = true;
+          return recoveredPath;
+        },
+      );
+
+      await service.runForTesting();
+
+      expect(availability.lastInvalidatedPath, recoveredPath);
+      expect(await availability.exists(recoveredPath), isTrue);
+    });
   });
 }

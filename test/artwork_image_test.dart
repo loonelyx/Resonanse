@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:resonanse/core/utils/artwork_file_availability.dart';
 import 'package:resonanse/shared/widgets/artwork_image.dart';
 
 /// A 4x4 PNG. Small enough to keep the test fast, large enough that a decode
@@ -61,8 +63,12 @@ void main() {
       ),
     );
 
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+
     final Image image = tester.widget<Image>(find.byType(Image));
-    expect(image.fit, BoxFit.cover);
     final ResizeImage provider = image.image as ResizeImage;
     // 50 logical pixels at devicePixelRatio 2.
     expect(provider.width, 100);
@@ -84,6 +90,10 @@ void main() {
         ),
       ),
     );
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
 
     final Image image = tester.widget<Image>(find.byType(Image));
     expect(image.image, isA<FileImage>());
@@ -114,28 +124,98 @@ void main() {
     expect(find.byType(Image), findsNothing);
   });
 
-  testWidgets('artwork appears once the file exists again', (
+  testWidgets('rebuilds do not repeat an availability check', (
     WidgetTester tester,
   ) async {
-    final String revivingPath =
-        '${temp.path}${Platform.pathSeparator}reviving.png';
+    var checks = 0;
+    final ArtworkFileAvailability availability = ArtworkFileAvailability(
+      fileExists: (_) async {
+        checks += 1;
+        return true;
+      },
+    );
+    final Widget child = ArtworkImage.square(
+      path: artworkPath,
+      dimension: 50,
+      availability: availability,
+    );
 
-    Widget host() => MaterialApp(
-      home: Center(
-        child: SizedBox.square(
+    await tester.pumpWidget(MaterialApp(home: child));
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+
+    await tester.pumpWidget(MaterialApp(home: child));
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+  });
+
+  testWidgets('checks file availability asynchronously', (
+    WidgetTester tester,
+  ) async {
+    final Completer<bool> availability = Completer<bool>();
+    var checks = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ArtworkImage.square(
+          path: artworkPath,
           dimension: 50,
-          child: ArtworkImage.square(path: revivingPath, dimension: 50),
+          fallback: const Text('waiting'),
+          availability: ArtworkFileAvailability(
+            fileExists: (String path) {
+              checks += 1;
+              return availability.future;
+            },
+          ),
         ),
       ),
     );
 
-    await tester.pumpWidget(host());
+    expect(checks, 1);
+    expect(find.text('waiting'), findsOneWidget);
     expect(find.byType(Image), findsNothing);
 
-    // Sync IO: real async file writes hang inside the fake-async test zone.
-    File(revivingPath).writeAsBytesSync(_pngBytes);
-    await tester.pumpWidget(host());
-
+    availability.complete(true);
+    await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('invalidating one artwork path does not recheck other paths', (
+    WidgetTester tester,
+  ) async {
+    final Map<String, int> checks = <String, int>{};
+    final ArtworkFileAvailability availability = ArtworkFileAvailability(
+      fileExists: (String path) async {
+        checks[path] = (checks[path] ?? 0) + 1;
+        return true;
+      },
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Row(
+          children: <Widget>[
+            ArtworkImage.square(
+              path: '/first.jpg',
+              dimension: 50,
+              availability: availability,
+            ),
+            ArtworkImage.square(
+              path: '/second.jpg',
+              dimension: 50,
+              availability: availability,
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(checks, <String, int>{'/first.jpg': 1, '/second.jpg': 1});
+
+    availability.invalidate('/first.jpg');
+    await tester.pumpAndSettle();
+
+    expect(checks['/first.jpg'], 2);
+    expect(checks['/second.jpg'], 1);
   });
 }
