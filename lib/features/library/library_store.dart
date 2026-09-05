@@ -174,23 +174,29 @@ class SqliteLibraryStore implements LibraryStore {
       whereArgs: <Object?>[accountId],
       orderBy: 'position ASC',
     );
+    final List<Map<String, Object?>> playlistTrackRows = await db.query(
+      'library_playlist_tracks',
+      columns: <String>['playlist_id', 'track_id'],
+      where: 'account_id = ?',
+      whereArgs: <Object?>[accountId],
+      orderBy: 'playlist_id ASC, position ASC',
+    );
+    final Map<String, List<String>> trackIdsByPlaylist =
+        <String, List<String>>{};
+    for (final Map<String, Object?> row in playlistTrackRows) {
+      final String playlistId = row['playlist_id']! as String;
+      (trackIdsByPlaylist[playlistId] ??= <String>[]).add(
+        row['track_id']! as String,
+      );
+    }
     final List<Playlist> playlists = <Playlist>[];
     for (final Map<String, Object?> row in playlistRows) {
       final String playlistId = row['playlist_id']! as String;
-      final List<Map<String, Object?>> trackIdRows = await db.query(
-        'library_playlist_tracks',
-        columns: <String>['track_id'],
-        where: 'account_id = ? AND playlist_id = ?',
-        whereArgs: <Object?>[accountId, playlistId],
-        orderBy: 'position ASC',
-      );
       playlists.add(
         Playlist(
           id: playlistId,
           name: row['name']! as String,
-          trackIds: trackIdRows
-              .map((Map<String, Object?> item) => item['track_id']! as String)
-              .toList(),
+          trackIds: trackIdsByPlaylist[playlistId] ?? const <String>[],
           coverPath: row['cover_path'] as String?,
           createdAt: DateTime.fromMillisecondsSinceEpoch(
             row['created_at_ms']! as int,
