@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -65,7 +66,8 @@ class ShaderBackgroundPalette {
 /// hidden layer still ran a ~2000-op fragment program per pixel on every frame.
 /// One instance driven through this controller halves that for free and
 /// removes the seam between onboarding and Home.
-class ShaderBackgroundController extends ValueNotifier<ShaderBackgroundPalette> {
+class ShaderBackgroundController
+    extends ValueNotifier<ShaderBackgroundPalette> {
   ShaderBackgroundController() : super(ShaderBackgroundPalette.neutral);
 
   /// Returns to the neutral palette. Called when the publisher goes away
@@ -116,9 +118,8 @@ class DefaultShaderBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ShaderBackgroundController? controller = ShaderBackgroundScope.maybeOf(
-      context,
-    );
+    final ShaderBackgroundController? controller =
+        ShaderBackgroundScope.maybeOf(context);
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -161,6 +162,14 @@ class DefaultShaderBackground extends StatelessWidget {
 /// no per-track recoloring work.
 const Color kShaderFallbackColor = Color(0xFF141414);
 
+/// Fraction of the screen resolution the wave field is rendered at before the
+/// full-resolution finishing pass upsamples it (see [ShaderBackground]).
+///
+/// 1/3 divides the fragment work of the ~2000-operation field by nine. The
+/// field is a slow blurred gradient, so the bilinear upsample is not visible;
+/// grain, vignette and tone still run per screen pixel in background_post.frag.
+const double kDefaultShaderResolutionScale = 1 / 3;
+
 /// Отрисовывает фрагментный шейдер фона.
 /// Цвета передаются уже интерполированными — родитель управляет всей плавностью,
 /// чтобы логотип и фон никогда не расходились.
@@ -173,6 +182,7 @@ class ShaderBackground extends StatefulWidget {
     this.secondaryInfluence = 0,
     this.tertiaryInfluence = 0,
     this.lowPerformanceMode = false,
+    this.resolutionScale = kDefaultShaderResolutionScale,
     super.key,
   });
 
@@ -184,13 +194,68 @@ class ShaderBackground extends StatefulWidget {
   final double tertiaryInfluence;
   final bool lowPerformanceMode;
 
+  /// Resolution of the offscreen wave-field texture relative to the widget.
+  /// `1` renders the original single full-resolution pass directly.
+  final double resolutionScale;
+
+  /// Number of shader paints so far. Only maintained in debug/test builds.
+  @visibleForTesting
+  static int debugPaintCount = 0;
+
+  /// Size of the last offscreen texture, or null when the last paint used the
+  /// direct single-pass path. Only maintained in debug/test builds.
+  @visibleForTesting
+  static Size? debugLastOffscreenTextureSize;
+
+  /// Pixel size of the offscreen texture for a widget of [size] at [scale].
+  ///
+  /// Rounded up so the upsampled texture always covers the last column/row,
+  /// and never smaller than one pixel for degenerate layouts.
+  static Size offscreenTextureSize(Size size, double scale) {
+    final double clamped = scale.clamp(0.05, 1.0);
+    return Size(
+      math.max(1, (size.width * clamped).ceil()).toDouble(),
+      math.max(1, (size.height * clamped).ceil()).toDouble(),
+    );
+  }
+
   @override
   State<ShaderBackground> createState() => _ShaderBackgroundState();
+}
+
+/// GPU resources of the most recent offscreen frame.
+///
+/// Owned by the widget state rather than the painter: a new painter delegate
+/// is created on every palette change, and Impeller must be allowed to finish
+/// rasterising the frame that references the texture before it is released.
+/// Disposing the previous frame's picture/image when the next one is recorded
+/// is the same discipline the framework uses for its own snapshot rasters.
+class _OffscreenFrame {
+  ui.Picture? picture;
+  ui.Image? image;
+
+  /// Set when the offscreen path threw; the painter then stays on the direct
+  /// single-pass path for the rest of this widget's life.
+  bool unavailable = false;
+
+  // One Paint per pass instead of one per frame: a Paint is a mutable handle
+  // and the only field these set is the shader.
+  final Paint fieldPaint = Paint();
+  final Paint postPaint = Paint();
+
+  void release() {
+    image?.dispose();
+    image = null;
+    picture?.dispose();
+    picture = null;
+  }
 }
 
 class _ShaderBackgroundState extends State<ShaderBackground>
     with SingleTickerProviderStateMixin {
   ui.FragmentShader? _shader;
+  ui.FragmentShader? _postShader;
+  final _OffscreenFrame _offscreen = _OffscreenFrame();
   bool _shaderLoadStarted = false;
   bool _effectsDisabled = false;
   late final Ticker _ticker;
@@ -271,15 +336,34 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   Future<void> _loadShader() async {
     _shaderLoadStarted = true;
+    ui.FragmentShader? postShader;
+    try {
+      // The finishing pass is optional: without it the field program simply
+      // runs the original single full-resolution pass (uInlinePost = 1).
+      final ui.FragmentProgram postProgram = await ui.FragmentProgram.fromAsset(
+        'shaders/background_post.frag',
+      );
+      postShader = postProgram.fragmentShader();
+    } catch (error) {
+      assert(() {
+        debugPrint('[ShaderBackground] post program unavailable: $error');
+        return true;
+      }());
+    }
     try {
       final ui.FragmentProgram program = await ui.FragmentProgram.fromAsset(
         'shaders/background.frag',
       );
-      if (!mounted) return;
+      if (!mounted) {
+        postShader?.dispose();
+        return;
+      }
       setState(() {
         _shader = program.fragmentShader();
+        _postShader = postShader;
       });
     } catch (error) {
+      postShader?.dispose();
       // A missing or unsupported shader program must not take the app down:
       // the background simply stays a solid fill.
       assert(() {
@@ -293,6 +377,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   void dispose() {
     _ticker.dispose();
     _frame.dispose();
+    _offscreen.release();
+    _shader?.dispose();
+    _postShader?.dispose();
     super.dispose();
   }
 
@@ -312,6 +399,8 @@ class _ShaderBackgroundState extends State<ShaderBackground>
         painter: _ShaderPainter(
           repaint: _frame,
           shader: _shader!,
+          postShader: _postShader,
+          offscreen: _offscreen,
           elapsed: () => _elapsed,
           color1: widget.color1,
           color2: widget.color2,
@@ -320,6 +409,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
           secondaryInfluence: widget.secondaryInfluence,
           tertiaryInfluence: widget.tertiaryInfluence,
           quality: widget.lowPerformanceMode ? 0 : 1,
+          resolutionScale: widget.resolutionScale,
         ),
         child: const SizedBox.expand(),
       ),
@@ -331,6 +421,8 @@ class _ShaderPainter extends CustomPainter {
   _ShaderPainter({
     required Listenable repaint,
     required this.shader,
+    required this.postShader,
+    required this.offscreen,
     required this.elapsed,
     required this.color1,
     required this.color2,
@@ -339,9 +431,17 @@ class _ShaderPainter extends CustomPainter {
     required this.secondaryInfluence,
     required this.tertiaryInfluence,
     required this.quality,
+    required this.resolutionScale,
   }) : super(repaint: repaint);
 
+  /// The wave field (background.frag).
   final ui.FragmentShader shader;
+
+  /// Grain, vignette and tone at screen resolution (background_post.frag).
+  /// Null when the program is unavailable; the field then finishes inline.
+  final ui.FragmentShader? postShader;
+  final _OffscreenFrame offscreen;
+
   // Read at paint time rather than captured: the ticker advances the clock
   // without rebuilding this delegate.
   final Duration Function() elapsed;
@@ -352,9 +452,84 @@ class _ShaderPainter extends CustomPainter {
   final double secondaryInfluence;
   final double tertiaryInfluence;
   final double quality;
+  final double resolutionScale;
 
   @override
   void paint(Canvas canvas, Size size) {
+    assert(() {
+      ShaderBackground.debugPaintCount++;
+      return true;
+    }());
+    final double time = elapsed().inMilliseconds / 1000.0;
+    final bool useOffscreen =
+        postShader != null && resolutionScale < 0.999 && !offscreen.unavailable;
+    if (!useOffscreen) {
+      _paintDirect(canvas, size, time);
+      return;
+    }
+
+    final Size texture = ShaderBackground.offscreenTextureSize(
+      size,
+      resolutionScale,
+    );
+    try {
+      // 1. The field at reduced resolution, into a GPU-resident texture. No
+      //    CPU readback: toImageSync rasterises on the raster thread.
+      _setFieldUniforms(texture, time, inlinePost: false);
+      // The previous frame's picture/image have been handed to the engine by
+      // now; releasing them here bounds GPU memory to one texture per frame.
+      offscreen.release();
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final Rect textureRect = Offset.zero & texture;
+      Canvas(
+        recorder,
+        textureRect,
+      ).drawRect(textureRect, offscreen.fieldPaint..shader = shader);
+      final ui.Picture picture = recorder.endRecording();
+      final ui.Image image = picture.toImageSync(
+        texture.width.toInt(),
+        texture.height.toInt(),
+      );
+      offscreen.picture = picture;
+      offscreen.image = image;
+
+      // 2. Bilinear upsample plus grain/vignette/tone per screen pixel.
+      final ui.FragmentShader post = postShader!;
+      post.setFloat(0, size.width); // uSize.x
+      post.setFloat(1, size.height); // uSize.y
+      post.setFloat(2, time); // uTime
+      post.setFloat(3, quality); // uQuality
+      post.setImageSampler(0, image, filterQuality: FilterQuality.low);
+      canvas.drawRect(Offset.zero & size, offscreen.postPaint..shader = post);
+      assert(() {
+        ShaderBackground.debugLastOffscreenTextureSize = texture;
+        return true;
+      }());
+    } catch (error) {
+      // An offscreen surface the platform cannot provide must not cost the
+      // background: fall back to the original single pass for good.
+      offscreen.unavailable = true;
+      offscreen.release();
+      assert(() {
+        debugPrint('[ShaderBackground] offscreen pass unavailable: $error');
+        return true;
+      }());
+      _paintDirect(canvas, size, time);
+    }
+  }
+
+  /// The original rendering: one full-resolution pass that also applies
+  /// grain, vignette and tone (uInlinePost = 1).
+  void _paintDirect(Canvas canvas, Size size, double time) {
+    _setFieldUniforms(size, time, inlinePost: true);
+    canvas.drawRect(Offset.zero & size, offscreen.fieldPaint..shader = shader);
+    assert(() {
+      ShaderBackground.debugLastOffscreenTextureSize = null;
+      return true;
+    }());
+  }
+
+  void _setFieldUniforms(Size size, double time, {required bool inlinePost}) {
     // Uniforms in GLSL order:
     // uniform vec2 uSize;        -> index 0
     // uniform float uTime;       -> index 1
@@ -365,10 +540,11 @@ class _ShaderPainter extends CustomPainter {
     // uniform float uQuality;
     // uniform float uSecondaryInfluence;
     // uniform float uTertiaryInfluence;
+    // uniform float uInlinePost;
 
     shader.setFloat(0, size.width); // uSize.x
     shader.setFloat(1, size.height); // uSize.y
-    shader.setFloat(2, elapsed().inMilliseconds / 1000.0); // uTime
+    shader.setFloat(2, time); // uTime
 
     shader.setFloat(3, color1.r); // uColor1.r
     shader.setFloat(4, color1.g); // uColor1.g
@@ -386,14 +562,8 @@ class _ShaderPainter extends CustomPainter {
     shader.setFloat(13, quality); // uQuality
     shader.setFloat(14, secondaryInfluence); // uSecondaryInfluence
     shader.setFloat(15, tertiaryInfluence); // uTertiaryInfluence
-
-    // One Paint per painter instead of one per frame: a Paint is a mutable
-    // handle, and the only field this painter sets is the shader.
-    final Paint paint = _paint..shader = shader;
-    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
+    shader.setFloat(16, inlinePost ? 1 : 0); // uInlinePost
   }
-
-  final Paint _paint = Paint();
 
   @override
   bool shouldRepaint(_ShaderPainter oldDelegate) {
@@ -405,6 +575,8 @@ class _ShaderPainter extends CustomPainter {
         oldDelegate.colorMix != colorMix ||
         oldDelegate.secondaryInfluence != secondaryInfluence ||
         oldDelegate.tertiaryInfluence != tertiaryInfluence ||
-        oldDelegate.quality != quality;
+        oldDelegate.quality != quality ||
+        oldDelegate.resolutionScale != resolutionScale ||
+        oldDelegate.postShader != postShader;
   }
 }

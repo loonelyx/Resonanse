@@ -50,6 +50,7 @@ flutter:
     - assets/icon/rooms_empty_logo.png
   shaders:
     - shaders/background.frag
+    - shaders/background_post.frag
   fonts:
     - family: Inter
       fonts:

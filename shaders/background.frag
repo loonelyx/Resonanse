@@ -12,6 +12,11 @@ uniform float uColorMix;
 uniform float uQuality;
 uniform float uSecondaryInfluence;
 uniform float uTertiaryInfluence;
+// 1.0: finish the image here (grain, vignette, tone) — the single-pass path.
+// 0.0: this program renders only the slow colour field into a reduced-size
+// texture and shaders/background_post.frag applies grain/vignette/tone at the
+// panel's full resolution, so the per-pixel film grain never gets upscaled.
+uniform float uInlinePost;
 
 out vec4 fragColor;
 
@@ -170,19 +175,23 @@ void main() {
     );
     col += waveHighlight * wave1 * radialGradient * 0.25;
 
-    // Тонкий film grain
-    float grain = uQuality > 0.5
-        ? (hash(fragCoord + vec2(t * 10.0)) - 0.5) * 0.012
-        : 0.0;
-    col += grain;
+    if (uInlinePost > 0.5) {
+        // Тонкий film grain
+        float grain = uQuality > 0.5
+            ? (hash(fragCoord + vec2(t * 10.0)) - 0.5) * 0.012
+            : 0.0;
+        col += grain;
 
-    // Мягкая виньетка
-    float vignette = smoothstep(1.5, 0.2, dist);
-    col *= mix(0.65, 1.0, vignette);
+        // Мягкая виньетка
+        float vignette = smoothstep(1.5, 0.2, dist);
+        col *= mix(0.65, 1.0, vignette);
 
-    // Легкое повышение контраста. Ограничение перед pow защищает от NaN на
-    // отдельных GPU, если цветовой шум дал едва отрицательный канал.
-    col = pow(clamp(col, vec3(0.0), vec3(1.0)), vec3(0.88));
+        // Легкое повышение контраста. Ограничение перед pow защищает от NaN на
+        // отдельных GPU, если цветовой шум дал едва отрицательный канал.
+        col = pow(clamp(col, vec3(0.0), vec3(1.0)), vec3(0.88));
+    }
+    // Otherwise the same three steps run in background_post.frag, in the same
+    // order, on the full-resolution screen after this field is upsampled.
 
     fragColor = vec4(col, 1.0);
 }
