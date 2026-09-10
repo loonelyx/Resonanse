@@ -665,32 +665,41 @@ class CatalogService {
     return CatalogSearchPage(tracks: tracks, nextOffset: nextOffset);
   }
 
+  /// Where covers come from, in order: the disk cache, then SoundCloud's CDN
+  /// through the (possibly proxied) artwork client, then the server relay.
+  ///
+  /// Direct first mirrors the playback model — the device talks to SoundCloud
+  /// while it can, the server steps in when it cannot — and keeps every cover
+  /// off the server's egress on normal networks. A *transient* direct failure
+  /// (DNS, timeout, reset: the CDN is unreachable here) flips the order to
+  /// relay-first for [directArtworkBackoff], so a blocked network does not pay
+  /// the CDN timeout on every cover before the relay is tried.
   static Future<String?> cacheArtwork(CatalogTrack track) async {
     final List<Uri> candidates = SoundCloudClient.artworkDownloadUris(
       track.artworkUrl,
     );
     if (candidates.isEmpty && !isServerConnected) return null;
     try {
-      final ArtworkCacheManager cache = ArtworkCacheManager.instance;
+      final ArtworkCacheManager cache = _artworkCache;
       final String? existing = await cache.findCatalogArtwork(track.id);
       if (existing != null) return existing;
 
-      // Relay-first: with a connected server, download through
-      // /catalog/artwork (authenticated by the API client) so covers still
-      // arrive when SoundCloud's CDN is unreachable from this device.
-      if (isServerConnected) {
-        final Uint8List? relayed = await _downloadArtworkViaServer(
-          track.artworkUrl,
-        );
-        if (relayed != null && relayed.isNotEmpty) {
-          return cache.storeCatalogArtwork(track.id, relayed);
+      final bool relayAvailable =
+          isServerConnected &&
+          CatalogArtworkUris.relayPath(track.artworkUrl) != null;
+      final bool cdnBackedOff = _directArtworkBackedOff;
+      Uint8List? bytes;
+      if (relayAvailable && cdnBackedOff) {
+        bytes = await _downloadArtworkViaServer(track.artworkUrl);
+      }
+      if (bytes == null && !(cdnBackedOff && relayAvailable)) {
+        for (final Uri uri in candidates) {
+          bytes = await _downloadArtwork(_artworkHttpClient, uri);
+          if (bytes != null) break;
         }
       }
-
-      Uint8List? bytes;
-      for (final Uri uri in candidates) {
-        bytes = await _downloadArtwork(_artworkHttpClient, uri);
-        if (bytes != null) break;
+      if (bytes == null && relayAvailable && !cdnBackedOff) {
+        bytes = await _downloadArtworkViaServer(track.artworkUrl);
       }
       if (bytes == null || bytes.isEmpty) return null;
       return cache.storeCatalogArtwork(track.id, bytes);
@@ -699,12 +708,52 @@ class CatalogService {
     }
   }
 
+  /// How long, after a transient direct failure, covers are requested from the
+  /// server relay before the CDN is tried again.
+  static const Duration directArtworkBackoff = Duration(seconds: 60);
+
+  static DateTime? _directArtworkBackoffUntil;
+  static DateTime Function() _artworkClock = DateTime.now;
+  static ArtworkCacheManager? _artworkCacheOverride;
+
+  static ArtworkCacheManager get _artworkCache =>
+      _artworkCacheOverride ?? ArtworkCacheManager.instance;
+
+  static bool get _directArtworkBackedOff {
+    final DateTime? until = _directArtworkBackoffUntil;
+    return until != null && _artworkClock().isBefore(until);
+  }
+
+  @visibleForTesting
+  static set artworkCacheForTesting(ArtworkCacheManager? cache) {
+    _artworkCacheOverride = cache;
+  }
+
+  @visibleForTesting
+  static void setArtworkClockForTesting(DateTime Function() clock) {
+    _artworkClock = clock;
+  }
+
+  @visibleForTesting
+  static void resetArtworkTransportForTesting() {
+    _directArtworkBackoffUntil = null;
+    _artworkClock = DateTime.now;
+  }
+
+  /// Replaces the authenticated relay download in tests.
+  @visibleForTesting
+  static Future<Uint8List?> Function(String? artworkUrl)?
+  debugArtworkRelayHandler;
+
   /// Fetches an artwork through the server relay using the authenticated API
   /// client (client/protocol headers + Bearer), something Image.network and
   /// the plain http client cannot provide.
   static Future<Uint8List?> _downloadArtworkViaServer(
     String? artworkUrl,
   ) async {
+    final Future<Uint8List?> Function(String?)? testHandler =
+        debugArtworkRelayHandler;
+    if (testHandler != null) return testHandler(artworkUrl);
     final String? relay = CatalogArtworkUris.relayPath(artworkUrl);
     if (relay == null) return null;
     try {
@@ -743,6 +792,9 @@ class CatalogService {
         }
       }
     }
+    // Two transport failures in a row: the CDN is not reachable from here
+    // right now. Send the next covers to the relay first.
+    _directArtworkBackoffUntil = _artworkClock().add(directArtworkBackoff);
     debugLog(() => '[CatalogService] artwork download failed: $lastError');
     return null;
   }

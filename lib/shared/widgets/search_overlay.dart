@@ -8,8 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/constants.dart';
 import '../../core/audio/audio_player_service.dart';
-import '../../core/network/proxy_aware_network_image.dart';
-import '../../core/utils/artwork_cache_manager.dart';
+import '../../core/utils/catalog_artwork_image.dart';
 import '../../core/utils/catalog_service.dart';
 import '../../core/utils/performance_mode_service.dart';
 import '../../core/utils/track_metadata_parser.dart';
@@ -1339,120 +1338,38 @@ class _ArtworkFallbackIcon extends StatelessWidget {
   }
 }
 
-/// Prevents persistence work from being started repeatedly during rebuilds.
-/// A new artwork identity is allowed to start a new attempt.
-@visibleForTesting
-class ArtworkPersistenceGate {
-  String? _startedIdentity;
-
-  bool tryStart(String identity) {
-    final String normalized = identity.trim();
-    if (normalized.isEmpty || normalized == _startedIdentity) return false;
-    _startedIdentity = normalized;
-    return true;
-  }
-}
-
-/// Search-result thumbnail that never re-downloads an artwork the app has
-/// already seen.
+/// Search-result thumbnail.
 ///
-/// The first appearance uses the in-memory image cache exactly like the old
-/// `Image.network` (decode capped at [decodeExtent] physical pixels). In the
-/// background the cover is persisted through the shared artwork disk cache,
-/// so a later search for the same track — or the same session reopened — shows
-/// the cover instantly and keeps working with no network at all.
-class _CatalogArtworkThumb extends StatefulWidget {
+/// One fetch per cover: [CatalogArtworkImage] resolves the cover through the
+/// shared disk cache (CDN through the artwork client — proxied when configured
+/// — or the server relay) and decodes what landed on disk, capped at
+/// [decodeExtent] physical pixels. A later search for the same track, or the
+/// same session reopened, shows the cover instantly and with no network.
+class _CatalogArtworkThumb extends StatelessWidget {
   const _CatalogArtworkThumb({required this.track, required this.decodeExtent});
 
   final CatalogTrack track;
   final int decodeExtent;
 
   @override
-  State<_CatalogArtworkThumb> createState() => _CatalogArtworkThumbState();
-}
-
-class _CatalogArtworkThumbState extends State<_CatalogArtworkThumb> {
-  String? _diskPath;
-  final ArtworkPersistenceGate _persistenceGate = ArtworkPersistenceGate();
-
-  @override
-  void initState() {
-    super.initState();
-    _hydrateFromDisk();
-    _schedulePersistence();
-  }
-
-  @override
-  void didUpdateWidget(covariant _CatalogArtworkThumb oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.track.id != widget.track.id ||
-        oldWidget.track.artworkUrl != widget.track.artworkUrl) {
-      _diskPath = null;
-      _hydrateFromDisk();
-      _schedulePersistence();
-    }
-  }
-
-  Future<void> _hydrateFromDisk() async {
-    final String? path = await ArtworkCacheManager.instance.findCatalogArtwork(
-      widget.track.id,
-    );
-    if (!mounted || path == null || path == _diskPath) return;
-    setState(() => _diskPath = path);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final String? diskPath = _diskPath;
-    if (diskPath != null) {
-      return Image.file(
-        File(diskPath),
-        fit: BoxFit.cover,
-        width: 43,
-        height: 43,
-        cacheWidth: widget.decodeExtent,
-        cacheHeight: widget.decodeExtent,
-        gaplessPlayback: true,
-        errorBuilder: (BuildContext context, Object error, StackTrace? stack) =>
-            _buildNetwork(),
-      );
-    }
-    return _buildNetwork();
-  }
-
-  Widget _buildNetwork() {
-    final String? artworkUrl = widget.track.artworkUrl;
-    if (artworkUrl == null) return const _ArtworkFallbackIcon();
+    if (track.artworkUrl == null) return const _ArtworkFallbackIcon();
     return Image(
       image: ResizeImage(
-        ProxyAwareNetworkImage(artworkUrl),
-        width: widget.decodeExtent,
-        height: widget.decodeExtent,
+        CatalogArtworkImage(track),
+        width: decodeExtent,
+        height: decodeExtent,
         policy: ResizeImagePolicy.exact,
       ),
       fit: BoxFit.cover,
-      // Decode is capped by ResizeImage above (the artwork factory may be
-      // proxied, so Image.network's convenience cap cannot be used).
+      width: 43,
+      height: 43,
+      gaplessPlayback: true,
+      // A failed load is evicted from the image cache, so the next rebuild of
+      // this row (scrolling back, reopening) simply tries again.
       errorBuilder:
           (BuildContext context, Object error, StackTrace? stackTrace) =>
               const _ArtworkFallbackIcon(),
     );
-  }
-
-  void _schedulePersistence() {
-    final String identity =
-        '${widget.track.id}|${widget.track.artworkUrl ?? ''}';
-    if (!_persistenceGate.tryStart(identity)) return;
-    unawaited(_persistToDisk());
-  }
-
-  Future<void> _persistToDisk() async {
-    try {
-      await CatalogService.cacheArtwork(widget.track);
-      if (!mounted) return;
-      await _hydrateFromDisk();
-    } catch (_) {
-      // Network-path artwork stays visible; disk persistence is best-effort.
-    }
   }
 }
