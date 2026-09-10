@@ -338,7 +338,7 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _shareErrorReport() async {
-    final String report = await ErrorLogService.exportText();
+    final String report = await ErrorLogService.exportTextWithContext();
     if (!mounted) return;
     final bool? confirmed = await showDialog<bool>(
       context: context,
@@ -799,6 +799,10 @@ class _AccountSyncBannerState extends State<_AccountSyncBanner> {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: BlurredContainer(
+        // The banner is the first child of the profile column's BackdropGroup,
+        // so it must share the group's backdrop like every other panel there —
+        // otherwise it silently adds a fourth full-screen blur pass per frame.
+        grouped: true,
         sigma: UIConstants.blurSigma,
         opacity: UIConstants.blurOpacity,
         borderRadius: BorderRadius.circular(UIConstants.borderRadiusMedium),

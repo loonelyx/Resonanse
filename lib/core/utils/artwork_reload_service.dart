@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -76,12 +76,15 @@ class ArtworkReloadService {
     }
     _pending = true;
     _running = true;
-    unawaited(
-      _pass
-          .then((_) => _run())
-          .whenComplete(() => _pending = false)
-          .catchError((Object _) {}),
-    );
+    // The scheduled pass is published into _pass so a caller (and the test
+    // hook) can actually await it. Chaining without publishing left
+    // drainForTesting() awaiting an already-completed future, which made the
+    // observable state depend on how many microtasks a pass happened to take.
+    final Future<void> next = _pass
+        .then((_) => _run())
+        .whenComplete(() => _pending = false);
+    _pass = next.then<void>((_) {}, onError: (Object _) {});
+    unawaited(_pass);
   }
 
   /// Runs a pass directly and returns when it settles. Tests must never
@@ -101,14 +104,13 @@ class ArtworkReloadService {
     _running = true;
     try {
       final List<Track> tracks = await _readTracks();
-      final List<Track> missing = <Track>[];
+      final List<Track> candidates = <Track>[];
       for (final Track track in tracks) {
         final String? catalogId = track.catalogId?.trim();
         if (catalogId == null || catalogId.isEmpty) continue;
-        if (!_hasReadableArtwork(track)) {
-          missing.add(track);
-        }
+        candidates.add(track);
       }
+      final List<Track> missing = await _selectMissing(candidates);
       if (missing.isEmpty) return;
       debugPrint('[ArtworkReload] retrying ${missing.length} missing cover(s)');
       await _runWithConcurrency(missing);
@@ -120,14 +122,36 @@ class ArtworkReloadService {
     }
   }
 
-  bool _hasReadableArtwork(Track track) {
-    final String? path = track.artworkPath?.trim();
-    if (path != null && path.isNotEmpty && File(path).existsSync()) {
-      return true;
+  /// Splits the library into tracks that still need a cover.
+  ///
+  /// The check used to be `File(path).existsSync()` in a loop over the whole
+  /// library — the only synchronous filesystem call left in the app, on the UI
+  /// isolate, triggered exactly when the network came back. It goes through the
+  /// same async availability cache the artwork widgets use, so a path already
+  /// known to exist costs nothing and the rest are stat'ed off the UI thread.
+  Future<List<Track>> _selectMissing(List<Track> candidates) async {
+    final List<Track> missing = <Track>[];
+    // Bounded fan-out: a 5000-track library must not open 5000 concurrent stats.
+    const int probeBatch = 32;
+    for (int start = 0; start < candidates.length; start += probeBatch) {
+      final int end = math.min(start + probeBatch, candidates.length);
+      final List<Track> batch = candidates.sublist(start, end);
+      final List<bool> readable = await Future.wait(
+        batch.map(_hasReadableArtwork),
+      );
+      for (int i = 0; i < batch.length; i += 1) {
+        if (!readable[i]) missing.add(batch[i]);
+      }
     }
+    return missing;
+  }
+
+  Future<bool> _hasReadableArtwork(Track track) async {
+    final String? path = track.artworkPath?.trim();
+    if (path == null || path.isEmpty) return false;
     // The library row may lack the path while the disk cache already holds
     // the cover (downloaded through the search thumbnail, for example).
-    return false;
+    return _fileAvailability.exists(path);
   }
 
   Future<void> _runWithConcurrency(List<Track> tracks) async {

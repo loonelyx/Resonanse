@@ -135,7 +135,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     try {
       final library = context.read<LibraryController>();
       await library.initialize();
-      final tracks = await CatalogService.library();
+      final List<CatalogTrack> tracks = await CatalogService.library();
       if (!mounted) return;
       await library.hydrateCatalogTracks(tracks);
     } catch (_) {
@@ -145,6 +145,16 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _onColorTick(Duration elapsed) {
+    // The palette crossfade drives three ValueListenableBuilders. On a 120 Hz
+    // panel an uncapped ticker fired 120 increments per second for a transition
+    // that is visually complete in ~1.2 s — the shader behind it is already
+    // capped the same way. The cap is on the *published* frame, not on the
+    // interpolation: lerpSpeed is derived from real elapsed time, so the fade
+    // takes exactly as long as before.
+    final Duration minimumInterval = _minimumColorFrameInterval;
+    if (_lastColorTick != null && elapsed - _lastColorTick! < minimumInterval) {
+      return;
+    }
     final double elapsedSeconds = _lastColorTick == null
         ? 1 / 60
         : (elapsed - _lastColorTick!).inMicroseconds /
@@ -235,6 +245,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
   }
 
+  /// Minimum gap between published palette frames.
+  ///
+  /// Matches [ShaderBackground]'s own cap: the crossfade and the shader it feeds
+  /// are one visual effect, so throttling only one of them would be pointless.
+  Duration get _minimumColorFrameInterval =>
+      DevicePerformanceService.isLowEndDevice
+      ? const Duration(milliseconds: 33)
+      : const Duration(milliseconds: 16);
+
   Color _lerpVisibleColor(Color current, Color target, double amount) {
     final Color next = Color.lerp(current, target, amount) ?? target;
     return next.toARGB32() == target.toARGB32() ? target : next;
@@ -322,6 +341,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           final ArtworkPalette? extracted =
               await ColorExtractor.tryExtractPaletteFromImageProvider(
                 ResizeImage(FileImage(imageFile), width: 160, height: 160),
+                // Artwork files are written to content-addressed paths, so the
+                // path identifies the pixels: returning to a track that played
+                // earlier serves the palette from memory instead of re-running
+                // the k-means pass.
+                cacheKey: artworkPath,
               );
           if (extracted != null) {
             palette = extracted;
@@ -973,29 +997,24 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-                body: AnimatedOpacity(
-                  key: const ValueKey<String>('home-page-content-opacity'),
-                  opacity: _isFullPlayerOpen ? 0 : 1,
-                  duration: const Duration(milliseconds: 320),
-                  curve: Curves.easeOutCubic,
-                  child: IgnorePointer(
-                    ignoring: _isFullPlayerOpen,
-                    child: Column(
-                      children: <Widget>[
-                        Expanded(
-                          child: ScrollConfiguration(
-                            behavior: ScrollConfiguration.of(context).copyWith(
-                              physics: const BouncingScrollPhysics(),
-                              // Bounce comes from the physics; disable the Android
-                              // stretch indicator so blurred layers are not
-                              // re-rasterised during the gesture.
-                              overscroll: false,
-                            ),
-                            child: child!,
+                body: IgnorePointer(
+                  key: const ValueKey<String>('home-page-content-visibility'),
+                  ignoring: _isFullPlayerOpen,
+                  child: Column(
+                    children: <Widget>[
+                      Expanded(
+                        child: ScrollConfiguration(
+                          behavior: ScrollConfiguration.of(context).copyWith(
+                            physics: const BouncingScrollPhysics(),
+                            // Bounce comes from the physics; disable the Android
+                            // stretch indicator so blurred layers are not
+                            // re-rasterised during the gesture.
+                            overscroll: false,
                           ),
+                          child: child!,
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
                 bottomNavigationBar: _slidePlayerChrome(

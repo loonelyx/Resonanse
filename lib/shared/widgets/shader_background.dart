@@ -83,8 +83,12 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   @override
   void initState() {
     super.initState();
+    // MediaQuery.disableAnimationsOf was read inside the ticker callback — a
+    // dependency lookup up to 60 times a second for a value that changes with
+    // the platform accessibility setting. It is cached here and refreshed in
+    // didChangeDependencies, which is exactly when it can change.
     _ticker = createTicker((Duration elapsed) {
-      if (MediaQuery.disableAnimationsOf(context)) return;
+      if (_animationsDisabled) return;
       final Duration minimumFrameInterval = _minimumFrameInterval;
       if (elapsed - _lastRenderedFrame < minimumFrameInterval) return;
       _lastRenderedFrame = elapsed;
@@ -92,6 +96,8 @@ class _ShaderBackgroundState extends State<ShaderBackground>
       _frame.value++;
     });
   }
+
+  bool _animationsDisabled = false;
 
   /// Minimum gap between rendered background frames.
   ///
@@ -110,6 +116,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _effectsDisabled = performanceEffectsDisabledDependency(context);
+    _animationsDisabled = MediaQuery.disableAnimationsOf(context);
     if (!_effectsDisabled && !_shaderLoadStarted) {
       _loadShader();
     }
@@ -124,9 +131,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   void _syncTicker() {
     final bool shouldAnimate =
-        !_effectsDisabled &&
-        widget.colorMix > 0.001 &&
-        !MediaQuery.disableAnimationsOf(context);
+        !_effectsDisabled && widget.colorMix > 0.001 && !_animationsDisabled;
     if (shouldAnimate && !_ticker.isActive) {
       _lastRenderedFrame = Duration.zero;
       _ticker.start();
@@ -258,9 +263,13 @@ class _ShaderPainter extends CustomPainter {
     shader.setFloat(14, secondaryInfluence); // uSecondaryInfluence
     shader.setFloat(15, tertiaryInfluence); // uTertiaryInfluence
 
-    final Paint paint = Paint()..shader = shader;
+    // One Paint per painter instead of one per frame: a Paint is a mutable
+    // handle, and the only field this painter sets is the shader.
+    final Paint paint = _paint..shader = shader;
     canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), paint);
   }
+
+  final Paint _paint = Paint();
 
   @override
   bool shouldRepaint(_ShaderPainter oldDelegate) {

@@ -39,11 +39,21 @@ class CatalogStorage {
       throw new Error("Catalog staging directory must stay inside the media directory");
     }
     if (uploadsDir) assertSeparateRoots(this.stagingDir, uploadsDir);
+    this._directoriesReady = false;
+    // storageBytes() used to readdir + stat the whole media directory on every
+    // /play and /ingest. The total only changes when this process publishes or
+    // removes a file, so it is tracked incrementally and the directory walk runs
+    // once (or after an external change invalidates it).
+    this._storageBytes = null;
   }
 
   initialize() {
+    // mkdirSync on every quota read was two syscalls per request for a
+    // directory that cannot disappear while the server owns it.
+    if (this._directoriesReady) return;
     fs.mkdirSync(this.rootDir, { recursive: true });
     fs.mkdirSync(this.stagingDir, { recursive: true });
+    this._directoriesReady = true;
   }
 
   cleanupStaging() {
@@ -68,17 +78,34 @@ class CatalogStorage {
       fs.unlinkSync(this.resolveStoredFile(entry.name));
       removed += 1;
     }
+    if (removed > 0) this.invalidateStorageBytes();
     return removed;
   }
 
-  storageBytes() {
+  /// Drop the cached total. Call after any out-of-band change to the media
+  /// directory (restore, manual deletion, media snapshot import).
+  invalidateStorageBytes() {
+    this._storageBytes = null;
+  }
+
+  measureStorageBytes() {
     this.initialize();
     let total = 0;
     for (const entry of fs.readdirSync(this.rootDir, { withFileTypes: true })) {
       if (!entry.isFile() || !STORED_FILENAME_PATTERN.test(entry.name)) continue;
-      total += fs.statSync(this.resolveStoredFile(entry.name)).size;
+      try {
+        total += fs.statSync(this.resolveStoredFile(entry.name)).size;
+      } catch (err) {
+        if (err.code !== "ENOENT") throw err;
+      }
     }
+    this._storageBytes = total;
     return total;
+  }
+
+  storageBytes() {
+    if (this._storageBytes !== null) return this._storageBytes;
+    return this.measureStorageBytes();
   }
 
   availableBytes() {
@@ -119,14 +146,28 @@ class CatalogStorage {
       created = true;
     }
     const stat = await fs.promises.stat(destination);
+    // Keep the cached quota total in step with the file that was just added.
+    // Deduplicated publishes add no bytes, so only a genuinely new file counts.
+    if (created && this._storageBytes !== null) {
+      this._storageBytes += stat.size;
+    }
     return { filename, sizeBytes: stat.size, created };
   }
 
   async removeStoredFile(filename) {
     const candidate = this.resolveStoredFile(filename);
+    let removedBytes = 0;
+    if (this._storageBytes !== null) {
+      removedBytes = await fs.promises.stat(candidate)
+        .then((stat) => stat.size)
+        .catch(() => 0);
+    }
     await fs.promises.unlink(candidate).catch((err) => {
       if (err.code !== "ENOENT") throw err;
     });
+    if (this._storageBytes !== null) {
+      this._storageBytes = Math.max(0, this._storageBytes - removedBytes);
+    }
   }
 
   resolveStoredFile(filename) {

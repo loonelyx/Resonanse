@@ -28,6 +28,14 @@ abstract interface class LibraryStore {
 
   Future<void> upsertTrack(String accountId, Track track);
 
+  /// Batch form of [upsertTrack]: one transaction for the whole list.
+  ///
+  /// Search paging remembers a page of catalog tracks at a time. Doing that
+  /// through `replaceAccount` rewrote every row of the library (DELETE all +
+  /// INSERT each) for a handful of new entries; per-track [upsertTrack] would
+  /// instead pay one transaction per track.
+  Future<void> upsertTracks(String accountId, List<Track> tracks);
+
   Future<void> upsertPlaylist(String accountId, Playlist playlist);
 
   Future<void> deleteAccount(String accountId);
@@ -253,19 +261,63 @@ class SqliteLibraryStore implements LibraryStore {
     final Database db = await _database;
     await db.transaction((Transaction transaction) async {
       await _ensureAccount(transaction, accountId);
-      final int position = await _existingOrNextPosition(
-        transaction,
-        table: 'library_tracks',
-        accountId: accountId,
-        idColumn: 'track_id',
-        id: track.id,
-      );
-      await transaction.insert(
-        'library_tracks',
-        _trackRow(accountId, track, position),
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await _upsertTrackIn(transaction, accountId, track);
     });
+  }
+
+  @override
+  Future<void> upsertTracks(String accountId, List<Track> tracks) async {
+    if (tracks.isEmpty) return;
+    final Database db = await _database;
+    await db.transaction((Transaction transaction) async {
+      await _ensureAccount(transaction, accountId);
+      // Positions are appended after the current maximum, so the whole batch
+      // needs one MAX(position) query rather than one per track.
+      final List<Map<String, Object?>> maximum = await transaction.rawQuery(
+        'SELECT COALESCE(MAX(position), -1) + 1 AS next_position '
+        'FROM library_tracks WHERE account_id = ?',
+        <Object?>[accountId],
+      );
+      var nextPosition = maximum.single['next_position']! as int;
+      final List<Map<String, Object?>> existingRows = await transaction.query(
+        'library_tracks',
+        columns: <String>['track_id', 'position'],
+        where: 'account_id = ?',
+        whereArgs: <Object?>[accountId],
+      );
+      final Map<String, int> positionsById = <String, int>{
+        for (final Map<String, Object?> row in existingRows)
+          row['track_id']! as String: row['position']! as int,
+      };
+      for (final Track track in tracks) {
+        final int position = positionsById[track.id] ?? nextPosition++;
+        positionsById[track.id] = position;
+        await transaction.insert(
+          'library_tracks',
+          _trackRow(accountId, track, position),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  static Future<void> _upsertTrackIn(
+    DatabaseExecutor db,
+    String accountId,
+    Track track,
+  ) async {
+    final int position = await _existingOrNextPosition(
+      db,
+      table: 'library_tracks',
+      accountId: accountId,
+      idColumn: 'track_id',
+      id: track.id,
+    );
+    await db.insert(
+      'library_tracks',
+      _trackRow(accountId, track, position),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   @override
@@ -461,27 +513,56 @@ class MemoryLibraryStore implements LibraryStore {
   @override
   Future<void> upsertTrack(String accountId, Track track) async {
     trackUpserts += 1;
-    final LibraryAccountData current = await loadAccount(accountId);
-    final List<Track> tracks = current.tracks.toList();
-    final int index = tracks.indexWhere((Track item) => item.id == track.id);
-    final Track clone = _cloneTrack(track);
-    if (index < 0) {
-      tracks.add(clone);
-    } else {
-      tracks[index] = clone;
+    _writeTracks(accountId, <Track>[track]);
+  }
+
+  @override
+  Future<void> upsertTracks(String accountId, List<Track> tracks) async {
+    if (tracks.isEmpty) return;
+    trackUpserts += tracks.length;
+    _writeTracks(accountId, tracks);
+  }
+
+  // Writes clones of the given tracks into the stored list in place.
+  //
+  // The previous implementation went through loadAccount(), which deep-clones
+  // (JSON round-trips) the entire library — so a single like on the
+  // iOS/desktop path re-serialized every track the account owns. Only the
+  // written tracks are cloned now; the untouched ones keep their existing
+  // stored instances, which are already private to this store.
+  void _writeTracks(String accountId, List<Track> tracks) {
+    final LibraryAccountData? current = _accounts[accountId];
+    final List<Track> stored = current == null
+        ? <Track>[]
+        : current.tracks.toList();
+    final Map<String, int> indexById = <String, int>{
+      for (var index = 0; index < stored.length; index += 1)
+        stored[index].id: index,
+    };
+    for (final Track track in tracks) {
+      final Track clone = _cloneTrack(track);
+      final int? index = indexById[track.id];
+      if (index == null) {
+        indexById[track.id] = stored.length;
+        stored.add(clone);
+      } else {
+        stored[index] = clone;
+      }
     }
     _accounts[accountId] = LibraryAccountData(
       exists: true,
-      tracks: tracks,
-      playlists: current.playlists,
+      tracks: stored,
+      playlists: current?.playlists ?? const <Playlist>[],
     );
   }
 
   @override
   Future<void> upsertPlaylist(String accountId, Playlist playlist) async {
     playlistUpserts += 1;
-    final LibraryAccountData current = await loadAccount(accountId);
-    final List<Playlist> playlists = current.playlists.toList();
+    final LibraryAccountData? current = _accounts[accountId];
+    final List<Playlist> playlists = current == null
+        ? <Playlist>[]
+        : current.playlists.toList();
     final int index = playlists.indexWhere(
       (Playlist item) => item.id == playlist.id,
     );
@@ -493,7 +574,7 @@ class MemoryLibraryStore implements LibraryStore {
     }
     _accounts[accountId] = LibraryAccountData(
       exists: true,
-      tracks: current.tracks,
+      tracks: current?.tracks ?? const <Track>[],
       playlists: playlists,
     );
   }

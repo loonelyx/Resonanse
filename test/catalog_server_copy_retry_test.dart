@@ -32,6 +32,29 @@ void main() {
       CatalogService.resetConnectionStateForTesting();
     });
 
+    test('pending server copies remain bounded', () async {
+      for (
+        var index = 0;
+        index < CatalogService.maxPendingServerCopiesForTesting + 25;
+        index += 1
+      ) {
+        await CatalogService.syncToServer(
+          CatalogTrack(
+            id: 'track-$index',
+            provider: 'soundcloud',
+            providerTrackId: '$index',
+            title: 'Track $index',
+            artist: 'Artist',
+            storageState: 'remote',
+            sourceUrl: 'https://soundcloud.com/a/$index',
+          ),
+        );
+      }
+      expect(
+        CatalogService.pendingServerCopyCount,
+        CatalogService.maxPendingServerCopiesForTesting,
+      );
+    });
     test('failed server-copy flush is backed off', () async {
       var now = DateTime(2026, 9, 4, 12);
       CatalogService.setServerCopyClockForTesting(() => now);

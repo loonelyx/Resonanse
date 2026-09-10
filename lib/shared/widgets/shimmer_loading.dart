@@ -80,23 +80,45 @@ class _ShimmerLoadingState extends State<ShimmerLoading>
           final double travel = _controller.value * 3 - 1;
           return ShaderMask(
             blendMode: BlendMode.srcATop,
-            shaderCallback: (Rect bounds) {
-              return LinearGradient(
-                begin: Alignment(travel - 1, -0.25),
-                end: Alignment(travel + 1, 0.25),
-                colors: <Color>[
-                  Colors.white.withValues(alpha: 0.08),
-                  Colors.white.withValues(alpha: 0.28),
-                  Colors.white.withValues(alpha: 0.08),
-                ],
-                stops: const <double>[0.34, 0.5, 0.66],
-              ).createShader(bounds);
-            },
+            shaderCallback: (Rect bounds) =>
+                _gradientFor(travel).createShader(bounds),
             child: child,
           );
         },
       ),
     );
+  }
+
+  // The gradient's colours and stops never change — only the two alignments
+  // move — so the object was being rebuilt from scratch every frame purely to
+  // vary two numbers. Cached by the rounded sweep position: the shimmer travels
+  // slowly enough that ~200 distinct gradients cover a whole cycle, and each is
+  // then reused on later passes.
+  static final Map<int, LinearGradient> _gradientCache =
+      <int, LinearGradient>{};
+
+  static final List<Color> _shimmerColors = <Color>[
+    Colors.white.withValues(alpha: 0.08),
+    Colors.white.withValues(alpha: 0.28),
+    Colors.white.withValues(alpha: 0.08),
+  ];
+
+  static LinearGradient _gradientFor(double travel) {
+    final int bucket = (travel * 100).round();
+    final LinearGradient? cached = _gradientCache[bucket];
+    if (cached != null) return cached;
+    final double quantized = bucket / 100;
+    final LinearGradient gradient = LinearGradient(
+      begin: Alignment(quantized - 1, -0.25),
+      end: Alignment(quantized + 1, 0.25),
+      colors: _shimmerColors,
+      stops: const <double>[0.34, 0.5, 0.66],
+    );
+    // One shimmer cycle spans travel in [-1, 2] => 300 buckets. The bound is a
+    // safety net, not a working limit.
+    if (_gradientCache.length > 512) _gradientCache.clear();
+    _gradientCache[bucket] = gradient;
+    return gradient;
   }
 }
 

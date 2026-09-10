@@ -133,6 +133,7 @@ class CatalogService {
   static DateTime? _nextServerCopyFlushAt;
   static DateTime Function() _serverCopyClock = DateTime.now;
   static const Duration _serverCopyRetryBackoff = Duration(seconds: 10);
+  static const int _maxPendingServerCopies = 512;
 
   static bool get isServerConnected => _serverConnected;
 
@@ -402,6 +403,13 @@ class CatalogService {
     return isServerConnected ? _flushServerCopies() : Future<void>.value();
   }
 
+  static Future<void> syncAllToServer(Iterable<CatalogTrack> tracks) {
+    for (final CatalogTrack track in tracks) {
+      _scheduleServerCopy(track);
+    }
+    return isServerConnected ? _flushServerCopies() : Future<void>.value();
+  }
+
   /// [sourceUrl] lets the server re-resolve a search result whose short-lived
   /// discovery entry has already expired, instead of answering "сначала найдите
   /// трек через поиск" for a track the listener can still see on screen.
@@ -437,6 +445,14 @@ class CatalogService {
   /// Returns only a server-managed URL that is safe to broadcast to a room.
   /// A direct SoundCloud stream is intentionally never returned here because
   /// room WebSockets accept managed media URLs only.
+  /// Poll delay grows exponentially but stays capped so a two-minute wait does
+  /// not create a request storm against the catalog endpoint.
+  @visibleForTesting
+  static Duration roomPlaybackPollDelay(int pollAttempt) {
+    final int attempt = pollAttempt.clamp(0, 4);
+    return Duration(milliseconds: 750 * (1 << attempt));
+  }
+
   static Future<CatalogPlayback> prepareRoomPlayback(
     String catalogId, {
     Duration timeout = const Duration(minutes: 2),
@@ -448,6 +464,7 @@ class CatalogService {
 
     await _queueRoomCopy(cleanedId);
     final DateTime deadline = DateTime.now().add(timeout);
+    var pollAttempt = 0;
     while (true) {
       final CatalogTrack track = await _loadTrack(cleanedId);
       final String playbackUrl = track.playbackUrl?.trim() ?? '';
@@ -460,7 +477,11 @@ class CatalogService {
           timeout,
         );
       }
-      await Future<void>.delayed(const Duration(milliseconds: 750));
+      final Duration delay = roomPlaybackPollDelay(pollAttempt);
+      pollAttempt += 1;
+      final Duration remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) continue;
+      await Future<void>.delayed(delay < remaining ? delay : remaining);
     }
   }
 
@@ -514,6 +535,9 @@ class CatalogService {
     final String sourceUrl = track.sourceUrl?.trim() ?? '';
     if (sourceUrl.isEmpty) return;
     _pendingServerCopies[track.id] = track;
+    while (_pendingServerCopies.length > _maxPendingServerCopies) {
+      _pendingServerCopies.remove(_pendingServerCopies.keys.first);
+    }
     if (isServerConnected) unawaited(_flushServerCopies());
   }
 
@@ -570,6 +594,9 @@ class CatalogService {
 
   @visibleForTesting
   static int get pendingServerCopyCount => _pendingServerCopies.length;
+
+  @visibleForTesting
+  static int get maxPendingServerCopiesForTesting => _maxPendingServerCopies;
 
   @visibleForTesting
   static void resetConnectionStateForTesting() {

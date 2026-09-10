@@ -12,6 +12,16 @@ const {
 const BACKUP_FORMAT = "resonanse-sqlite-backup";
 const BACKUP_FORMAT_VERSION = 1;
 const SYNCHRONOUS_VALUES = Object.freeze({ EXTRA: 3, FULL: 2, NORMAL: 1 });
+// PRAGMA temp_store: 0 = default, 1 = FILE, 2 = MEMORY.
+const TEMP_STORE_MEMORY = 2;
+
+// VACUUM is intentionally an operator action. Running it in the server's
+// write queue would take a database-wide lock and defeat the online profile.
+const VACUUM_POLICY = "manual";
+
+function getVacuumPolicy() {
+  return VACUUM_POLICY;
+}
 
 function readIntegerSetting(env, name, fallback, { min, max }) {
   const raw = String(env[name] ?? "").trim();
@@ -61,6 +71,24 @@ function resolveSqliteProfile(env = process.env) {
       5 * 60 * 1000,
       { min: 10000, max: 24 * 60 * 60 * 1000 },
     ),
+    // SQLite's stock page cache is 2 MiB per connection, so a room list plus a
+    // catalog page evicts the b-tree interior pages that the next query needs.
+    // The budget is expressed in KiB (applied as a negative cache_size) so it
+    // stays fixed regardless of page size.
+    cacheSizeKib: readIntegerSetting(
+      env,
+      "RESONANSE_DB_CACHE_SIZE_KIB",
+      16 * 1024,
+      { min: 512, max: 256 * 1024 },
+    ),
+    // Memory-mapped reads skip a user-space copy per page. 0 disables it for
+    // filesystems where mmap is a bad idea (some network mounts).
+    mmapSizeBytes: readIntegerSetting(
+      env,
+      "RESONANSE_DB_MMAP_SIZE_BYTES",
+      256 * 1024 * 1024,
+      { min: 0, max: 0x7fff0000 },
+    ),
   });
 }
 
@@ -107,15 +135,27 @@ function openDatabase(databasePath, flags = sqlite3.OPEN_READONLY) {
 }
 
 async function readAppliedSqliteProfile(connection) {
-  const [journal, synchronous, foreignKeys, busyTimeout, autoCheckpoint, journalLimit] =
-    await Promise.all([
-      connectionGet(connection, "PRAGMA journal_mode"),
-      connectionGet(connection, "PRAGMA synchronous"),
-      connectionGet(connection, "PRAGMA foreign_keys"),
-      connectionGet(connection, "PRAGMA busy_timeout"),
-      connectionGet(connection, "PRAGMA wal_autocheckpoint"),
-      connectionGet(connection, "PRAGMA journal_size_limit"),
-    ]);
+  const [
+    journal,
+    synchronous,
+    foreignKeys,
+    busyTimeout,
+    autoCheckpoint,
+    journalLimit,
+    cacheSize,
+    mmapSize,
+    tempStore,
+  ] = await Promise.all([
+    connectionGet(connection, "PRAGMA journal_mode"),
+    connectionGet(connection, "PRAGMA synchronous"),
+    connectionGet(connection, "PRAGMA foreign_keys"),
+    connectionGet(connection, "PRAGMA busy_timeout"),
+    connectionGet(connection, "PRAGMA wal_autocheckpoint"),
+    connectionGet(connection, "PRAGMA journal_size_limit"),
+    connectionGet(connection, "PRAGMA cache_size"),
+    connectionGet(connection, "PRAGMA mmap_size"),
+    connectionGet(connection, "PRAGMA temp_store"),
+  ]);
   return {
     journalMode: String(journal?.journal_mode || "").toLowerCase(),
     synchronous: Number(synchronous?.synchronous),
@@ -123,6 +163,9 @@ async function readAppliedSqliteProfile(connection) {
     busyTimeoutMs: Number(busyTimeout?.timeout),
     walAutoCheckpointPages: Number(autoCheckpoint?.wal_autocheckpoint),
     journalSizeLimitBytes: Number(journalLimit?.journal_size_limit),
+    cacheSizeKib: -Number(cacheSize?.cache_size),
+    mmapSizeBytes: Number(mmapSize?.mmap_size),
+    tempStore: Number(tempStore?.temp_store),
   };
 }
 
@@ -148,6 +191,16 @@ async function applySqliteProfile(connection, profile, {
     connection,
     `PRAGMA journal_size_limit = ${profile.journalSizeLimitBytes}`,
   );
+  // A negative cache_size is a KiB budget rather than a page count, so the cache
+  // does not silently shrink if the page size ever changes.
+  await connectionRun(
+    connection,
+    `PRAGMA cache_size = -${profile.cacheSizeKib}`,
+  );
+  await connectionRun(connection, `PRAGMA mmap_size = ${profile.mmapSizeBytes}`);
+  // Sorting and the temp b-trees behind GROUP BY / DISTINCT stay in memory
+  // instead of writing a spill file next to the database.
+  await connectionRun(connection, "PRAGMA temp_store = MEMORY");
   if (!verify) return null;
   const applied = await readAppliedSqliteProfile(connection);
   const expectedSynchronous = SYNCHRONOUS_VALUES[profile.synchronous];
@@ -157,7 +210,10 @@ async function applySqliteProfile(connection, profile, {
     applied.foreignKeys !== 1 ||
     applied.busyTimeoutMs !== profile.busyTimeoutMs ||
     applied.walAutoCheckpointPages !== profile.walAutoCheckpointPages ||
-    applied.journalSizeLimitBytes !== profile.journalSizeLimitBytes
+    applied.journalSizeLimitBytes !== profile.journalSizeLimitBytes ||
+    applied.cacheSizeKib !== profile.cacheSizeKib ||
+    applied.mmapSizeBytes !== profile.mmapSizeBytes ||
+    applied.tempStore !== TEMP_STORE_MEMORY
   ) {
     throw new Error(`SQLite profile verification failed: ${JSON.stringify(applied)}`);
   }
@@ -815,6 +871,8 @@ module.exports = {
   BACKUP_FORMAT,
   BACKUP_FORMAT_VERSION,
   SYNCHRONOUS_VALUES,
+  TEMP_STORE_MEMORY,
+  getVacuumPolicy,
   applySqliteProfile,
   checkpointWal,
   closeConnection,

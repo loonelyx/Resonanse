@@ -5,8 +5,13 @@ const path = require("path");
 const MAX_ARTWORK_BYTES = 8 * 1024 * 1024;
 const DEFAULT_CACHE_BYTES = 256 * 1024 * 1024;
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 3_000;
 const MAX_CONCURRENT_FETCHES = 8;
+// A saturated relay must reject instead of parking a request forever: the
+// caller has its own timeout, so an unbounded queue only accumulates work for
+// clients that already gave up.
+const MAX_PENDING_FETCHES = 64;
+const PENDING_TIMEOUT_MS = 10_000;
 // SoundCloud artwork CDNs only; anything else would turn the relay into an
 // open proxy for third-party images.
 const ARTWORK_HOSTNAME = "sndcdn.com";
@@ -47,6 +52,8 @@ class ArtworkRelay {
     maxBytes = DEFAULT_CACHE_BYTES,
     ttlMs = DEFAULT_TTL_MS,
     maxArtworkBytes = MAX_ARTWORK_BYTES,
+    maxPendingFetches = MAX_PENDING_FETCHES,
+    pendingTimeoutMs = PENDING_TIMEOUT_MS,
     fetchImpl = globalThis.fetch,
     log = () => {},
     now = Date.now,
@@ -56,10 +63,15 @@ class ArtworkRelay {
     this.maxBytes = maxBytes;
     this.ttlMs = ttlMs;
     this.maxArtworkBytes = maxArtworkBytes;
+    this.maxPendingFetches = maxPendingFetches;
+    this.pendingTimeoutMs = pendingTimeoutMs;
     this.fetchImpl = fetchImpl;
     this.log = log;
     this.now = now;
     this.entries = new Map(); // cacheKey -> { filePath, contentType, sizeBytes, expiresAt, atime }
+    // Running byte total. Summing the map inside the eviction loop condition
+    // made eviction quadratic in the number of cached covers.
+    this._cacheBytes = 0;
     this.inFlight = new Map(); // cacheKey -> Promise
     this.activeFetches = 0;
     this.pendingQueue = [];
@@ -71,9 +83,22 @@ class ArtworkRelay {
   }
 
   get cacheBytes() {
-    let total = 0;
-    for (const entry of this.entries.values()) total += entry.sizeBytes;
-    return total;
+    return this._cacheBytes;
+  }
+
+  _trackEntry(cacheKey, entry) {
+    const previous = this.entries.get(cacheKey);
+    if (previous) this._cacheBytes -= previous.sizeBytes;
+    this.entries.set(cacheKey, entry);
+    this._cacheBytes += entry.sizeBytes;
+  }
+
+  _untrackEntry(cacheKey) {
+    const entry = this.entries.get(cacheKey);
+    if (!entry) return null;
+    this.entries.delete(cacheKey);
+    this._cacheBytes = Math.max(0, this._cacheBytes - entry.sizeBytes);
+    return entry;
   }
 
   get cachedFileCount() {
@@ -136,7 +161,7 @@ class ArtworkRelay {
     const entry = this.entries.get(cacheKey);
     if (!entry) return null;
     if (this.now() > entry.expiresAt) {
-      this.entries.delete(cacheKey);
+      this._untrackEntry(cacheKey);
       fs.promises.unlink(entry.filePath).catch(() => {});
       return null;
     }
@@ -174,7 +199,23 @@ class ArtworkRelay {
       if (Number.isFinite(declaredLength) && declaredLength > this.maxArtworkBytes) {
         throw artworkError(502, "catalog_artwork_invalid", "Обложка слишком большая");
       }
-      buffer = Buffer.from(await response.arrayBuffer());
+      const chunks = [];
+      let totalBytes = 0;
+      if (response.body?.getReader) {
+        const reader = response.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > this.maxArtworkBytes) {
+            throw artworkError(502, "catalog_artwork_invalid", "Обложка слишком большая");
+          }
+          chunks.push(Buffer.from(value));
+        }
+        buffer = Buffer.concat(chunks, totalBytes);
+      } else {
+        buffer = Buffer.from(await response.arrayBuffer());
+      }
       if (buffer.length === 0 || buffer.length > this.maxArtworkBytes) {
         throw artworkError(502, "catalog_artwork_invalid", "Обложка слишком большая");
       }
@@ -202,7 +243,7 @@ class ArtworkRelay {
   }
 
   _remember(cacheKey, { filePath, contentType, sizeBytes }) {
-    this.entries.set(cacheKey, {
+    this._trackEntry(cacheKey, {
       filePath,
       contentType,
       sizeBytes,
@@ -213,13 +254,13 @@ class ArtworkRelay {
   }
 
   _evictToBudget() {
-    if (this.cacheBytes <= this.maxBytes) return;
+    if (this._cacheBytes <= this.maxBytes) return;
     const ordered = [...this.entries.entries()].sort(
       (a, b) => a[1].atime - b[1].atime,
     );
     for (const [key, entry] of ordered) {
-      if (this.cacheBytes <= this.maxBytes) break;
-      this.entries.delete(key);
+      if (this._cacheBytes <= this.maxBytes) break;
+      this._untrackEntry(key);
       fs.promises.unlink(entry.filePath).catch(() => {});
     }
   }
@@ -229,13 +270,37 @@ class ArtworkRelay {
       this.activeFetches += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.pendingQueue.push(resolve));
+    if (this.pendingQueue.length >= this.maxPendingFetches) {
+      return Promise.reject(artworkError(
+        503,
+        "catalog_artwork_busy",
+        "Сервер занят загрузкой обложек, попробуйте ещё раз",
+      ));
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.pendingQueue.indexOf(waiter);
+        if (index >= 0) this.pendingQueue.splice(index, 1);
+        reject(artworkError(
+          503,
+          "catalog_artwork_busy",
+          "Сервер занят загрузкой обложек, попробуйте ещё раз",
+        ));
+      }, this.pendingTimeoutMs);
+      waiter.timer.unref?.();
+      this.pendingQueue.push(waiter);
+    });
   }
 
   _releaseFetchSlot() {
     const next = this.pendingQueue.shift();
-    if (next) next();
-    else this.activeFetches = Math.max(0, this.activeFetches - 1);
+    if (next) {
+      if (next.timer) clearTimeout(next.timer);
+      next.resolve();
+    } else {
+      this.activeFetches = Math.max(0, this.activeFetches - 1);
+    }
   }
 
   _upstreamError(cause) {
@@ -258,6 +323,7 @@ class ArtworkRelay {
   // restart keeps serving warm artwork without re-downloading it.
   _reindex() {
     this.entries.clear();
+    this._cacheBytes = 0;
     for (const entry of fs.readdirSync(this.cacheDir, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const match = /^([a-f0-9]{64})\.(jpg|png)$/.exec(entry.name);
@@ -274,7 +340,7 @@ class ArtworkRelay {
         fs.unlinkSync(filePath);
         continue;
       }
-      this.entries.set(match[1], {
+      this._trackEntry(match[1], {
         filePath,
         contentType: match[2] === "png" ? "image/png" : "image/jpeg",
         sizeBytes: stat.size,

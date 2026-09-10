@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'device_performance_service.dart';
+
 class ErrorLogEntry {
   ErrorLogEntry({
     required this.timestamp,
@@ -49,6 +51,17 @@ class ErrorLogService {
   static const int _maxExportCharacters = 96 * 1024;
   static Future<void> _writeQueue = Future<void>.value();
 
+  // Pending entries waiting for the next flush.
+  //
+  // Every record() used to be a full getStringList + setStringList round-trip
+  // over the platform channel — up to 80 entries serialized per error. The scan
+  // path calls record() from inside loops over thousands of files, so a folder
+  // full of unreadable files turned into thousands of channel round-trips.
+  // Entries are buffered and written once per flush window instead.
+  static final List<String> _pending = <String>[];
+  static Timer? _flushTimer;
+  static const Duration _flushDelay = Duration(milliseconds: 400);
+
   @visibleForTesting
   static String redact(String value) {
     var redacted = value;
@@ -83,31 +96,42 @@ class ErrorLogService {
     Object error, [
     StackTrace? stackTrace,
   ]) {
-    final Future<void> write = _writeQueue.then(
-      (_) => _recordNow(source, error, stackTrace),
+    _pending.add(
+      ErrorLogEntry(
+        timestamp: DateTime.now(),
+        source: source,
+        message: redact(error.toString()),
+        stackTrace: stackTrace == null ? null : redact(stackTrace.toString()),
+      ).serialize(),
     );
+    // A burst larger than the retained window cannot benefit from waiting.
+    if (_pending.length >= _maxEntries) return flush();
+    _flushTimer ??= Timer(_flushDelay, () {
+      _flushTimer = null;
+      unawaited(flush());
+    });
+    return Future<void>.value();
+  }
+
+  /// Writes any buffered entries to storage. Awaiting this is how a caller
+  /// guarantees the log is on disk (diagnostics export, shutdown, tests).
+  static Future<void> flush() {
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    if (_pending.isEmpty) return _writeQueue;
+    final List<String> batch = List<String>.of(_pending);
+    _pending.clear();
+    final Future<void> write = _writeQueue.then((_) => _persist(batch));
     _writeQueue = write.catchError((Object _) {});
     return write;
   }
 
-  static Future<void> _recordNow(
-    String source,
-    Object error,
-    StackTrace? stackTrace,
-  ) async {
+  static Future<void> _persist(List<String> batch) async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
       final List<String> entries =
           prefs.getStringList(_storageKey) ?? <String>[];
-      entries.add(
-        ErrorLogEntry(
-          timestamp: DateTime.now(),
-          source: source,
-          message: redact(error.toString()),
-          stackTrace: stackTrace == null ? null : redact(stackTrace.toString()),
-        ).serialize(),
-      );
-
+      entries.addAll(batch);
       final List<String> trimmed = entries.length > _maxEntries
           ? entries.sublist(entries.length - _maxEntries)
           : entries;
@@ -118,6 +142,8 @@ class ErrorLogService {
   }
 
   static Future<List<ErrorLogEntry>> readEntries() async {
+    // Anything still buffered belongs in the report the caller is about to read.
+    await flush();
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final List<String> rawEntries =
         prefs.getStringList(_storageKey) ?? <String>[];
@@ -157,6 +183,16 @@ class ErrorLogService {
     return report.isEmpty
         ? 'Diagnostic report was truncated because entries were too large.'
         : report.toString();
+  }
+
+  static Future<String> exportTextWithContext() async {
+    final String report = await exportText();
+    final Map<String, dynamic> device =
+        await DevicePerformanceService.diagnostics();
+    final String context = device.entries
+        .map((MapEntry<String, dynamic> entry) => '${entry.key}=${entry.value}')
+        .join('\n');
+    return 'Device context:\n$context\n\n$report';
   }
 
   static Future<void> clear() async {

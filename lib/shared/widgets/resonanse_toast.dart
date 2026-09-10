@@ -183,21 +183,20 @@ class _ToastCardState extends State<_ToastCard>
       left: 0,
       right: 0,
       top: topInset,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (BuildContext context, Widget? child) {
-          return FractionalTranslation(
-            translation: slide.evaluate(_controller),
-            child: Opacity(
-              opacity: fade.evaluate(_controller),
-              child: Transform.scale(
-                scale: scale.evaluate(_controller),
-                child: child,
-              ),
-            ),
-          );
-        },
-        child: _buildPanel(context),
+      child: SlideTransition(
+        // Transition widgets keep the animation in the paint phase: the previous
+        // AnimatedBuilder rebuilt the subtree every frame, and the explicit
+        // Opacity added a composited layer for the whole toast on top of that.
+        // SlideTransition is FractionalTranslation driven by the animation, so
+        // the movement is identical.
+        position: slide.animate(_controller),
+        child: FadeTransition(
+          opacity: fade.animate(_controller),
+          child: ScaleTransition(
+            scale: scale.animate(_controller),
+            child: _buildPanel(context),
+          ),
+        ),
       ),
     );
   }

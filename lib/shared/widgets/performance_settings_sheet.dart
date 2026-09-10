@@ -117,8 +117,8 @@ class _LibrarySection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final LibraryPreferencesService preferences =
-        context.watch<LibraryPreferencesService>();
+    final LibraryPreferencesService preferences = context
+        .watch<LibraryPreferencesService>();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -133,8 +133,7 @@ class _LibrarySection extends StatelessWidget {
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: preferences.deviceTracksInRecent,
-          onChanged: (bool value) =>
-              preferences.setDeviceTracksInRecent(value),
+          onChanged: (bool value) => preferences.setDeviceTracksInRecent(value),
           title: const Text(
             'Добавлять треки с устройства в Недавно прослушанные',
             style: TextStyle(fontWeight: FontWeight.w600),

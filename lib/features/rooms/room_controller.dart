@@ -1479,7 +1479,12 @@ class RoomController extends ChangeNotifier {
   }
 
   void _log(String message) {
-    debugPrint('[RoomController][room=$activeRoomId][user=$_userId] $message');
+    assert(() {
+      debugPrint(
+        '[RoomController][room=$activeRoomId][user=$_userId] $message',
+      );
+      return true;
+    }());
   }
 
   /// Permanently closes this controller and waits for every owned asynchronous

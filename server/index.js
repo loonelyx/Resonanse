@@ -1,3 +1,15 @@
+// libuv's threadpool serves bcrypt AND every sqlite3 query. At the default size
+// of 4, four concurrent logins (bcrypt cost 10 is ~60-100 ms each) occupy the
+// entire pool and every database call in the process queues behind them. The
+// value must be set before the pool is first used, i.e. before anything async
+// runs — hence the very top of the entry point.
+if (!process.env.UV_THREADPOOL_SIZE) {
+  const cpuCount = require("os").cpus()?.length || 4;
+  // Enough headroom for a burst of password hashes plus the database, capped so
+  // a many-core host does not spawn a pointlessly large pool.
+  process.env.UV_THREADPOOL_SIZE = String(Math.min(16, Math.max(8, cpuCount)));
+}
+
 const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -323,6 +335,10 @@ const roomSockets = {};
 const roomOperationChains = new Map();
 const quarantinedRooms = new Set();
 const socketState = new Map();
+// Every live socket, indexed by account. Kept in step with socketState through
+// registerSocketState/unregisterSocketState so per-account limits, revocation
+// and usage counting are O(sockets of that user) instead of O(all sockets).
+const socketsByUser = new Map();
 const userCurrentRoom = new Map();
 const userSockets = new Map();
 const uploadTokens = new Map();
@@ -332,6 +348,7 @@ const activeUsers = new Map();
 const activeRoomUploads = new Set();
 const activeUploadGuards = new Set();
 let reservedUploadBytes = 0;
+let uploadStorageBytesCache = null;
 let activeRoomAudioProbes = 0;
 let serviceReady = false;
 const ACTIVE_USER_TTL_MS = 30_000;
@@ -521,8 +538,9 @@ function safeSendSerialized(ws, serialized) {
 }
 
 function revokeUserWebSockets(userId, reason) {
-  for (const [socket, state] of socketState.entries()) {
-    if (state.userId !== userId) continue;
+  const sockets = socketsByUser.get(userId);
+  if (!sockets) return;
+  for (const socket of [...sockets]) {
     safeSend(socket, { type: "authRevoked", reason });
     socket.close(4001, reason);
   }
@@ -549,20 +567,54 @@ function totalWsClients(servers) {
 
 function userWsClients(userId) {
   if (!userId) return 0;
-  let count = 0;
-  for (const state of socketState.values()) {
-    if (state.userId === userId) count += 1;
+  // socketsByUser indexes every live socket by account (registered at connect,
+  // not at join), so the admission check no longer walks all sockets in the
+  // process on each WebSocket handshake.
+  return socketsByUser.get(userId)?.size ?? 0;
+}
+
+// Registration/teardown for the per-account socket index. It must mirror
+// socketState exactly: a socket that connected but never joined a room still
+// counts against MAX_WS_CLIENTS_PER_USER.
+function registerSocketState(ws, state) {
+  socketState.set(ws, state);
+  if (!state.userId) return;
+  let sockets = socketsByUser.get(state.userId);
+  if (!sockets) {
+    sockets = new Set();
+    socketsByUser.set(state.userId, sockets);
   }
-  return count;
+  sockets.add(ws);
+}
+
+function unregisterSocketState(ws) {
+  const state = socketState.get(ws);
+  socketState.delete(ws);
+  if (!state?.userId) return;
+  const sockets = socketsByUser.get(state.userId);
+  sockets?.delete(ws);
+  if (sockets && sockets.size === 0) socketsByUser.delete(state.userId);
 }
 
 function markUserActive(userId, at = Date.now()) {
   if (userId) activeUsers.set(userId, at);
 }
 
+// Cheap memo for /status and /metrics. Both are polled (clients every 15 s,
+// Prometheus on its own schedule) and the answer cannot meaningfully change
+// inside one second, but computing it walks activeUsers, every room's user list
+// and allocates two Sets. The expiry sweep of activeUsers still runs on every
+// call so the map cannot grow without bound when nobody polls.
+let usageStatsCache = null;
+const USAGE_STATS_CACHE_MS = 1000;
+
 function usageStats(at = Date.now()) {
   for (const [userId, lastSeenAt] of activeUsers.entries()) {
     if (at - lastSeenAt > ACTIVE_USER_TTL_MS) activeUsers.delete(userId);
+  }
+
+  if (usageStatsCache && at - usageStatsCache.at < USAGE_STATS_CACHE_MS) {
+    return usageStatsCache.value;
   }
 
   const activeRoomStates = activeRoomIds()
@@ -578,12 +630,14 @@ function usageStats(at = Date.now()) {
     0,
   );
 
-  return {
+  const value = {
     activeUsers: recentUsers.size,
     activeRooms: activeRoomStates.length,
     roomParticipants: roomUsers.size,
     roomListeners: listeners,
   };
+  usageStatsCache = { at, value };
+  return value;
 }
 
 function createRoomState(roomId, dbRoom) {
@@ -708,21 +762,24 @@ function broadcastSyncToRoom(roomId, reason = "periodic") {
   // Every socket in a room receives the same state; only `rtt` differs, and it
   // is null for most sockets (no completed probe, or a stale measurement). One
   // JSON.stringify per socket re-serialized an identical payload for a whole
-  // room on every play/pause/seek and every periodic tick, so cache the bytes
-  // per distinct rtt value for the duration of this broadcast.
+  // room on every play/pause/seek and every periodic tick, so both the payload
+  // object and its bytes are built once per distinct rtt value.
   const serializedByRtt = new Map();
   // One snapshot for the whole room: a per-socket Date.now() would drift the
   // reported position across the loop.
   const serverTime = Date.now();
+  // A null session id yields rtt: null, which is exactly the template every
+  // socket shares apart from its own measurement.
+  const basePayload = syncManager.createSyncPayload(room, null, reason, {
+    serverTime,
+  });
   for (const socket of sockets) {
     const sessionId = socketState.get(socket)?.syncSessionId;
-    const payload = syncManager.createSyncPayload(room, sessionId, reason, {
-      serverTime,
-    });
-    let serialized = serializedByRtt.get(payload.rtt);
+    const rtt = sessionId ? (syncManager.getSessionRTT(sessionId) ?? null) : null;
+    let serialized = serializedByRtt.get(rtt);
     if (serialized === undefined) {
-      serialized = JSON.stringify(payload);
-      serializedByRtt.set(payload.rtt, serialized);
+      serialized = JSON.stringify(rtt === null ? basePayload : { ...basePayload, rtt });
+      serializedByRtt.set(rtt, serialized);
     }
     safeSendSerialized(socket, serialized);
   }
@@ -820,25 +877,47 @@ function isMediaTokenExpired(tokenState, at = Date.now()) {
   return !tokenState || at >= tokenState.expiresAt;
 }
 
-function isMediaStateActive(tokenState) {
+function isMediaStateActive(tokenState, activeToken = null) {
   if (isMediaTokenExpired(tokenState)) return false;
   const room = tokenState?.roomId ? rooms[tokenState.roomId] : null;
   if (!room?.currentTrack) return false;
+  // The caller may pass the room's already-extracted current token so a sweep
+  // over N tokens does not re-parse the same URL N times.
+  const token = activeToken !== null
+    ? activeToken
+    : mediaTokenFromUrl(room.currentTrack);
+  if (!token) return false;
+  return mediaTokens.get(token) === tokenState;
+}
+
+// Extracts the /media/<token>/<filename> token, or null when the URL is not one
+// of ours.
+function mediaTokenFromUrl(trackUrl) {
   try {
-    const parsed = new URL(room.currentTrack);
+    const parsed = new URL(trackUrl);
     const parts = parsed.pathname.split("/").filter(Boolean);
-    if (parts.length !== 3 || parts[0] !== "media") return false;
-    return mediaTokens.get(parts[1]) === tokenState;
+    if (parts.length !== 3 || parts[0] !== "media") return null;
+    return parts[1];
   } catch (_err) {
-    return false;
+    return null;
   }
 }
 
 function pruneRoomMedia(roomId, targetCount) {
-  const candidates = [...mediaTokens.entries()]
-    .filter(([, state]) => state.roomId === roomId && !isMediaStateActive(state))
-    .sort((a, b) => a[1].createdAt - b[1].createdAt);
-  let count = [...mediaTokens.values()].filter((state) => state.roomId === roomId).length;
+  // One pass over mediaTokens instead of three, and the room's current-track URL
+  // is parsed once instead of once per candidate token.
+  const room = rooms[roomId];
+  const activeToken = room?.currentTrack
+    ? (mediaTokenFromUrl(room.currentTrack) ?? "")
+    : "";
+  const candidates = [];
+  let count = 0;
+  for (const [token, state] of mediaTokens) {
+    if (state.roomId !== roomId) continue;
+    count += 1;
+    if (!isMediaStateActive(state, activeToken)) candidates.push([token, state]);
+  }
+  candidates.sort((a, b) => a[1].createdAt - b[1].createdAt);
   for (const [token, state] of candidates) {
     if (count < targetCount) break;
     deleteUploadedFile(state.filename);
@@ -888,30 +967,27 @@ function deleteUploadedFile(filename, attempt = 0) {
       setTimeout(() => deleteUploadedFile(safeFilename, attempt + 1), 25 * (attempt + 1));
       return;
     }
+    if (!err) uploadStorageBytesCache = null;
     if (err && err.code !== "ENOENT") {
       log("ERROR deleting upload", `file=${safeFilename} error=${err.message}`);
     }
   });
 }
 
-function activeUploadFilenames() {
-  return new Set(
-    [...activeUploadGuards]
-      .map((guard) => guard.filename)
-      .filter(Boolean),
-  );
-}
-
-function uploadStorageBytes({ excludeFilenames = new Set() } = {}) {
+function uploadStorageBytes() {
+  if (uploadStorageBytesCache !== null) {
+    return uploadStorageBytesCache;
+  }
   let total = 0;
   for (const entry of fs.readdirSync(uploadsDir, { withFileTypes: true })) {
-    if (!entry.isFile() || excludeFilenames.has(entry.name)) continue;
+    if (!entry.isFile()) continue;
     try {
       total += fs.statSync(path.join(uploadsDir, entry.name)).size;
     } catch (err) {
       if (err.code !== "ENOENT") throw err;
     }
   }
+  uploadStorageBytesCache = total;
   return total;
 }
 
@@ -997,9 +1073,7 @@ function reserveRoomUpload(req, res, next) {
 
   let storedBytes;
   try {
-    storedBytes = uploadStorageBytes({
-      excludeFilenames: activeUploadFilenames(),
-    });
+    storedBytes = uploadStorageBytes();
   } catch (err) {
     return next(err);
   }
@@ -1047,6 +1121,7 @@ function cleanupOrphanedUploads() {
     removed += 1;
   }
   if (removed > 0) log("UPLOAD cleanup", `removed=${removed}`);
+  uploadStorageBytesCache = null;
 }
 
 function cleanupEphemeralTokens() {
@@ -1824,7 +1899,13 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
     return res.status(401).json({ error: "Токен не передан" });
   }
 
-  const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
+  // Secret + suspension state come from one users row: refresh used to read the
+  // same row three times (verify, moderation, re-read of the secret).
+  let authContext = null;
+  const result = await auth.verifyToken(token, async (uid) => {
+    authContext = await db.getUserAuthContext(uid);
+    return authContext?.token_secret || null;
+  });
   if (!result.valid) {
     return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
   }
@@ -1832,7 +1913,7 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
   // A suspended account must not keep extending its session, nor be told its
   // current token is still fine. Every other authenticated route already goes
   // through requireAuth's identical check.
-  const moderationState = await db.getUserModerationState(result.userId);
+  const moderationState = db.evaluateModerationState(authContext);
   if (!moderationState) {
     return res.status(401).json({ error: "Пользователь не найден" });
   }
@@ -1864,7 +1945,7 @@ app.post("/auth/refresh", security.authLimiter, asyncHandler(async (req, res) =>
 
   // Полная верификация для обновления
   try {
-    const userSecret = await db.getUserSecret(result.userId);
+    const userSecret = authContext?.token_secret || null;
     if (!userSecret) {
       return res.status(401).json({ error: "Пользователь не найден" });
     }
@@ -1890,12 +1971,18 @@ async function requireAuth(req, res, next) {
       return res.status(401).json({ error: "Требуется авторизация" });
     }
 
-    const result = await auth.verifyToken(token, (uid) => db.getUserSecret(uid));
+    // One users row covers both the token secret and the suspension state, so
+    // an authenticated request costs a single SELECT instead of two.
+    let authContext = null;
+    const result = await auth.verifyToken(token, async (uid) => {
+      authContext = await db.getUserAuthContext(uid);
+      return authContext?.token_secret || null;
+    });
     if (!result.valid) {
       return res.status(401).json({ error: result.expired ? "Токен истёк" : "Недействительный токен" });
     }
 
-    const moderationState = await db.getUserModerationState(result.userId);
+    const moderationState = db.evaluateModerationState(authContext);
     if (!moderationState) {
       return res.status(401).json({ error: "Пользователь не найден" });
     }
@@ -2243,11 +2330,15 @@ app.get(
   requireCatalogEnabled,
   requireAuth,
   asyncHandler(async (req, res) => {
-    const tracks = await catalogService.getUserLibrary(
+    const library = await catalogService.getUserLibrary(
       req.authenticatedUserId,
-      { req },
+      {
+        req,
+        limit: Number.parseInt(String(req.query.limit || "1000"), 10),
+        offset: Number.parseInt(String(req.query.offset || "0"), 10),
+      },
     );
-    return res.json({ tracks });
+    return res.json({ tracks: library.tracks, nextOffset: library.nextOffset });
   }),
 );
 
@@ -2351,7 +2442,7 @@ app.get("/rooms", requireAuth, security.roomsListLimiter, asyncHandler(async (_r
 app.post("/rooms", requireAuth, security.createRoomLimiter, async (req, res) => {
   let activeRoomCount;
   try {
-    activeRoomCount = (await db.getActiveRooms()).length;
+    activeRoomCount = await db.countActiveRooms();
   } catch (err) {
     log("ERROR counting active rooms", err.message);
     return res.status(500).json({ error: "Ошибка создания комнаты" });
@@ -2490,6 +2581,7 @@ app.post(
     }
     const fileUrl = createMediaUrl(req, req.file.filename);
     if (req.uploadGuard) req.uploadGuard.committed = true;
+    uploadStorageBytesCache = (uploadStorageBytesCache || 0) + req.file.size;
     log(
       "HTTP /upload",
       `room=${req.roomId} user=${req.userId} file=${req.file.filename} size=${req.file.size}`,
@@ -2861,13 +2953,11 @@ async function handleRoomWsMessage(ws, state, payload, operationRoomId) {
   const room = rooms[state.roomId];
   if (!room) return;
 
-  if (state.userId) {
-    try {
-      await db.updateParticipantLastSeen(state.roomId, state.userId);
-    } catch (_err) {
-      // ignore last_seen errors
-    }
-  }
+  // last_seen_at used to be UPDATEd here on every non-join frame (sync, chat,
+  // play, pause, seek). No query reads that column, so each frame paid an
+  // autocommit transaction — a WAL fsync at synchronous=FULL — for nothing.
+  // Liveness already lives in memory: state.lastSeenAtMonotonic drives the
+  // heartbeat sweep and markUserActive() runs for every inbound message.
 
   if (payload.type === "requestUploadToken") {
     if (!requireRoomLeader(ws, room, state, "requestUploadToken")) return;
@@ -3233,6 +3323,7 @@ async function startServer({
     log("Database initialized");
     await db.cleanupAuthRateLimits();
     await db.cleanupAbuseReports();
+    await db.cleanupCatalogIngestionJobs();
     cleanupOrphanedUploads();
     if (CATALOG_ENABLED) await catalogService.initialize();
     await db.deactivateActiveRoomsOnStartup();
@@ -3373,7 +3464,7 @@ async function startServer({
         // Null is fail-closed for chat until the account block list is loaded.
         blockedUserIds: null,
       };
-      socketState.set(ws, state);
+      registerSocketState(ws, state);
 
       markUserActive(state.userId);
       state._authPromise = Promise.resolve();
@@ -3410,11 +3501,11 @@ async function startServer({
             );
           }
           syncManager.removeSession(state.syncSessionId);
-          socketState.delete(ws);
+          unregisterSocketState(ws);
         })().catch((err) => {
           log("WS cleanup error", err.message || String(err));
           syncManager.removeSession(state.syncSessionId);
-          socketState.delete(ws);
+          unregisterSocketState(ws);
         });
         socketCleanupPromises.add(cleanup);
         cleanup.finally(() => socketCleanupPromises.delete(cleanup));
@@ -3502,6 +3593,11 @@ async function startServer({
           // Abuse-report retention used to run only at startup, so a
           // long-running process never enforced it.
           await db.cleanupAbuseReports();
+          // Terminal ingestion jobs had no retention at all.
+          await db.cleanupCatalogIngestionJobs();
+          // Refresh sqlite_stat1 after the day's deletions so the planner keeps
+          // choosing the right index instead of falling back to a scan.
+          await db.optimizeDatabase();
         } catch (err) {
           log("ERROR running database cleanup", err.message);
         }

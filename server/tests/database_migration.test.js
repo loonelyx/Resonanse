@@ -215,6 +215,29 @@ describe("database migrations", () => {
        WHERE type = 'table' AND name = 'abuse_reports'`,
     )).toEqual({ name: "abuse_reports" });
 
+    const indexNames = (await all(
+      database.db,
+      `SELECT name FROM sqlite_master WHERE type = 'index'`,
+    )).map((row) => row.name);
+    expect(indexNames).toEqual(expect.arrayContaining([
+      "idx_abuse_reports_message",
+      "idx_abuse_reports_room",
+      "idx_chat_messages_user",
+      "idx_user_catalog_track",
+      "idx_catalog_tracks_file",
+      "idx_catalog_jobs_requester",
+      "idx_rooms_active_updated",
+    ]));
+    expect(indexNames).not.toEqual(expect.arrayContaining([
+      "idx_users_id",
+      "idx_room_participants_room",
+      "idx_rooms_active",
+    ]));
+    expect(await get(
+      database.db,
+      "SELECT name FROM sqlite_master WHERE name = 'sqlite_stat1'",
+    )).toEqual({ name: "sqlite_stat1" });
+
     await expect(database.createPasswordUser({
       userId: "new-user",
       tokenSecret: "new-secret",

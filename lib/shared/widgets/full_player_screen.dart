@@ -42,8 +42,6 @@ typedef _FullPlayerVisualState = ({
   String? pendingRoomTrackUrl,
   String? roomOwnerId,
   String? roomOwnerNickname,
-  int participantRevision,
-  int messageRevision,
   String? localTrackId,
   String? localTrackTitle,
   String? localTrackArtist,
@@ -138,6 +136,11 @@ class FullPlayerScreen extends StatelessWidget {
                   final Track? currentTrack = libraryController.trackById(
                     localPlayer.currentTrackId,
                   );
+                  // participantsRevision/messagesRevision are deliberately NOT
+                  // part of this record: they change on every roster update and
+                  // every chat message, while the sections that use them own
+                  // their own Selector further down. Including them here
+                  // rebuilt the artwork and all five blur panels per message.
                   return (
                     isRoomMode: roomController.hasActiveRoom,
                     roomIsConnecting: roomController.isConnecting,
@@ -153,8 +156,6 @@ class FullPlayerScreen extends StatelessWidget {
                     pendingRoomTrackUrl: roomController.pendingRoomTrack?.url,
                     roomOwnerId: roomController.ownerId,
                     roomOwnerNickname: roomController.ownerNickname,
-                    participantRevision: roomController.participantsRevision,
-                    messageRevision: roomController.messagesRevision,
                     localTrackId: localPlayer.currentTrackId,
                     localTrackTitle: localPlayer.currentTitle,
                     localTrackArtist: localPlayer.currentArtist,
@@ -1272,37 +1273,77 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
           final double horizontalPadding = compact ? 14 : 20;
           return NotificationListener<ScrollNotification>(
             onNotification: _onPlayerScrollNotification,
-            child: CustomScrollView(
-              key: const ValueKey<String>('full-player-scroll'),
-              physics: const AlwaysScrollableScrollPhysics(
-                parent: BouncingScrollPhysics(),
-              ),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              slivers: <Widget>[
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    horizontalPadding,
-                    10,
-                    horizontalPadding,
-                    28 + MediaQuery.of(context).viewInsets.bottom,
-                  ),
-                  sliver: SliverList.list(
-                    children: <Widget>[
-                      _buildHeader(compact),
-                      const SizedBox(height: 10),
-                      _buildNowPlayingCard(viewport, compact),
-                      const SizedBox(height: 18),
-                      _buildQueueSection(compact),
-                      if (widget.isRoomMode) ...<Widget>[
-                        const SizedBox(height: 18),
-                        _buildParticipantsSection(),
-                        const SizedBox(height: 18),
-                        _buildChatSection(),
-                      ],
-                    ],
-                  ),
+            // All glass panels below live in one non-overlapping column, so the
+            // engine blurs the shared backdrop once for the whole group instead
+            // of once per panel. The full-screen scrim behind this subtree is
+            // deliberately outside the group: it sits under everything and must
+            // keep its own (stronger) blur.
+            child: BackdropGroup(
+              child: CustomScrollView(
+                key: const ValueKey<String>('full-player-scroll'),
+                physics: const AlwaysScrollableScrollPhysics(
+                  parent: BouncingScrollPhysics(),
                 ),
-              ],
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: <Widget>[
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      horizontalPadding,
+                      10,
+                      horizontalPadding,
+                      28 + MediaQuery.of(context).viewInsets.bottom,
+                    ),
+                    sliver: SliverList.list(
+                      children: <Widget>[
+                        _buildHeader(compact),
+                        const SizedBox(height: 10),
+                        _buildNowPlayingCard(viewport, compact),
+                        const SizedBox(height: 18),
+                        _buildQueueSection(compact),
+                        if (widget.isRoomMode) ...<Widget>[
+                          const SizedBox(height: 18),
+                          // Participants and chat are the only parts of the
+                          // player that react to room roster/message traffic.
+                          // Scoping them to their own revisions keeps a chat
+                          // message from rebuilding the artwork and every blur
+                          // panel above.
+                          Selector<RoomController, int>(
+                            selector:
+                                (
+                                  BuildContext context,
+                                  RoomController controller,
+                                ) => controller.participantsRevision,
+                            builder:
+                                (
+                                  BuildContext context,
+                                  int revision,
+                                  Widget? child,
+                                ) => _buildParticipantsSection(),
+                          ),
+                          const SizedBox(height: 18),
+                          Selector<RoomController, (int, int)>(
+                            selector:
+                                (
+                                  BuildContext context,
+                                  RoomController controller,
+                                ) => (
+                                  controller.messagesRevision,
+                                  controller.participantsRevision,
+                                ),
+                            builder:
+                                (
+                                  BuildContext context,
+                                  (int, int) revisions,
+                                  Widget? child,
+                                ) => _buildChatSection(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           );
         },
@@ -2176,6 +2217,11 @@ class _GlassSurface extends StatelessWidget {
       borderRadius: BorderRadius.circular(radius),
       border: Border.all(color: Colors.white.withValues(alpha: 0.15)),
       padding: padding,
+      // The player's panels are stacked in one column and never overlap, so the
+      // engine may blur the shared backdrop once instead of once per panel. In
+      // room mode that turned 6 full-screen blur passes per frame into 2 (the
+      // grouped panels plus the full-screen scrim, which is outside the group).
+      grouped: true,
       child: child,
     );
   }

@@ -125,6 +125,45 @@ class _SearchOverlayState extends State<SearchOverlay> {
     return !seenRecordings.add(_parseDisplayFor(track).dedupeKey);
   }
 
+  // Identity sets for the currently loaded feed, maintained incrementally.
+  //
+  // Both used to be rebuilt from the whole accumulated list on every page — and
+  // the list itself copied — so 40 background pages over ~800 tracks cost
+  // O(n^2) work on the UI isolate. They are re-seeded together with `_tracks`
+  // in [_replaceFeed].
+  final Set<String> _feedTrackIds = <String>{};
+  final Set<String> _feedRecordings = <String>{};
+
+  /// Appends a freshly fetched page, skipping ids and recordings already shown.
+  /// Returns the new feed list, or null when the page added nothing.
+  List<CatalogTrack>? _appendPage(List<CatalogTrack> pageTracks) {
+    final List<CatalogTrack> added = <CatalogTrack>[];
+    for (final CatalogTrack track in pageTracks) {
+      if (!_feedTrackIds.add(track.id)) continue;
+      if (_isRepeatRecording(track, _feedRecordings)) {
+        _feedTrackIds.remove(track.id);
+        continue;
+      }
+      added.add(track);
+    }
+    if (added.isEmpty) return null;
+    return <CatalogTrack>[..._tracks, ...added];
+  }
+
+  /// Replaces the feed wholesale (first page, restore, reset) and re-seeds the
+  /// identity sets from it.
+  void _replaceFeed(List<CatalogTrack> tracks) {
+    _tracks = tracks;
+    _feedTrackIds
+      ..clear()
+      ..addAll(tracks.map((CatalogTrack track) => track.id));
+    _feedRecordings
+      ..clear()
+      ..addAll(
+        tracks.map((CatalogTrack track) => _parseDisplayFor(track).dedupeKey),
+      );
+  }
+
   LibraryController? _libraryControllerOrNull() {
     try {
       return context.read<LibraryController>();
@@ -151,7 +190,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
         query == widget.initialQuery &&
         widget.initialTracks.isNotEmpty;
     if (restoredResults) {
-      _tracks = widget.initialTracks;
+      _replaceFeed(widget.initialTracks);
       // A restored session only knows the first page: keep the feed open so
       // scrolling (or the background prefetch) can continue discovering.
       _exhausted = false;
@@ -204,22 +243,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
         offset: nextOffset,
       );
       if (!mounted || requestId != _searchPageRequestId) return;
-      final Map<String, CatalogTrack> byId = <String, CatalogTrack>{
-        for (final CatalogTrack track in _tracks) track.id: track,
-      };
-      final Set<String> seenRecordings = <String>{
-        for (final CatalogTrack track in _tracks)
-          _parseDisplayFor(track).dedupeKey,
-      };
-      final List<CatalogTrack> merged = List<CatalogTrack>.of(_tracks);
-      for (final CatalogTrack track in page.tracks) {
-        if (byId.containsKey(track.id)) continue;
-        if (_isRepeatRecording(track, seenRecordings)) continue;
-        byId[track.id] = track;
-        merged.add(track);
-      }
+      final List<CatalogTrack>? merged = _appendPage(page.tracks);
       setState(() {
-        _tracks = merged;
+        if (merged != null) _tracks = merged;
         _nextSearchOffset = page.nextOffset;
         _exhausted = page.nextOffset == null;
         _loadedPages += 1;
@@ -266,22 +292,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
           offset: offset,
         ).timeout(_backgroundPageTimeout);
         if (!mounted || requestId != _searchPageRequestId) return;
-        final Map<String, CatalogTrack> byId = <String, CatalogTrack>{
-          for (final CatalogTrack track in _tracks) track.id: track,
-        };
-        final Set<String> seenRecordings = <String>{
-          for (final CatalogTrack track in _tracks)
-            _parseDisplayFor(track).dedupeKey,
-        };
-        final List<CatalogTrack> merged = List<CatalogTrack>.of(_tracks);
-        for (final CatalogTrack track in page.tracks) {
-          if (byId.containsKey(track.id)) continue;
-          if (_isRepeatRecording(track, seenRecordings)) continue;
-          byId[track.id] = track;
-          merged.add(track);
-        }
+        final List<CatalogTrack>? merged = _appendPage(page.tracks);
         setState(() {
-          _tracks = merged;
+          if (merged != null) _tracks = merged;
           _nextSearchOffset = page.nextOffset;
           _exhausted = page.nextOffset == null;
           _loadedPages += 1;
@@ -487,7 +500,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
       widget.onResultsChanged?.call(query, const <CatalogTrack>[]);
       if (mounted) {
         setState(() {
-          _tracks = const <CatalogTrack>[];
+          _replaceFeed(const <CatalogTrack>[]);
           _error = null;
           _isLoading = false;
         });
@@ -521,7 +534,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
       if (!mounted || requestId != _requestId) return;
       widget.onResultsChanged?.call(query, page.tracks);
       setState(() {
-        _tracks = page.tracks;
+        _replaceFeed(page.tracks);
         _nextSearchOffset = page.nextOffset;
         _exhausted = page.nextOffset == null;
         _loadedPages = page.tracks.isEmpty ? 0 : 1;
@@ -530,7 +543,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
     } catch (error) {
       if (!mounted || requestId != _requestId) return;
       setState(() {
-        _tracks = const <CatalogTrack>[];
+        _replaceFeed(const <CatalogTrack>[]);
         _error = error.toString().replaceFirst('Exception: ', '');
       });
     } finally {

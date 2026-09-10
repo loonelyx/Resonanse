@@ -255,11 +255,28 @@ class MainActivity : AudioServiceActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             "com.resonanse.app/performance",
         ).setMethodCallHandler { call, result ->
-            if (call.method != "getProfile") {
+            if (call.method != "getProfile" && call.method != "getDiagnostics") {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
             val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            if (call.method == "getDiagnostics") {
+                val memoryInfo = ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo)
+                result.success(
+                    mapOf(
+                        "manufacturer" to Build.MANUFACTURER,
+                        "model" to Build.MODEL,
+                        "sdkInt" to Build.VERSION.SDK_INT,
+                        "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+                        "isLowRamDevice" to activityManager.isLowRamDevice,
+                        "memoryClassMb" to activityManager.memoryClass,
+                        "availableMemoryMb" to (memoryInfo.availMem / (1024L * 1024L)),
+                        "totalMemoryMb" to (memoryInfo.totalMem / (1024L * 1024L)),
+                        "isLowMemory" to memoryInfo.lowMemory,
+                    ),
+                )
+                return@setMethodCallHandler
+            }
             result.success(
                 mapOf(
                     "isLowRamDevice" to activityManager.isLowRamDevice,

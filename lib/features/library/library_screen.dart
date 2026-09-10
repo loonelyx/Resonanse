@@ -61,25 +61,29 @@ class _LibraryScreenState extends State<LibraryScreen> {
           (LocalPlayerController player) => player.hasTrack,
         );
 
-    return Consumer<LibraryController>(
-      builder:
-          (BuildContext context, LibraryController library, Widget? child) {
-            return Padding(
-              padding: EdgeInsets.only(bottom: hasMiniPlayer ? 18 : 0),
-              child: Column(
-                children: <Widget>[
-                  // Контент
-                  Expanded(
-                    child: _buildLibraryContent(
-                      context,
-                      library,
-                      hasMiniPlayer: hasMiniPlayer,
-                    ),
+    return Padding(
+      padding: EdgeInsets.only(bottom: hasMiniPlayer ? 18 : 0),
+      child: Column(
+        children: <Widget>[
+          // Keep the provider subscription at the content boundary. Playback
+          // chrome/insets above this subtree do not need to be rebuilt when the
+          // library reports scan progress or a track mutation.
+          Expanded(
+            child: Consumer<LibraryController>(
+              builder:
+                  (
+                    BuildContext context,
+                    LibraryController library,
+                    Widget? child,
+                  ) => _buildLibraryContent(
+                    context,
+                    library,
+                    hasMiniPlayer: hasMiniPlayer,
                   ),
-                ],
-              ),
-            );
-          },
+            ),
+          ),
+        ],
+      ),
     );
   }
 

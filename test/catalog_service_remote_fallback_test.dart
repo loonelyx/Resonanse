@@ -87,6 +87,23 @@ Future<http.Response> _directSoundCloudTracksHandler(
 }
 
 void main() {
+  test('room playback polling uses bounded exponential backoff', () {
+    expect(
+      CatalogService.roomPlaybackPollDelay(0),
+      const Duration(milliseconds: 750),
+    );
+    expect(
+      CatalogService.roomPlaybackPollDelay(1),
+      const Duration(milliseconds: 1500),
+    );
+    expect(CatalogService.roomPlaybackPollDelay(2), const Duration(seconds: 3));
+    expect(CatalogService.roomPlaybackPollDelay(3), const Duration(seconds: 6));
+    expect(
+      CatalogService.roomPlaybackPollDelay(20),
+      const Duration(seconds: 12),
+    );
+  });
+
   group('CatalogService.play remote fallback', () {
     setUp(() {
       CatalogService.resetConnectionStateForTesting();

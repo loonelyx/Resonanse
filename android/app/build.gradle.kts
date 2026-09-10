@@ -57,6 +57,8 @@ val requestedFlutterPlatforms =
         ?.filter(String::isNotEmpty)
         ?.takeIf(List<String>::isNotEmpty)
         ?: flutterPlatformToAndroidAbi.keys.toList()
+val splitPerAbiRequested =
+    providers.gradleProperty("split-per-abi").orNull?.toBooleanStrictOrNull() == true
 val requestedAndroidAbis =
     requestedFlutterPlatforms.map { platform ->
         flutterPlatformToAndroidAbi[platform]
@@ -137,6 +139,7 @@ android {
         targetSdk = 36
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        resourceConfigurations += listOf("ru")
     }
 
     buildTypes {
@@ -170,8 +173,10 @@ android {
     // package third-party native libraries for an ABI that lacks libflutter.so
     // and libapp.so.
     buildTypes.configureEach {
-        ndk.abiFilters.clear()
-        ndk.abiFilters.addAll(requestedAndroidAbis)
+        if (!splitPerAbiRequested) {
+            ndk.abiFilters.clear()
+            ndk.abiFilters.addAll(requestedAndroidAbis)
+        }
     }
 }
 

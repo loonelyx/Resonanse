@@ -25,6 +25,13 @@ function searchTracksUrl(webApiBase, query, clientId, limit, offset) {
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const WEB_CLIENT_TTL_MS = 3 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15_000;
+// Resolving one playback URL costs two upstream HTTP calls. Every listener in a
+// room asks for the same track within seconds of each other, so without a cache
+// a four-person room paid eight external requests for one track. The window is
+// deliberately short: the resolved CDN URL is itself short-lived, so this only
+// collapses the burst around a single track change.
+const PLAYBACK_CACHE_TTL_MS = 45_000;
+const PLAYBACK_CACHE_MAX_ENTRIES = 256;
 const WEB_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
@@ -203,6 +210,7 @@ class SoundCloudProvider {
     webApiBase = DEFAULT_WEB_API_BASE,
     fetchImpl = globalThis.fetch,
     ytDlp = new YtDlpAdapter(),
+    playbackCacheTtlMs = PLAYBACK_CACHE_TTL_MS,
   } = {}) {
     this.clientId = String(clientId || "").trim();
     this.clientSecret = String(clientSecret || "").trim();
@@ -220,6 +228,12 @@ class SoundCloudProvider {
     this.webClientId = null;
     this.webClientExpiresAt = 0;
     this.webClientRequest = null;
+    this.playbackCacheTtlMs = Math.max(0, Number(playbackCacheTtlMs) || 0);
+    // trackId -> { expiresAt, playback } for settled results, plus an in-flight
+    // map so simultaneous listeners share one upstream resolution instead of
+    // racing each other.
+    this.playbackCache = new Map();
+    this.playbackRequests = new Map();
   }
 
   get usesOfficialApi() {
@@ -319,16 +333,71 @@ class SoundCloudProvider {
       error.code = "soundcloud_invalid_track_id";
       throw error;
     }
+    const permalink = String(permalinkUrl || "").trim();
+    // The cache key includes the permalink because the yt-dlp fallback path
+    // depends on it: the same id with and without a permalink can legitimately
+    // resolve differently.
+    const cacheKey = `${safeId}|${permalink}`;
+    const cached = this._cachedPlayback(cacheKey);
+    if (cached) return cached;
+
+    const inFlight = this.playbackRequests.get(cacheKey);
+    if (inFlight) return inFlight;
+
+    const request = this._resolvePlayback(safeId, permalink)
+      .then((playback) => {
+        this._cachePlayback(cacheKey, playback);
+        return playback;
+      })
+      .finally(() => {
+        if (this.playbackRequests.get(cacheKey) === request) {
+          this.playbackRequests.delete(cacheKey);
+        }
+      });
+    this.playbackRequests.set(cacheKey, request);
+    return request;
+  }
+
+  async _resolvePlayback(safeId, permalink) {
     try {
       return await this._nativePlayback(safeId);
     } catch (error) {
-      const permalink = String(permalinkUrl || "").trim();
       if (!isSoundCloudPermalink(permalink)) throw error;
       const fallback = await this._ytDlpResolve(permalink, {
         expectedTrackId: safeId,
         nativeError: error,
       });
       return fallback.playback;
+    }
+  }
+
+  _cachedPlayback(cacheKey) {
+    if (this.playbackCacheTtlMs <= 0) return null;
+    const entry = this.playbackCache.get(cacheKey);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      this.playbackCache.delete(cacheKey);
+      return null;
+    }
+    return entry.playback;
+  }
+
+  _cachePlayback(cacheKey, playback) {
+    if (this.playbackCacheTtlMs <= 0) return;
+    // Map preserves insertion order and every entry shares one TTL, so expiring
+    // from the front stops at the first live entry.
+    const now = Date.now();
+    for (const [key, entry] of this.playbackCache) {
+      if (entry.expiresAt > now) break;
+      this.playbackCache.delete(key);
+    }
+    this.playbackCache.delete(cacheKey);
+    this.playbackCache.set(cacheKey, {
+      playback,
+      expiresAt: now + this.playbackCacheTtlMs,
+    });
+    while (this.playbackCache.size > PLAYBACK_CACHE_MAX_ENTRIES) {
+      this.playbackCache.delete(this.playbackCache.keys().next().value);
     }
   }
 

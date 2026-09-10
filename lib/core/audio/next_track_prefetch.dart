@@ -21,6 +21,25 @@ class PrefetchedPlayback {
   final DateTime resolvedAt;
 }
 
+/// Position events arrive several times per second. The lookup itself is cheap
+/// when a result is already pending, but repeatedly walking failure backoff maps
+/// and the playlist is still needless work on every audio tick.
+bool shouldCheckNextTrackPrefetch({
+  required String? previousNextTrackId,
+  required String? nextTrackId,
+  required Duration? previousPosition,
+  required Duration position,
+  Duration interval = const Duration(seconds: 1),
+}) {
+  if (nextTrackId == null || nextTrackId != previousNextTrackId) return true;
+  if (previousPosition == null) return true;
+  // A seek/restart moves the position backwards. Treat it as a new trigger;
+  // otherwise the old high-water mark suppresses checks until playback catches
+  // up to the pre-seek position.
+  if (position < previousPosition) return true;
+  return position - previousPosition >= interval;
+}
+
 /// Typedefs for injectable dependencies.
 typedef NextTrackResolver = Future<CatalogPlayback> Function(Track track);
 typedef ArtworkPrefetcher = Future<void> Function(CatalogTrack track);

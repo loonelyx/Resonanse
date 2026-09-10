@@ -77,7 +77,10 @@ Future<void> main() async {
 
     // Catalog tracks: device files are governed by the library preference
     // and excluded from the section by default.
-    library.addTracks(<Track>[track('a', local: false), track('b', local: false)]);
+    library.addTracks(<Track>[
+      track('a', local: false),
+      track('b', local: false),
+    ]);
     expect(library.recentlyPlayed, isEmpty);
 
     await library.markAsPlayed('b');

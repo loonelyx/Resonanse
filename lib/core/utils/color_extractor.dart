@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 @immutable
@@ -42,7 +42,10 @@ class ColorExtractor {
     int dominantCount = _shaderColorSlots,
   }) async {
     try {
-      return _extractPalette(await _samplePixels(image), dominantCount);
+      final _PaletteRequest? request = await _readImageBytes(image);
+      if (request == null) return defaultPalette();
+      return await _extractPaletteAsync(request, dominantCount) ??
+          defaultPalette();
     } catch (error) {
       debugPrint('[ColorExtractor] Error: $error');
       return defaultPalette();
@@ -79,20 +82,67 @@ class ColorExtractor {
     dominantCount: dominantCount,
   ))?.colors;
 
+  /// [cacheKey] enables memoization of the result. Pass a value that identifies
+  /// the *bytes* — an artwork file path is fine, since covers are written to
+  /// content-addressed paths. Without it every return to a previously played
+  /// track re-runs the whole clustering pipeline.
   static Future<ArtworkPalette?> tryExtractPaletteFromImageProvider(
     ImageProvider imageProvider, {
     int dominantCount = _shaderColorSlots,
+    String? cacheKey,
   }) async {
+    final String? memoKey = cacheKey == null
+        ? null
+        : '$cacheKey#$dominantCount';
+    if (memoKey != null) {
+      final ArtworkPalette? cached = _lookupPalette(memoKey);
+      if (cached != null) return cached;
+    }
     try {
       final ui.Image image = await _loadImage(imageProvider);
-      final List<Color> pixels = await _samplePixels(image);
-      if (pixels.isEmpty) return null;
-      return _extractPalette(pixels, dominantCount);
+      final _PaletteRequest? request = await _readImageBytes(image);
+      if (request == null) return null;
+      final ArtworkPalette? palette = await _extractPaletteAsync(
+        request,
+        dominantCount,
+        nullWhenEmpty: true,
+      );
+      if (palette != null && memoKey != null) _storePalette(memoKey, palette);
+      return palette;
     } catch (error) {
       debugPrint('[ColorExtractor] Error: $error');
       return null;
     }
   }
+
+  // Small LRU of computed palettes. Only successful extractions are cached: a
+  // failure is usually a missing file that may come back later.
+  static const int _paletteCacheCapacity = 32;
+  static final Map<String, ArtworkPalette> _paletteCache =
+      <String, ArtworkPalette>{};
+
+  static ArtworkPalette? _lookupPalette(String key) {
+    final ArtworkPalette? cached = _paletteCache.remove(key);
+    if (cached == null) return null;
+    // Re-inserting moves the key to the back of the insertion order, which is
+    // what makes eviction from the front an LRU rather than a FIFO.
+    _paletteCache[key] = cached;
+    return cached;
+  }
+
+  static void _storePalette(String key, ArtworkPalette palette) {
+    _paletteCache.remove(key);
+    _paletteCache[key] = palette;
+    while (_paletteCache.length > _paletteCacheCapacity) {
+      _paletteCache.remove(_paletteCache.keys.first);
+    }
+  }
+
+  @visibleForTesting
+  static void clearPaletteCache() => _paletteCache.clear();
+
+  @visibleForTesting
+  static int get paletteCacheSize => _paletteCache.length;
 
   static Future<ui.Image> _loadImage(ImageProvider provider) async {
     final ImageStream stream = provider.resolve(const ImageConfiguration());
@@ -126,32 +176,87 @@ class ColorExtractor {
   }
 
   static Future<List<Color>> _samplePixels(ui.Image image) async {
+    final _PaletteRequest? request = await _readImageBytes(image);
+    if (request == null) return <Color>[];
+    return _decodePixels(request);
+  }
+
+  @visibleForTesting
+  static Future<List<Color>> samplePixelsForTesting(ui.Image image) =>
+      _samplePixels(image);
+
+  /// Reads the raw RGBA bytes off the image. `toByteData` is the only part that
+  /// must stay on this isolate (it touches the engine's image handle); the
+  /// histogram and k-means run on the bytes alone and are therefore portable.
+  static Future<_PaletteRequest?> _readImageBytes(ui.Image image) async {
     final ByteData? data = await image.toByteData(
       format: ui.ImageByteFormat.rawRgba,
     );
-    if (data == null) return <Color>[];
-
+    if (data == null) return null;
     final int width = image.width;
     final int height = image.height;
-    final int step = math.sqrt((width * height) / 6400).ceil().clamp(1, 32);
-    final List<Color> pixels = <Color>[];
+    final int step = math
+        .sqrt((width * height) / _maxSampledPixels)
+        .ceil()
+        .clamp(1, 32);
+    return _PaletteRequest(
+      // A view over the engine's buffer cannot cross an isolate boundary, so the
+      // bytes are copied once here. At the artwork's decode cap (160x160) that
+      // is ~100 KB.
+      bytes: Uint8List.fromList(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+      ),
+      width: width,
+      height: height,
+      step: step,
+    );
+  }
 
+  static const int _maxSampledPixels = 6400;
+
+  static List<Color> _decodePixels(_PaletteRequest request) {
+    final Uint8List bytes = request.bytes;
+    final int width = request.width;
+    final int height = request.height;
+    final int step = request.step;
+    final List<Color> pixels = <Color>[];
     for (int y = 0; y < height; y += step) {
       for (int x = 0; x < width; x += step) {
         final int offset = (y * width + x) * 4;
-        final int alpha = data.getUint8(offset + 3);
-        if (alpha < 128) continue;
+        if (offset + 3 >= bytes.length) continue;
+        if (bytes[offset + 3] < 128) continue;
         pixels.add(
           Color.fromARGB(
             255,
-            data.getUint8(offset),
-            data.getUint8(offset + 1),
-            data.getUint8(offset + 2),
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
           ),
         );
       }
     }
     return pixels;
+  }
+
+  /// Runs histogram + k-means + family merging on a background isolate.
+  ///
+  /// The whole pipeline used to be synchronous on the UI isolate: up to 6400
+  /// pixels binned, clustered over 12 k-means iterations, then a `while (true)`
+  /// pairwise merge over the clusters. That is the visible jank when a track
+  /// changes. `compute` moves all of it off the UI isolate; only the RGBA byte
+  /// copy stays behind.
+  static Future<ArtworkPalette?> _extractPaletteAsync(
+    _PaletteRequest request,
+    int dominantCount, {
+    bool nullWhenEmpty = false,
+  }) async {
+    final _PaletteResult result = await compute(
+      _computePalette,
+      _PaletteJob(request: request, dominantCount: dominantCount),
+      debugLabel: 'ColorExtractor.palette',
+    );
+    if (result.empty && nullWhenEmpty) return null;
+    return result.palette;
   }
 
   @visibleForTesting
@@ -539,6 +644,56 @@ class ColorExtractor {
     Color(0xFF0A0A0A),
     Color(0xFF1A1A1A),
   ];
+}
+
+/// Raw pixel payload handed to the palette isolate.
+@immutable
+class _PaletteRequest {
+  const _PaletteRequest({
+    required this.bytes,
+    required this.width,
+    required this.height,
+    required this.step,
+  });
+
+  final Uint8List bytes;
+  final int width;
+  final int height;
+  final int step;
+}
+
+@immutable
+class _PaletteJob {
+  const _PaletteJob({required this.request, required this.dominantCount});
+
+  final _PaletteRequest request;
+  final int dominantCount;
+}
+
+/// `empty` distinguishes "the image had no opaque pixels" from "the palette is
+/// the neutral fallback", which the player needs in order to keep its top bar
+/// neutral rather than pretending it read a real cover.
+@immutable
+class _PaletteResult {
+  const _PaletteResult({required this.palette, required this.empty});
+
+  final ArtworkPalette palette;
+  final bool empty;
+}
+
+/// Isolate entry point. Must stay a top-level function.
+_PaletteResult _computePalette(_PaletteJob job) {
+  final List<Color> pixels = ColorExtractor._decodePixels(job.request);
+  if (pixels.isEmpty) {
+    return _PaletteResult(
+      palette: ColorExtractor.defaultPalette(),
+      empty: true,
+    );
+  }
+  return _PaletteResult(
+    palette: ColorExtractor._extractPalette(pixels, job.dominantCount),
+    empty: false,
+  );
 }
 
 class _HistogramBin {

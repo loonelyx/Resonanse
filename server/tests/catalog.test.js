@@ -432,6 +432,82 @@ describe("SoundCloud catalog provider", () => {
     });
   });
 
+  test("shares one upstream resolution across listeners of the same track", async () => {
+    const webClientId = "c".repeat(32);
+    const track = {
+      id: 606,
+      kind: "track",
+      title: "Shared Track",
+      permalink_url: "https://soundcloud.com/artist/shared-track",
+      streamable: true,
+      policy: "ALLOW",
+      track_authorization: "auth",
+      duration: 60000,
+      user: { username: "Artist" },
+      media: {
+        transcodings: [{
+          url: "https://api-v2.soundcloud.com/media/track/stream/progressive",
+          preset: "mp3_0_1",
+          snipped: false,
+          format: { protocol: "progressive", mime_type: "audio/mpeg" },
+        }],
+      },
+    };
+    let trackRequests = 0;
+    let resolveRequests = 0;
+    const provider = new SoundCloudProvider({
+      clientId: "",
+      clientSecret: "",
+      publicWebEnabled: true,
+      fetchImpl: async (url) => {
+        const target = String(url);
+        if (target.startsWith("https://m.soundcloud.com/search/sounds")) {
+          return fakeResponse(nextDataHtml({
+            runtimeConfig: { clientId: webClientId },
+          }));
+        }
+        if (target.startsWith("https://api-v2.soundcloud.com/tracks/606")) {
+          trackRequests += 1;
+          return fakeResponse(track);
+        }
+        resolveRequests += 1;
+        return fakeResponse({
+          url: "https://cf-media.sndcdn.com/shared-track.mp3?Policy=temporary",
+        });
+      },
+    });
+
+    // Four listeners in a room ask at once: one upstream pair, not four.
+    const results = await Promise.all([
+      provider.playback("606"),
+      provider.playback("606"),
+      provider.playback("606"),
+      provider.playback("606"),
+    ]);
+    for (const result of results) {
+      expect(result.url).toContain("shared-track.mp3");
+    }
+    expect(trackRequests).toBe(1);
+    expect(resolveRequests).toBe(1);
+
+    // A later listener inside the TTL is served from the cache.
+    await expect(provider.playback("606")).resolves.toMatchObject({
+      protocol: "progressive",
+    });
+    expect(trackRequests).toBe(1);
+    expect(resolveRequests).toBe(1);
+
+    // An expired entry resolves again rather than serving a stale signed URL.
+    for (const entry of provider.playbackCache.values()) {
+      entry.expiresAt = Date.now() - 1;
+    }
+    await expect(provider.playback("606")).resolves.toMatchObject({
+      protocol: "progressive",
+    });
+    expect(trackRequests).toBe(2);
+    expect(resolveRequests).toBe(2);
+  });
+
   test("rejects non-SoundCloud import URLs before making a request", async () => {
     const fetchImpl = jest.fn();
     const provider = new SoundCloudProvider({ clientId: "", clientSecret: "", fetchImpl });
@@ -506,6 +582,9 @@ describe("SoundCloud catalog provider", () => {
       publicWebEnabled: true,
       ytDlp,
       fetchImpl: async () => fakeResponse({}, { status: 503 }),
+      // The preview-only invariant must be re-checked against the upstream on
+      // every call in this test, so the playback cache is switched off here.
+      playbackCacheTtlMs: 0,
     });
     provider.webClientId = "y".repeat(32);
     provider.webClientExpiresAt = Date.now() + 60_000;

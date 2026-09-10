@@ -523,6 +523,58 @@ async function migrateToVersion7() {
   }
 }
 
+// Indexes for the write and cleanup paths. Every entry below was confirmed as a
+// full table SCAN by EXPLAIN QUERY PLAN and measured on a synthetic database at
+// production row counts (40k messages, 40k reports, 20k tracks).
+//
+// The load-bearing ones are the foreign keys pointing INTO chat_messages and
+// catalog_tracks: SQLite has to prove no child row references a deleted parent,
+// and without an index on the child column that proof is a full scan of the
+// child table on every single deleted row. The chat trim runs in the same
+// transaction as every INSERT, so an unindexed abuse_reports(message_id) taxed
+// each chat message with a 40k-row scan.
+//
+// Two existing indexes are dropped as pure write overhead:
+//   * idx_users_id duplicates the users(user_id) PRIMARY KEY.
+//   * idx_room_participants_room is a prefix of UNIQUE(room_id, user_id), which
+//     SQLite can already use for room_id lookups.
+// idx_rooms_active is replaced by a (is_active, updated_at) covering pair so the
+// old-room cleanup stops scanning deactivated rooms.
+const VERSION8_INDEXES = Object.freeze([
+  // FK child columns referencing chat_messages / rooms.
+  "CREATE INDEX IF NOT EXISTS idx_abuse_reports_message ON abuse_reports(message_id)",
+  "CREATE INDEX IF NOT EXISTS idx_abuse_reports_room ON abuse_reports(room_id)",
+  // Account export and the abuse-report evidence lookup filter by author.
+  `CREATE INDEX IF NOT EXISTS idx_chat_messages_user
+     ON chat_messages(user_id, timestamp, id)`,
+  // FK child column referencing catalog_tracks; drives the prune sweep.
+  "CREATE INDEX IF NOT EXISTS idx_user_catalog_track ON user_catalog_tracks(catalog_id)",
+  // Shared-file reference counting before a stored MP3 may be deleted.
+  `CREATE INDEX IF NOT EXISTS idx_catalog_tracks_file
+     ON catalog_tracks(stored_filename) WHERE stored_filename IS NOT NULL`,
+  // Per-account active ingestion quota.
+  `CREATE INDEX IF NOT EXISTS idx_catalog_jobs_requester
+     ON catalog_ingestion_jobs(requested_by, status)`,
+  // Room cleanup filters is_active AND orders/filters by updated_at.
+  "CREATE INDEX IF NOT EXISTS idx_rooms_active_updated ON rooms(is_active, updated_at)",
+]);
+
+const VERSION8_REDUNDANT_INDEXES = Object.freeze([
+  "idx_users_id",
+  "idx_room_participants_room",
+  "idx_rooms_active",
+]);
+
+async function migrateToVersion8() {
+  for (const sql of VERSION8_INDEXES) await rawRun(sql);
+  for (const name of VERSION8_REDUNDANT_INDEXES) {
+    await rawRun(`DROP INDEX IF EXISTS ${name}`);
+  }
+  // The query planner uses sqlite_stat1 to choose between these indexes and a
+  // scan. Without it every decision is made from hardcoded guesses.
+  await rawRun("ANALYZE");
+}
+
 // Versioned, transactional schema upgrade. Every pre-versioned database is
 // backed up before its first mutation so a failed application upgrade remains
 // recoverable without guessing the previous schema.
@@ -578,6 +630,10 @@ function initDatabase() {
           if (currentVersion < 7) {
             await migrateToVersion7();
             await rawRun("PRAGMA user_version = 7");
+          }
+          if (currentVersion < 8) {
+            await migrateToVersion8();
+            await rawRun("PRAGMA user_version = 8");
           }
           await rawRun("COMMIT");
           console.log(
@@ -687,6 +743,14 @@ function getActiveRooms() {
       },
     );
   });
+}
+
+// The room-creation limit needs one number, not the joined list. COUNT(*) over
+// idx_rooms_active_updated skips the LEFT JOIN, the GROUP BY and the temporary
+// b-tree that the full listing builds.
+function countActiveRooms() {
+  return rawGet("SELECT COUNT(*) AS count FROM rooms WHERE is_active = 1")
+    .then((row) => Number(row?.count || 0));
 }
 
 // Получить комнату по ID
@@ -929,6 +993,11 @@ function getRoomParticipantsSortedByJoinTime(roomId) {
 }
 
 // Обновить last_seen участника
+//
+// Deliberately not called from the WebSocket hot path: no query reads
+// last_seen_at, so writing it per frame cost an autocommit WAL fsync for
+// nothing. The column is set on join/rejoin by addParticipant and stays as
+// operational provenance. Kept for admin tooling that may want to touch it.
 function updateParticipantLastSeen(roomId, userId) {
   return new Promise((resolve, reject) => {
     const now = new Date().toISOString();
@@ -1304,22 +1373,34 @@ function resetUserSecret(userId) {
   });
 }
 
+function evaluateModerationState(row, at = new Date()) {
+  if (!row) return null;
+  const suspendedUntil = row.suspended_until
+    ? Date.parse(row.suspended_until)
+    : Number.NaN;
+  return {
+    suspended: Number.isFinite(suspendedUntil) && suspendedUntil > at.getTime(),
+    suspendedUntil: row.suspended_until || null,
+    reason: row.suspension_reason || null,
+  };
+}
+
 function getUserModerationState(userId, at = new Date()) {
   return rawGet(
     `SELECT suspended_until, suspension_reason
      FROM users WHERE user_id = ?`,
     [userId],
-  ).then((row) => {
-    if (!row) return null;
-    const suspendedUntil = row.suspended_until
-      ? Date.parse(row.suspended_until)
-      : Number.NaN;
-    return {
-      suspended: Number.isFinite(suspendedUntil) && suspendedUntil > at.getTime(),
-      suspendedUntil: row.suspended_until || null,
-      reason: row.suspension_reason || null,
-    };
-  });
+  ).then((row) => evaluateModerationState(row, at));
+}
+
+// Token verification and the suspension check read the same users row. Fetching
+// both columns once turns every authenticated request from two SELECTs into one.
+function getUserAuthContext(userId) {
+  return rawGet(
+    `SELECT token_secret, suspended_until, suspension_reason
+     FROM users WHERE user_id = ?`,
+    [userId],
+  );
 }
 
 function setUserSuspension(userId, suspendedUntil, reason) {
@@ -1550,68 +1631,100 @@ function cleanupAbuseReports({
   ).then((result) => result.changes);
 }
 
+// Read-only export. It used to take BEGIN IMMEDIATE — a write lock — for an
+// operation that only reads, so exporting a large account blocked every room
+// write for its whole duration. BEGIN DEFERRED gives the same point-in-time
+// snapshot (a WAL reader sees one consistent view) without acquiring the write
+// lock. It still occupies the transaction queue, so the export stays bounded by
+// LIMIT and the overflow guard.
 function getUserDataExport(userId, maxRowsPerSection = 5000) {
-  return withImmediateTransaction(async (connection) => {
-    const profile = await connectionGet(
-      connection,
-      `SELECT user_id, username, nickname, created_at, last_login_at,
-              suspended_until, suspension_reason, accepted_policy_version,
-              accepted_policy_at
-       FROM users WHERE user_id = ?`,
-      [userId],
-    );
-    if (!profile) return null;
-    const [rooms, messages, catalog, blocks, reports] = await Promise.all([
-      connectionAll(
-        connection,
-        `SELECT room_id, name, is_private, created_at, updated_at, is_active
-         FROM rooms WHERE owner_id = ? ORDER BY created_at ASC LIMIT ?`,
-        [userId, maxRowsPerSection + 1],
-      ),
-      connectionAll(
-        connection,
-        `SELECT id AS message_id, room_id, text, timestamp
-         FROM chat_messages WHERE user_id = ? ORDER BY timestamp ASC, id ASC LIMIT ?`,
-        [userId, maxRowsPerSection + 1],
-      ),
-      connectionAll(
-        connection,
-        `SELECT uct.catalog_id, uct.added_at, ct.provider, ct.title, ct.artist,
-                ct.permalink_url, ct.storage_state
-         FROM user_catalog_tracks uct
-         INNER JOIN catalog_tracks ct ON ct.catalog_id = uct.catalog_id
-         WHERE uct.user_id = ? ORDER BY uct.added_at ASC LIMIT ?`,
-        [userId, maxRowsPerSection + 1],
-      ),
-      connectionAll(
-        connection,
-        `SELECT blocked_id AS user_id, created_at
-         FROM user_blocks WHERE blocker_id = ? ORDER BY created_at ASC LIMIT ?`,
-        [userId, maxRowsPerSection + 1],
-      ),
-      connectionAll(
-        connection,
-        `SELECT report_id, reported_user_id, room_id, message_id, category,
-                comment, status, created_at, resolved_at, resolution_note
-         FROM abuse_reports WHERE reporter_id = ? ORDER BY created_at ASC LIMIT ?`,
-        [userId, maxRowsPerSection + 1],
-      ),
-    ]);
-    const sections = { rooms, messages, catalog, blocks, reports };
-    const exportOverflow = Object.values(sections).some(
-      (rows) => rows.length > maxRowsPerSection,
-    );
-    return {
-      profile,
-      ...Object.fromEntries(
-        Object.entries(sections).map(([name, rows]) => [
-          name,
-          rows.slice(0, maxRowsPerSection),
-        ]),
-      ),
-      exportOverflow,
-    };
+  return enqueueTransaction(async () => {
+    if (!databaseInitialized || databaseClosed) {
+      throw new Error("Database is not initialized");
+    }
+    const connection = await openTransactionConnection(dbPath);
+    try {
+      const profile = activeSqliteProfile || resolveSqliteProfile();
+      await applySqliteProfile(connection, profile, { verify: false });
+      await connectionRun(connection, "BEGIN DEFERRED");
+      try {
+        const result = await readUserDataExport(
+          connection,
+          userId,
+          maxRowsPerSection,
+        );
+        await connectionRun(connection, "COMMIT");
+        return result;
+      } catch (error) {
+        await connectionRun(connection, "ROLLBACK").catch(() => {});
+        throw error;
+      }
+    } finally {
+      await closeConnection(connection).catch(() => {});
+    }
   });
+}
+
+async function readUserDataExport(connection, userId, maxRowsPerSection) {
+  const profile = await connectionGet(
+    connection,
+    `SELECT user_id, username, nickname, created_at, last_login_at,
+            suspended_until, suspension_reason, accepted_policy_version,
+            accepted_policy_at
+     FROM users WHERE user_id = ?`,
+    [userId],
+  );
+  if (!profile) return null;
+  const [rooms, messages, catalog, blocks, reports] = await Promise.all([
+    connectionAll(
+      connection,
+      `SELECT room_id, name, is_private, created_at, updated_at, is_active
+       FROM rooms WHERE owner_id = ? ORDER BY created_at ASC LIMIT ?`,
+      [userId, maxRowsPerSection + 1],
+    ),
+    connectionAll(
+      connection,
+      `SELECT id AS message_id, room_id, text, timestamp
+       FROM chat_messages WHERE user_id = ? ORDER BY timestamp ASC, id ASC LIMIT ?`,
+      [userId, maxRowsPerSection + 1],
+    ),
+    connectionAll(
+      connection,
+      `SELECT uct.catalog_id, uct.added_at, ct.provider, ct.title, ct.artist,
+              ct.permalink_url, ct.storage_state
+       FROM user_catalog_tracks uct
+       INNER JOIN catalog_tracks ct ON ct.catalog_id = uct.catalog_id
+       WHERE uct.user_id = ? ORDER BY uct.added_at ASC LIMIT ?`,
+      [userId, maxRowsPerSection + 1],
+    ),
+    connectionAll(
+      connection,
+      `SELECT blocked_id AS user_id, created_at
+       FROM user_blocks WHERE blocker_id = ? ORDER BY created_at ASC LIMIT ?`,
+      [userId, maxRowsPerSection + 1],
+    ),
+    connectionAll(
+      connection,
+      `SELECT report_id, reported_user_id, room_id, message_id, category,
+              comment, status, created_at, resolved_at, resolution_note
+       FROM abuse_reports WHERE reporter_id = ? ORDER BY created_at ASC LIMIT ?`,
+      [userId, maxRowsPerSection + 1],
+    ),
+  ]);
+  const sections = { rooms, messages, catalog, blocks, reports };
+  const exportOverflow = Object.values(sections).some(
+    (rows) => rows.length > maxRowsPerSection,
+  );
+  return {
+    profile,
+    ...Object.fromEntries(
+      Object.entries(sections).map(([name, rows]) => [
+        name,
+        rows.slice(0, maxRowsPerSection),
+      ]),
+    ),
+    exportOverflow,
+  };
 }
 
 function deleteUserAccount(userId) {
@@ -1708,22 +1821,24 @@ function deleteUserAccount(userId) {
 
 // --- Музыкальный каталог ---
 
+const CATALOG_TRACK_UPSERT_SQL = `INSERT INTO catalog_tracks (
+    catalog_id, provider, provider_track_id, permalink_url,
+    title, artist, artwork_url, duration_ms, playback_count, created_at, updated_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(provider, provider_track_id) DO UPDATE SET
+    permalink_url = excluded.permalink_url,
+    title = excluded.title,
+    artist = excluded.artist,
+    artwork_url = excluded.artwork_url,
+    duration_ms = excluded.duration_ms,
+    playback_count = excluded.playback_count,
+    updated_at = excluded.updated_at`;
+
 function upsertCatalogTrack(track) {
   return new Promise((resolve, reject) => {
     const now = new Date().toISOString();
     db.run(
-       `INSERT INTO catalog_tracks (
-         catalog_id, provider, provider_track_id, permalink_url,
-         title, artist, artwork_url, duration_ms, playback_count, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(provider, provider_track_id) DO UPDATE SET
-         permalink_url = excluded.permalink_url,
-         title = excluded.title,
-         artist = excluded.artist,
-         artwork_url = excluded.artwork_url,
-         duration_ms = excluded.duration_ms,
-         playback_count = excluded.playback_count,
-         updated_at = excluded.updated_at`,
+      CATALOG_TRACK_UPSERT_SQL,
       [
         track.catalogId,
         track.provider,
@@ -1756,6 +1871,58 @@ function getCatalogTrack(catalogId) {
       [catalogId],
       (err, row) => err ? reject(err) : resolve(row || null),
     );
+  });
+}
+
+// A search page asks about up to 20 ids at once. One IN(...) query replaces 20
+// round-trips; the result is keyed by catalog_id so the caller keeps provider
+// ordering.
+function getCatalogTracksByIds(catalogIds) {
+  const ids = [...new Set((catalogIds || []).filter(Boolean).map(String))];
+  if (ids.length === 0) return Promise.resolve(new Map());
+  const placeholders = ids.map(() => "?").join(", ");
+  return rawAll(
+    `SELECT * FROM catalog_tracks WHERE catalog_id IN (${placeholders})`,
+    ids,
+  ).then((rows) => new Map(rows.map((row) => [row.catalog_id, row])));
+}
+
+// Refreshing N known tracks in one transaction instead of N autocommit upserts.
+// At synchronous=FULL each autocommit write is its own fsync, so a 20-result
+// search page paid 20 disk syncs to update metadata nobody had asked to change.
+function upsertCatalogTracks(tracks) {
+  const list = (tracks || []).filter(Boolean);
+  if (list.length === 0) return Promise.resolve(new Map());
+  return withImmediateTransaction(async (connection) => {
+    const now = new Date().toISOString();
+    for (const track of list) {
+      await connectionRun(connection, CATALOG_TRACK_UPSERT_SQL, [
+        track.catalogId,
+        track.provider,
+        track.providerTrackId,
+        track.permalinkUrl,
+        track.title,
+        track.artist,
+        track.artworkUrl || null,
+        Number.isFinite(track.durationMs) ? Math.round(track.durationMs) : null,
+        Number.isFinite(track.playbackCount)
+          ? Math.max(0, Math.round(track.playbackCount))
+          : null,
+        now,
+        now,
+      ]);
+    }
+    const rows = new Map();
+    for (const track of list) {
+      const row = await connectionGet(
+        connection,
+        `SELECT * FROM catalog_tracks
+         WHERE provider = ? AND provider_track_id = ?`,
+        [track.provider, track.providerTrackId],
+      );
+      if (row) rows.set(row.catalog_id, row);
+    }
+    return rows;
   });
 }
 
@@ -1936,15 +2103,18 @@ function userOwnsCatalogTrack(userId, catalogId) {
   ).then((row) => Boolean(row));
 }
 
-function getUserCatalogTracks(userId) {
+function getUserCatalogTracks(userId, { limit = 1000, offset = 0 } = {}) {
+  const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 1000));
+  const safeOffset = Math.max(0, Number(offset) || 0);
   return new Promise((resolve, reject) => {
     db.all(
       `SELECT ct.*
        FROM user_catalog_tracks uct
        INNER JOIN catalog_tracks ct ON ct.catalog_id = uct.catalog_id
        WHERE uct.user_id = ?
-       ORDER BY uct.added_at DESC`,
-      [userId],
+       ORDER BY uct.added_at DESC
+       LIMIT ? OFFSET ?`,
+      [userId, safeLimit, safeOffset],
       (err, rows) => err ? reject(err) : resolve(rows || []),
     );
   });
@@ -2259,6 +2429,32 @@ function requeueCatalogIngestion(catalogId) {
   ]);
 }
 
+// Terminal ingestion jobs are operational history, not durable state: the
+// catalog row already carries storage_state and last_error. Without retention
+// this table only ever grew.
+function cleanupCatalogIngestionJobs({
+  storedBefore = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+  failedBefore = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
+} = {}) {
+  return rawRun(
+    `DELETE FROM catalog_ingestion_jobs
+     WHERE (status = 'stored' AND updated_at < ?)
+        OR (status IN ('failed', 'cancelled') AND updated_at < ?)`,
+    [storedBefore.toISOString(), failedBefore.toISOString()],
+  ).then((result) => result.changes);
+}
+
+// PRAGMA optimize re-runs ANALYZE only for tables whose statistics have drifted
+// enough to matter, so it is cheap enough for the periodic maintenance tick.
+function optimizeDatabase() {
+  return enqueueTransaction(async () => {
+    if (!databaseInitialized || databaseClosed) {
+      throw new Error("Database is not initialized");
+    }
+    await rawRun("PRAGMA optimize");
+  });
+}
+
 function checkpointWal(mode = "PASSIVE") {
   return enqueueTransaction(async () => {
     if (!databaseInitialized || databaseClosed) {
@@ -2324,6 +2520,7 @@ module.exports = {
   initDatabase,
   createRoom,
   getActiveRooms,
+  countActiveRooms,
   getRoom,
   updateRoomState,
   addParticipant,
@@ -2351,6 +2548,8 @@ module.exports = {
   updateUserProfile,
   resetUserSecret,
   getUserModerationState,
+  evaluateModerationState,
+  getUserAuthContext,
   setUserSuspension,
   clearUserSuspension,
   blockUser,
@@ -2363,7 +2562,9 @@ module.exports = {
   getUserDataExport,
   deleteUserAccount,
   upsertCatalogTrack,
+  upsertCatalogTracks,
   getCatalogTrack,
+  getCatalogTracksByIds,
   getCatalogTrackByProvider,
   addUserCatalogTrack,
   claimCatalogTrack,
@@ -2380,6 +2581,8 @@ module.exports = {
   markCatalogIngestionFailed,
   recoverCatalogIngestions,
   requeueCatalogIngestion,
+  cleanupCatalogIngestionJobs,
+  optimizeDatabase,
   checkpointWal,
   getSqliteProfile,
   closeDatabase,

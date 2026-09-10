@@ -7,6 +7,11 @@ const DEFAULT_MAX_STREAM_BYTES = 200 * 1024 * 1024;
 const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_CONCURRENT = 4;
+// A saturated relay must fail fast instead of parking listeners forever: the
+// client request has its own timeout, so an unbounded wait only produces
+// requests nobody is listening for any more.
+const DEFAULT_MAX_PENDING = 32;
+const DEFAULT_PENDING_TIMEOUT_MS = 20_000;
 
 // SoundCloud progressive/HLS stream CDNs — the same egress allowlist the
 // client enforces. Anything else would turn the relay into an open proxy.
@@ -69,6 +74,8 @@ class AudioRelay {
     ttlMs = DEFAULT_TTL_MS,
     maxStreamBytes = DEFAULT_MAX_STREAM_BYTES,
     maxConcurrent = DEFAULT_MAX_CONCURRENT,
+    maxPendingFetches = DEFAULT_MAX_PENDING,
+    pendingTimeoutMs = DEFAULT_PENDING_TIMEOUT_MS,
     fetchImpl = globalThis.fetch,
     log = () => {},
     now = Date.now,
@@ -79,10 +86,16 @@ class AudioRelay {
     this.ttlMs = ttlMs;
     this.maxStreamBytes = maxStreamBytes;
     this.maxConcurrent = maxConcurrent;
+    this.maxPendingFetches = maxPendingFetches;
+    this.pendingTimeoutMs = pendingTimeoutMs;
     this.fetchImpl = fetchImpl;
     this.log = log;
     this.now = now;
     this.entries = new Map(); // cacheKey -> { filePath, contentType, sizeBytes, expiresAt, atime, sourceUrl }
+    // Running total of entries' sizeBytes. Summing the map inside the eviction
+    // loop condition made eviction O(n^2) over a cache holding thousands of
+    // files; every insert and delete goes through _trackEntry/_untrackEntry.
+    this._cacheBytes = 0;
     this.inFlight = new Map(); // cacheKey -> Promise
     this.activeFetches = 0;
     this.pendingQueue = [];
@@ -97,9 +110,22 @@ class AudioRelay {
   }
 
   get cacheBytes() {
-    let total = 0;
-    for (const entry of this.entries.values()) total += entry.sizeBytes;
-    return total;
+    return this._cacheBytes;
+  }
+
+  _trackEntry(cacheKey, entry) {
+    const previous = this.entries.get(cacheKey);
+    if (previous) this._cacheBytes -= previous.sizeBytes;
+    this.entries.set(cacheKey, entry);
+    this._cacheBytes += entry.sizeBytes;
+  }
+
+  _untrackEntry(cacheKey) {
+    const entry = this.entries.get(cacheKey);
+    if (!entry) return null;
+    this.entries.delete(cacheKey);
+    this._cacheBytes = Math.max(0, this._cacheBytes - entry.sizeBytes);
+    return entry;
   }
 
   get cachedFileCount() {
@@ -207,7 +233,7 @@ class AudioRelay {
     const entry = this.entries.get(cacheKey);
     if (!entry) return null;
     if (this.now() > entry.expiresAt) {
-      this.entries.delete(cacheKey);
+      this._untrackEntry(cacheKey);
       fs.promises.unlink(entry.filePath).catch(() => {});
       return null;
     }
@@ -347,7 +373,7 @@ class AudioRelay {
   }
 
   _remember(cacheKey, { filePath, contentType, sizeBytes, sourceUrl }) {
-    this.entries.set(cacheKey, {
+    this._trackEntry(cacheKey, {
       filePath,
       contentType,
       sizeBytes,
@@ -359,13 +385,13 @@ class AudioRelay {
   }
 
   _evictToBudget() {
-    if (this.cacheBytes <= this.maxBytes) return;
+    if (this._cacheBytes <= this.maxBytes) return;
     const ordered = [...this.entries.entries()].sort(
       (a, b) => a[1].atime - b[1].atime,
     );
     for (const [key, entry] of ordered) {
-      if (this.cacheBytes <= this.maxBytes) break;
-      this.entries.delete(key);
+      if (this._cacheBytes <= this.maxBytes) break;
+      this._untrackEntry(key);
       fs.promises.unlink(entry.filePath).catch(() => {});
     }
   }
@@ -375,13 +401,40 @@ class AudioRelay {
       this.activeFetches += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.pendingQueue.push(resolve));
+    // The wait itself is bounded: without a deadline a saturated relay queued
+    // every listener indefinitely, and the caller's own request timeout had
+    // already expired by the time a slot opened.
+    if (this.pendingQueue.length >= this.maxPendingFetches) {
+      return Promise.reject(audioError(
+        503,
+        "catalog_audio_busy",
+        "Сервер занят загрузкой аудио, попробуйте ещё раз",
+      ));
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.pendingQueue.indexOf(waiter);
+        if (index >= 0) this.pendingQueue.splice(index, 1);
+        reject(audioError(
+          503,
+          "catalog_audio_busy",
+          "Сервер занят загрузкой аудио, попробуйте ещё раз",
+        ));
+      }, this.pendingTimeoutMs);
+      waiter.timer.unref?.();
+      this.pendingQueue.push(waiter);
+    });
   }
 
   _releaseFetchSlot() {
     const next = this.pendingQueue.shift();
-    if (next) next();
-    else this.activeFetches = Math.max(0, this.activeFetches - 1);
+    if (next) {
+      if (next.timer) clearTimeout(next.timer);
+      next.resolve();
+    } else {
+      this.activeFetches = Math.max(0, this.activeFetches - 1);
+    }
   }
 
   _upstreamError(cause) {
@@ -403,6 +456,7 @@ class AudioRelay {
   // Rebuilds the in-memory index from disk so restarts keep warm entries.
   _reindex() {
     this.entries.clear();
+    this._cacheBytes = 0;
     for (const entry of fs.readdirSync(this.cacheDir, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
       const match = /^([a-f0-9]{64})\.(mp3|m4a|aac|ogg)$/.exec(entry.name);
@@ -419,7 +473,7 @@ class AudioRelay {
         fs.unlinkSync(filePath);
         continue;
       }
-      this.entries.set(match[1], {
+      this._trackEntry(match[1], {
         filePath,
         contentType: `audio/${match[2] === "mp3" ? "mpeg" : (match[2] === "m4a" ? "mp4" : match[2])}`,
         sizeBytes: stat.size,

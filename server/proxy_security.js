@@ -50,10 +50,24 @@ function validateProductionProxyConfig(config) {
   }
 }
 
+// The expected secret's digest is constant, so hashing it on every request was
+// pure repeat work on the auth path. The cache is keyed by the secret itself and
+// holds a single entry: the configured value never changes at runtime.
+let cachedExpectedSecret = null;
+let cachedExpectedDigest = null;
+
+function expectedSecretDigest(expected) {
+  const value = String(expected || "");
+  if (cachedExpectedSecret !== value) {
+    cachedExpectedSecret = value;
+    cachedExpectedDigest = crypto.createHash("sha256").update(value).digest();
+  }
+  return cachedExpectedDigest;
+}
+
 function secretMatches(expected, supplied) {
-  const expectedDigest = crypto.createHash("sha256").update(String(expected || "")).digest();
   const suppliedDigest = crypto.createHash("sha256").update(String(supplied || "")).digest();
-  return crypto.timingSafeEqual(expectedDigest, suppliedDigest);
+  return crypto.timingSafeEqual(expectedSecretDigest(expected), suppliedDigest);
 }
 
 function singleHeader(headers, name) {

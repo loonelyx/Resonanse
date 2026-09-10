@@ -1212,27 +1212,30 @@ void main() {
       },
     );
 
-    test('setTrackArtworkPath repaints even when the path is unchanged', () async {
-      final Track track = Track(
-        id: 'cover1',
-        title: 'Song',
-        artist: 'Artist',
-        filePath: '/path/1.mp3',
-        artworkPath: '/cache/cover.jpg',
-        catalogId: 'soundcloud/1',
-        isLocal: false,
-      );
-      controller.addTracks([track]);
+    test(
+      'setTrackArtworkPath repaints even when the path is unchanged',
+      () async {
+        final Track track = Track(
+          id: 'cover1',
+          title: 'Song',
+          artist: 'Artist',
+          filePath: '/path/1.mp3',
+          artworkPath: '/cache/cover.jpg',
+          catalogId: 'soundcloud/1',
+          isLocal: false,
+        );
+        controller.addTracks([track]);
 
-      var notifications = 0;
-      controller.addListener(() => notifications += 1);
+        var notifications = 0;
+        controller.addListener(() => notifications += 1);
 
-      await controller.setTrackArtworkPath('cover1', '/cache/cover.jpg');
+        await controller.setTrackArtworkPath('cover1', '/cache/cover.jpg');
 
-      // A re-download lands at the same deterministic cache path. The file may
-      // only now exist on disk, so the library must still repaint.
-      expect(notifications, 1);
-    });
+        // A re-download lands at the same deterministic cache path. The file may
+        // only now exist on disk, so the library must still repaint.
+        expect(notifications, 1);
+      },
+    );
 
     test('setCurrentPlaylist should set playlist and track index', () {
       final int initialRevision = controller.playlistRevision;
@@ -1401,5 +1404,12 @@ class _BlockingTrackWriteStore implements LibraryStore {
     if (!writeStarted.isCompleted) writeStarted.complete();
     await releaseWrite.future;
     await _delegate.upsertTrack(accountId, track);
+  }
+
+  @override
+  Future<void> upsertTracks(String accountId, List<Track> tracks) async {
+    if (!writeStarted.isCompleted) writeStarted.complete();
+    await releaseWrite.future;
+    await _delegate.upsertTracks(accountId, tracks);
   }
 }

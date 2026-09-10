@@ -299,6 +299,8 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
 
   Widget _buildHeader(BuildContext context) {
     final bool showBrandLogo = _mode == AccountOnboardingMode.signUpDetails;
+    final int brandLogoDecodeExtent =
+        (256 * MediaQuery.devicePixelRatioOf(context)).round();
     final (String title, String? subtitle, IconData? icon) = switch (_mode) {
       AccountOnboardingMode.signUpDetails => ('Добро пожаловать', null, null),
       AccountOnboardingMode.signUpPassword => (
@@ -326,6 +328,11 @@ class _AccountOnboardingScreenState extends State<AccountOnboardingScreen> {
               filterQuality: imageFilterQualityForEffectsDisabled(
                 performanceEffectsDisabledDependency(context),
               ),
+              // The asset is 1000x1000 and draws into 256x256. Without a cap it
+              // decodes at source resolution — ~4 MB of raster cache instead of
+              // ~260 KB — and this is the first screen a new account sees.
+              cacheWidth: brandLogoDecodeExtent,
+              cacheHeight: brandLogoDecodeExtent,
             ),
           )
         else

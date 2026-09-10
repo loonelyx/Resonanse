@@ -214,7 +214,7 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
     if (!_hasCompletedCheck) {
       _connectionState = BackendConnectionState.checking;
     }
-    notifyListeners();
+    _notifyIfChanged();
 
     try {
       final BackendStatus status = await _loader().timeout(checkTimeout);
@@ -260,9 +260,39 @@ class BackendStatusService extends ChangeNotifier with WidgetsBindingObserver {
       _lastCheckedAt = DateTime.now();
       _hasCompletedCheck = true;
       _isChecking = false;
-      notifyListeners();
+      _notifyIfChanged();
     }
   }
+
+  /// Notifies only when something a listener can observe actually changed.
+  ///
+  /// The heartbeat runs every 15 s and used to notify twice per check
+  /// unconditionally. Each notification makes main.dart's listener push the
+  /// connection flag into CatalogService and AuthService, and a `true` flag
+  /// triggers a pending-sync flush in both — i.e. two network flush attempts
+  /// every 15 s even when nothing moved. `lastCheckedAt` and `latencyMs` are
+  /// deliberately excluded: no UI renders them continuously, and including them
+  /// would make every heartbeat a change by definition.
+  void _notifyIfChanged() {
+    final String signature = <String>[
+      _connectionState.name,
+      _isChecking.toString(),
+      _hasCompletedCheck.toString(),
+      _error ?? '',
+      _isUpdateNoticeDismissed.toString(),
+      _consecutiveFailures.toString(),
+      _status?.latestAppBuild.toString() ?? '',
+      _status?.minimumAppBuild.toString() ?? '',
+      _status?.minSupportedProtocolVersion.toString() ?? '',
+      _status?.protocolVersion.toString() ?? '',
+      _status?.updateUrl ?? '',
+    ].join('|');
+    if (signature == _notifiedSignature) return;
+    _notifiedSignature = signature;
+    notifyListeners();
+  }
+
+  String? _notifiedSignature;
 
   static Future<BackendStatus> _loadStatus() async {
     final response = await ResonanseApiClient.get('/status');

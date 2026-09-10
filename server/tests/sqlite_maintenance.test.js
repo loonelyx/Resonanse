@@ -6,6 +6,7 @@ const sqlite3 = require("sqlite3").verbose();
 const { acquireDatabaseLock, defaultLockPath } = require("../database_lock");
 const {
   SYNCHRONOUS_VALUES,
+  TEMP_STORE_MEMORY,
   applySqliteProfile,
   checkpointWal,
   closeConnection,
@@ -21,6 +22,7 @@ const {
   verifyBackupArtifact,
   verifyMediaRootsAgainstManifest,
   verifySqliteDatabase,
+  getVacuumPolicy,
 } = require("../sqlite_maintenance");
 
 function openWritable(databasePath) {
@@ -40,6 +42,8 @@ async function createFixture(databasePath, values) {
     RESONANSE_DB_WAL_AUTOCHECKPOINT_PAGES: "23",
     RESONANSE_DB_JOURNAL_SIZE_LIMIT_BYTES: String(2 * 1024 * 1024),
     RESONANSE_DB_CHECKPOINT_INTERVAL_MS: "12000",
+    RESONANSE_DB_CACHE_SIZE_KIB: "4096",
+    RESONANSE_DB_MMAP_SIZE_BYTES: String(64 * 1024 * 1024),
   });
   await applySqliteProfile(connection, profile, { enableWal: true });
   await connectionRun(connection, "CREATE TABLE records (id INTEGER PRIMARY KEY, value TEXT)");
@@ -60,7 +64,10 @@ async function valuesIn(databasePath) {
   }
 }
 
-describe("SQLite production maintenance", () => {
+describe("SQLite maintenance", () => {
+  test("keeps VACUUM as an explicit manual operator action", () => {
+    expect(getVacuumPolicy()).toBe("manual");
+  });
   let tempDirectory;
 
   beforeEach(() => {
@@ -82,6 +89,11 @@ describe("SQLite production maintenance", () => {
       busyTimeoutMs: 1700,
       walAutoCheckpointPages: 23,
       journalSizeLimitBytes: 2 * 1024 * 1024,
+      // Read-path settings travel with the profile too: a connection missing
+      // them silently reverts to SQLite's 2 MiB cache and no mmap.
+      cacheSizeKib: 4096,
+      mmapSizeBytes: 64 * 1024 * 1024,
+      tempStore: TEMP_STORE_MEMORY,
     });
 
     const transactionConnection = await openWritable(databasePath);

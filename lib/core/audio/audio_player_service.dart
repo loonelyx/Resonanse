@@ -52,6 +52,9 @@ class AudioPlayerService {
   final LatestOperationQueue _localOperations = LatestOperationQueue();
   Timer? _engineStateReconcileTimer;
   NextTrackPrefetch? _prefetch;
+  String? _lastPrefetchTrackId;
+  Duration? _lastPrefetchPosition;
+  static const Duration _prefetchCheckInterval = Duration(seconds: 1);
   final ValueNotifier<bool> roomPlaybackSuppression = ValueNotifier<bool>(
     false,
   );
@@ -73,6 +76,8 @@ class AudioPlayerService {
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
     _prefetch?.reset();
+    _lastPrefetchTrackId = null;
+    _lastPrefetchPosition = null;
     _localPlayerController.updatePlaybackIntent(false);
     _localPlayerController.updateLoadingState(false);
     _localPlayerController.updatePlayingState(false);
@@ -203,7 +208,12 @@ class AudioPlayerService {
           if (_mode == PlaybackMode.local &&
               !_localPlayerController.isLoading) {
             _localPlayerController.updatePosition(position);
-            _scheduleNextTrackPrefetch(position: position);
+            if (_lastPrefetchPosition == null ||
+                position < _lastPrefetchPosition! ||
+                position - _lastPrefetchPosition! >= _prefetchCheckInterval) {
+              _scheduleNextTrackPrefetch(position: position);
+              _lastPrefetchPosition = position;
+            }
           }
         }),
       );
@@ -353,10 +363,21 @@ class AudioPlayerService {
       return;
     }
     final Track next = playlist[index + 1];
-    if (next.catalogId == null) return;
-
     final Duration elapsed = position ?? _player.position;
     if (elapsed < _prefetchStartPosition) return;
+    final String nextTrackId = next.catalogId ?? next.id;
+    if (next.catalogId == null ||
+        !shouldCheckNextTrackPrefetch(
+          previousNextTrackId: _lastPrefetchTrackId,
+          nextTrackId: nextTrackId,
+          previousPosition: _lastPrefetchPosition,
+          position: elapsed,
+          interval: _prefetchCheckInterval,
+        )) {
+      return;
+    }
+    _lastPrefetchTrackId = nextTrackId;
+    _lastPrefetchPosition = elapsed;
     _ensurePrefetchCoordinator();
     _prefetch!.schedule(next);
   }
@@ -559,7 +580,7 @@ class AudioPlayerService {
         }
         rethrow;
       }
-    });
+    }, onTimeout: _stopPlayerAfterOperationTimeout);
     final Future<void>? confirmation = playbackStarted;
     if (confirmation != null) await confirmation;
   }
@@ -675,6 +696,20 @@ class AudioPlayerService {
     return setLocalPlaybackIntent(!_desiredLocalPlayback);
   }
 
+  Future<void> _stopPlayerAfterOperationTimeout() async {
+    try {
+      await _player.stop().timeout(const Duration(seconds: 3));
+    } catch (_) {
+      // The generation check below still prevents a late native completion from
+      // publishing the stale operation. A non-responsive engine cannot be
+      // repaired synchronously here.
+    }
+    if (_localPlayerController.isLoading) {
+      _localPlayerController.updateLoadingState(false);
+      _localPlayerController.updatePlayingState(false);
+    }
+  }
+
   Future<void> setLocalPlaybackIntent(bool shouldPlay) {
     if (_mode != PlaybackMode.local || !_localPlayerController.hasTrack) {
       return Future<void>.value();
@@ -687,7 +722,7 @@ class AudioPlayerService {
     return _localOperations.enqueue(generation, () async {
       if (intentRevision != _playbackIntentRevision) return;
       await _applyLocalIntent(generation);
-    });
+    }, onTimeout: _stopPlayerAfterOperationTimeout);
   }
 
   void _setLocalIntent(bool shouldPlay) {
@@ -802,6 +837,8 @@ class AudioPlayerService {
     _playbackIntentRevision += 1;
     _desiredLocalPlayback = false;
     _prefetch?.reset();
+    _lastPrefetchTrackId = null;
+    _lastPrefetchPosition = null;
     _localPlayerController.updatePlaybackIntent(false);
     _localPlayerController.updatePlayingState(false);
     await _localOperations.enqueue(generation, () async {
@@ -812,7 +849,7 @@ class AudioPlayerService {
         _setRoomPlaybackSuppressed(false);
         _mode = PlaybackMode.idle;
       }
-    });
+    }, onTimeout: _stopPlayerAfterOperationTimeout);
   }
 
   AudioSource _localAudioSource(String filePath) {

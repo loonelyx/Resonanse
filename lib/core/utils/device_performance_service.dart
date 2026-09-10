@@ -56,4 +56,20 @@ class DevicePerformanceService {
       debugPrint('[Performance] Android profile unavailable: $error');
     }
   }
+
+  static Future<Map<String, dynamic>> diagnostics() async {
+    if (!Platform.isAndroid) {
+      return <String, dynamic>{'platform': Platform.operatingSystem};
+    }
+    try {
+      final Map<dynamic, dynamic>? raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getDiagnostics');
+      return raw?.map(
+            (dynamic key, dynamic value) => MapEntry(key.toString(), value),
+          ) ??
+          <String, dynamic>{};
+    } on PlatformException {
+      return <String, dynamic>{};
+    }
+  }
 }

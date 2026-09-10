@@ -114,9 +114,7 @@ Widget _buildReadyApplication(BuildContext context) {
             // retries (server relay or direct CDN) might succeed now.
             final LibraryController? library = _appLibraryController;
             if (service.isConnected && !wasConnected && library != null) {
-              artworkReloadServiceFor(
-                library,
-              ).scheduleOnConnectivityRestored();
+              artworkReloadServiceFor(library).scheduleOnConnectivityRestored();
             }
             wasConnected = service.isConnected;
           });
@@ -172,24 +170,24 @@ ArtworkReloadService artworkReloadServiceFor(LibraryController controller) {
 
 Future<void> _initializeLibraryCatalogSync(LibraryController controller) async {
   await controller.initialize();
+  final List<CatalogTrack> pending = <CatalogTrack>[];
   for (final Track track in controller.tracks) {
     final String catalogId = track.catalogId?.trim() ?? '';
     final String sourceUrl = track.sourceUrl?.trim() ?? '';
     final bool userKeptTrack = track.lastPlayed != null || track.isDownloaded;
     if (catalogId.isEmpty || sourceUrl.isEmpty || !userKeptTrack) continue;
-    unawaited(
-      CatalogService.syncToServer(
-        CatalogTrack(
-          id: catalogId,
-          provider: 'soundcloud',
-          title: track.title,
-          artist: track.artist,
-          storageState: track.isStoredOnServer ? 'stored' : 'remote',
-          sourceUrl: sourceUrl,
-          artworkUrl: track.artworkUrl,
-          duration: track.duration,
-        ),
+    pending.add(
+      CatalogTrack(
+        id: catalogId,
+        provider: 'soundcloud',
+        title: track.title,
+        artist: track.artist,
+        storageState: track.isStoredOnServer ? 'stored' : 'remote',
+        sourceUrl: sourceUrl,
+        artworkUrl: track.artworkUrl,
+        duration: track.duration,
       ),
     );
   }
+  await CatalogService.syncAllToServer(pending);
 }

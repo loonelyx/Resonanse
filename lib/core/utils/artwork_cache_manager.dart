@@ -302,8 +302,14 @@ class ArtworkCacheManager {
       Iterable<_ArtworkCacheEntry> candidates,
       int maxBytes,
     ) async {
+      // `entries` is a List, so the previous `candidates.where(entries.contains)`
+      // was a linear scan per candidate — quadratic in the number of cached
+      // covers, three times, all before the first frame. An identity set makes
+      // the membership test constant-time.
+      final Set<_ArtworkCacheEntry> live = Set<_ArtworkCacheEntry>.identity()
+        ..addAll(entries);
       final List<_ArtworkCacheEntry> present =
-          candidates.where(entries.contains).toList()..sort(
+          candidates.where(live.contains).toList()..sort(
             (_ArtworkCacheEntry a, _ArtworkCacheEntry b) =>
                 a.modified.compareTo(b.modified),
           );

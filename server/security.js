@@ -190,26 +190,30 @@ class WebSocketRateLimiter {
   // Проверить, можно ли отправить сообщение
   checkLimit(userId) {
     const now = Date.now();
+    const cutoff = now - this.windowMs;
 
-    if (!this.userMessages.has(userId)) {
+    const timestamps = this.userMessages.get(userId);
+    if (!timestamps) {
       this.userMessages.set(userId, [now]);
       return { allowed: true };
     }
 
-    const timestamps = this.userMessages.get(userId);
+    // Timestamps are pushed in order, so expiry is a prefix. Trimming in place
+    // avoids allocating a new array on every inbound WebSocket frame.
+    let expired = 0;
+    while (expired < timestamps.length && timestamps[expired] <= cutoff) {
+      expired += 1;
+    }
+    if (expired > 0) timestamps.splice(0, expired);
 
-    // Удаляем старые timestamps за пределами окна
-    const validTimestamps = timestamps.filter(ts => now - ts < this.windowMs);
-
-    if (validTimestamps.length >= this.maxMessages) {
+    if (timestamps.length >= this.maxMessages) {
       return {
         allowed: false,
         error: 'Слишком много сообщений. Подождите немного.'
       };
     }
 
-    validTimestamps.push(now);
-    this.userMessages.set(userId, validTimestamps);
+    timestamps.push(now);
 
     return { allowed: true };
   }
@@ -217,18 +221,26 @@ class WebSocketRateLimiter {
   // Проверить, можно ли выполнить join (5 попыток за 60 секунд)
   checkJoinLimit(userId) {
     const now = Date.now();
-    const timestamps = this.userJoins.get(userId) || [];
-    const validTimestamps = timestamps.filter(ts => now - ts < this.joinWindowMs);
+    const cutoff = now - this.joinWindowMs;
+    let timestamps = this.userJoins.get(userId);
+    if (!timestamps) {
+      timestamps = [];
+      this.userJoins.set(userId, timestamps);
+    }
+    let expired = 0;
+    while (expired < timestamps.length && timestamps[expired] <= cutoff) {
+      expired += 1;
+    }
+    if (expired > 0) timestamps.splice(0, expired);
 
-    if (validTimestamps.length >= this.maxJoins) {
+    if (timestamps.length >= this.maxJoins) {
       return {
         allowed: false,
         error: 'Слишком много попыток входа. Подождите.'
       };
     }
 
-    validTimestamps.push(now);
-    this.userJoins.set(userId, validTimestamps);
+    timestamps.push(now);
 
     return { allowed: true };
   }
@@ -237,20 +249,22 @@ class WebSocketRateLimiter {
   cleanup() {
     const now = Date.now();
     for (const [userId, timestamps] of this.userMessages.entries()) {
-      const validTimestamps = timestamps.filter(ts => now - ts < this.windowMs);
-      if (validTimestamps.length === 0) {
-        this.userMessages.delete(userId);
-      } else {
-        this.userMessages.set(userId, validTimestamps);
+      const cutoff = now - this.windowMs;
+      let expired = 0;
+      while (expired < timestamps.length && timestamps[expired] <= cutoff) {
+        expired += 1;
       }
+      if (expired > 0) timestamps.splice(0, expired);
+      if (timestamps.length === 0) this.userMessages.delete(userId);
     }
     for (const [userId, timestamps] of this.userJoins.entries()) {
-      const validTimestamps = timestamps.filter(ts => now - ts < this.joinWindowMs);
-      if (validTimestamps.length === 0) {
-        this.userJoins.delete(userId);
-      } else {
-        this.userJoins.set(userId, validTimestamps);
+      const cutoff = now - this.joinWindowMs;
+      let expired = 0;
+      while (expired < timestamps.length && timestamps[expired] <= cutoff) {
+        expired += 1;
       }
+      if (expired > 0) timestamps.splice(0, expired);
+      if (timestamps.length === 0) this.userJoins.delete(userId);
     }
   }
 }

@@ -187,11 +187,16 @@ class CatalogService {
 
   async search(query, { limit = 20, offset = 0 } = {}) {
     const found = await this.provider.search(query, { limit, offset });
+    // One SELECT for the whole page instead of one per result, and one
+    // transaction to refresh the already-known rows instead of an autocommit
+    // upsert per track (each a WAL fsync in production).
+    const knownRows = await this._lookupKnownTracks(found);
+    const knownTracks = found.filter((track) => knownRows.has(track.catalogId));
+    const refreshed = await this._refreshKnownTracks(knownTracks);
     const tracks = [];
     for (const track of found) {
-      const existing = await this.db.getCatalogTrack(track.catalogId);
-      if (existing) {
-        const row = await this.db.upsertCatalogTrack(track);
+      const row = refreshed.get(track.catalogId) || knownRows.get(track.catalogId);
+      if (row) {
         tracks.push(publicTrack(row));
       } else {
         this._cacheDiscovery(track);
@@ -200,6 +205,34 @@ class CatalogService {
     }
     tracks.nextOffset = found.nextOffset;
     return tracks;
+  }
+
+  async _lookupKnownTracks(discoveries) {
+    if (discoveries.length === 0) return new Map();
+    if (typeof this.db.getCatalogTracksByIds === "function") {
+      return this.db.getCatalogTracksByIds(
+        discoveries.map((track) => track.catalogId),
+      );
+    }
+    const rows = new Map();
+    for (const track of discoveries) {
+      const row = await this.db.getCatalogTrack(track.catalogId);
+      if (row) rows.set(track.catalogId, row);
+    }
+    return rows;
+  }
+
+  async _refreshKnownTracks(discoveries) {
+    if (discoveries.length === 0) return new Map();
+    if (typeof this.db.upsertCatalogTracks === "function") {
+      return this.db.upsertCatalogTracks(discoveries);
+    }
+    const rows = new Map();
+    for (const track of discoveries) {
+      const row = await this.db.upsertCatalogTrack(track);
+      if (row) rows.set(track.catalogId, row);
+    }
+    return rows;
   }
 
   async resolveUrl(url) {
@@ -227,28 +260,42 @@ class CatalogService {
   async getTrack(catalogId, { req = null, userId = null } = {}) {
     const row = await this.db.getCatalogTrack(catalogId);
     if (!row) return null;
-    if (userId && typeof this.db.userOwnsCatalogTrack === "function") {
-      const owned = await this.db.userOwnsCatalogTrack(userId, catalogId);
-      if (!owned) return null;
-    }
-    const job = await this.db.getCatalogIngestionJob(catalogId);
+    // Ownership and ingestion status are independent reads; awaiting them in
+    // sequence made this endpoint three serial round-trips deep.
+    const [owned, job] = await Promise.all([
+      userId && typeof this.db.userOwnsCatalogTrack === "function"
+        ? this.db.userOwnsCatalogTrack(userId, catalogId)
+        : Promise.resolve(true),
+      this.db.getCatalogIngestionJob(catalogId),
+    ]);
+    if (!owned) return null;
     const playbackUrl = row.storage_state === "stored" && req
       ? this.createMediaUrl(req, row)
       : null;
     return publicTrack(row, { playbackUrl, job });
   }
 
-  async getUserLibrary(userId, { req = null } = {}) {
-    const rows = await this.db.getUserCatalogTracks(userId);
+  async getUserLibrary(userId, { req = null, limit = 1000, offset = 0 } = {}) {
+    const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 1000));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const rows = await this.db.getUserCatalogTracks(userId, {
+      limit: safeLimit + 1,
+      offset: safeOffset,
+    });
     // Signing a media URL costs an HMAC per stored track. Computing the origin
     // once per request instead of once per row keeps a 200-track library from
     // re-deriving the same value 200 times.
     const origin = req ? this.mediaOrigin(req) : null;
-    return rows.map((row) => publicTrack(row, {
-      playbackUrl: row.storage_state === "stored" && origin
-        ? this.createMediaUrl(req, row, { origin })
-        : null,
-    }));
+    const hasMore = rows.length > safeLimit;
+    const page = rows.slice(0, safeLimit);
+    return {
+      tracks: page.map((row) => publicTrack(row, {
+        playbackUrl: row.storage_state === "stored" && origin
+          ? this.createMediaUrl(req, row, { origin })
+          : null,
+      })),
+      nextOffset: hasMore ? safeOffset + safeLimit : null,
+    };
   }
 
   async remove(catalogId, userId) {
@@ -383,12 +430,20 @@ class CatalogService {
 
   _cacheDiscovery(track) {
     const now = Date.now();
+    // A full sweep of the cache on every insert made one 20-result search page
+    // walk up to 20 000 entries. Map preserves insertion order and every entry
+    // shares one TTL, so the oldest keys sit at the front: expiring from the
+    // head stops at the first live entry instead of touching all of them.
     for (const [id, cached] of this.discoveryCache) {
-      if (cached.expiresAt <= now) this.discoveryCache.delete(id);
+      if (cached.expiresAt > now) break;
+      this.discoveryCache.delete(id);
     }
     while (this.discoveryCache.size >= this.maxDiscoveryEntries) {
       this.discoveryCache.delete(this.discoveryCache.keys().next().value);
     }
+    // Re-inserting must move the key to the back, otherwise a refreshed entry
+    // keeps the eviction position of its first insertion.
+    this.discoveryCache.delete(track.catalogId);
     this.discoveryCache.set(track.catalogId, {
       track,
       expiresAt: now + this.discoveryTtlMs,
@@ -520,8 +575,10 @@ class CatalogService {
         this.wakeRequested = false;
         if (!this.toolStatus.available) continue;
         const jobs = await this.db.listQueuedCatalogIngestions();
+        let processedAny = false;
         for (const job of jobs) {
           if (this.stopping) break;
+          processedAny = true;
           this.activeCatalogId = job.catalog_id;
           const operation = this._processJob(job);
           this.activeJobPromise = operation;
@@ -534,9 +591,10 @@ class CatalogService {
             }
           }
         }
-        if ((await this.db.listQueuedCatalogIngestions()).length > 0) {
-          this.wakeRequested = true;
-        }
+        // Re-checking the queue used to run a second full query per iteration,
+        // including on an empty queue. Only a run that actually processed
+        // something can have left work behind; wakeWorker() covers new arrivals.
+        if (processedAny && !this.stopping) this.wakeRequested = true;
       }
     } finally {
       this.running = false;

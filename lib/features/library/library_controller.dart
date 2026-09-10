@@ -298,10 +298,49 @@ class LibraryController extends ChangeNotifier {
 
   Track? trackById(String? trackId) {
     if (trackId == null || trackId.isEmpty) return null;
+    final Map<String, Track> index = _trackIndex;
+    return index[trackId];
+  }
+
+  /// Lookup by the library's own track id, ignoring catalog aliases. Used by
+  /// mutations that must not accidentally retarget a different row.
+  Track? _trackByOwnId(String trackId) => _trackIndexByOwnId[trackId];
+
+  // id -> Track for the whole library, built on demand.
+  //
+  // trackById used to scan every track on each call, and it is called from the
+  // player's selector (i.e. on every RoomController notification) and once per
+  // visible search row. A 800-track library therefore paid an O(n) walk per
+  // lookup and O(n*m) for the queue mapping in the search overlay.
+  //
+  // Two maps: `_trackIndexByOwnId` is authoritative for library ids, while
+  // `_trackIndex` also resolves catalog ids (the original lookup accepted
+  // either). Catalog aliases are inserted only when they do not shadow a real
+  // library id, preserving the old "id wins" precedence of the linear scan.
+  Map<String, Track>? _trackIndexCache;
+  Map<String, Track>? _trackIndexByOwnIdCache;
+
+  Map<String, Track> get _trackIndexByOwnId => _trackIndexByOwnIdCache ??=
+      <String, Track>{for (final Track track in _tracks) track.id: track};
+
+  Map<String, Track> get _trackIndex {
+    final Map<String, Track>? cached = _trackIndexCache;
+    if (cached != null) return cached;
+    final Map<String, Track> index = Map<String, Track>.of(_trackIndexByOwnId);
     for (final Track track in _tracks) {
-      if (track.id == trackId || track.catalogId == trackId) return track;
+      final String? catalogId = track.catalogId;
+      if (catalogId == null || catalogId.isEmpty) continue;
+      index.putIfAbsent(catalogId, () => track);
     }
-    return null;
+    return _trackIndexCache = index;
+  }
+
+  /// Drops the id lookup maps. Must be called by every mutation of [_tracks]
+  /// that adds, removes or replaces an element — including the ones that happen
+  /// before an `await` and therefore before [notifyListeners].
+  void _invalidateTrackIndex() {
+    _trackIndexCache = null;
+    _trackIndexByOwnIdCache = null;
   }
 
   bool get hasNext => _currentTrackIndex < _currentPlaylist.length - 1;
@@ -424,7 +463,11 @@ class LibraryController extends ChangeNotifier {
       );
     }
     if (remembered.isEmpty) return const <Track>[];
-    await _replaceStoredAccount();
+    // Only the tracks this call touched are written. Search paging calls this
+    // once per page (and the background prefetch walks up to 40 pages), so
+    // rewriting the whole account per page meant a full DELETE+INSERT of the
+    // library — plus a JSON round-trip of every track — for a handful of rows.
+    await _saveTracks(remembered);
     notifyListeners();
     return List<Track>.unmodifiable(remembered);
   }
@@ -440,10 +483,7 @@ class LibraryController extends ChangeNotifier {
     final String? targetAccountId = _accountId;
     await initialize();
     if (targetAccountId == null || targetAccountId != _accountId) return;
-    final int existingIndex = _tracks.indexWhere(
-      (Track item) => item.id == track.id,
-    );
-    final Track? existing = existingIndex >= 0 ? _tracks[existingIndex] : null;
+    final Track? existing = _trackByOwnId(track.id);
     final Track downloaded = Track(
       id: track.id,
       title: track.title,
@@ -460,14 +500,25 @@ class LibraryController extends ChangeNotifier {
       isLiked: existing?.isLiked ?? false,
       lastPlayed: existing?.lastPlayed,
     );
-    if (existingIndex >= 0) {
-      _tracks[existingIndex] = downloaded;
-    } else {
-      _tracks.add(downloaded);
-    }
+    _putTrack(downloaded);
     _replaceTrackInCurrentPlaylist(downloaded);
     await _saveTrack(downloaded);
     notifyListeners();
+  }
+
+  /// Adds or replaces a track by its own id and drops the lookup index.
+  /// Every mutation of [_tracks] must go through this or
+  /// [_invalidateTrackIndex], otherwise [trackById] serves a stale object.
+  void _putTrack(Track track) {
+    final int existingIndex = _tracks.indexWhere(
+      (Track item) => item.id == track.id,
+    );
+    if (existingIndex >= 0) {
+      _tracks[existingIndex] = track;
+    } else {
+      _tracks.add(track);
+    }
+    _invalidateTrackIndex();
   }
 
   /// Repairs a stale offline marker after Android removed the cached file.
@@ -475,9 +526,8 @@ class LibraryController extends ChangeNotifier {
   /// resolve the track again immediately.
   Future<void> clearMissingDownloadedCatalogTrack(String trackId) async {
     await initialize();
-    final int index = _tracks.indexWhere((Track track) => track.id == trackId);
-    if (index < 0 || !_tracks[index].isDownloaded) return;
-    final Track existing = _tracks[index];
+    final Track? existing = _trackByOwnId(trackId);
+    if (existing == null || !existing.isDownloaded) return;
     final Track repaired = Track(
       id: existing.id,
       title: existing.title,
@@ -497,7 +547,7 @@ class LibraryController extends ChangeNotifier {
       sourceFileSizeBytes: existing.sourceFileSizeBytes,
       sourceModifiedAtMs: existing.sourceModifiedAtMs,
     );
-    _tracks[index] = repaired;
+    _putTrack(repaired);
     _replaceTrackInCurrentPlaylist(repaired);
     await _saveTrack(repaired);
     notifyListeners();
@@ -520,10 +570,13 @@ class LibraryController extends ChangeNotifier {
     // Server hydration is a merge, not an ownership snapshot. Direct
     // SoundCloud discoveries belong to the device library even when the
     // backend was offline and therefore does not know them yet.
+    final List<Track> hydrated = <Track>[];
     for (final CatalogTrack track in tracks) {
-      _upsertCatalogTrack(track, markPlayed: false);
+      hydrated.add(_upsertCatalogTrack(track, markPlayed: false));
     }
-    await _replaceStoredAccount();
+    // A merge only changes the rows it touched, so it does not need a full
+    // account rewrite either.
+    await _saveTracks(hydrated);
     notifyListeners();
   }
 
@@ -532,10 +585,7 @@ class LibraryController extends ChangeNotifier {
     String? artworkPath,
     required bool markPlayed,
   }) {
-    final int existingIndex = _tracks.indexWhere(
-      (Track item) => item.id == track.id,
-    );
-    final Track? existing = existingIndex >= 0 ? _tracks[existingIndex] : null;
+    final Track? existing = _trackByOwnId(track.id);
     final Track remembered = Track(
       id: track.id,
       title: track.title,
@@ -554,11 +604,7 @@ class LibraryController extends ChangeNotifier {
       isLiked: existing?.isLiked ?? false,
       lastPlayed: markPlayed ? DateTime.now() : existing?.lastPlayed,
     );
-    if (existingIndex >= 0) {
-      _tracks[existingIndex] = remembered;
-    } else {
-      _tracks.add(remembered);
-    }
+    _putTrack(remembered);
     _replaceTrackInCurrentPlaylist(remembered);
     return remembered;
   }
@@ -586,9 +632,7 @@ class LibraryController extends ChangeNotifier {
   List<Track> tracksForPlaylist(Playlist playlist) {
     final List<Track>? cached = _playlistTracksCache[playlist.id];
     if (cached != null) return cached;
-    final Map<String, Track> byId = <String, Track>{
-      for (final Track track in _tracks) track.id: track,
-    };
+    final Map<String, Track> byId = _trackIndexByOwnId;
     final List<Track> resolved = playlist.trackIds
         .map((String id) => byId[id])
         .whereType<Track>()
@@ -695,6 +739,7 @@ class LibraryController extends ChangeNotifier {
 
   void _resetInMemoryState() {
     _tracks = <Track>[];
+    _invalidateTrackIndex();
     _playlists = <Playlist>[];
     _currentPlaylist = const <Track>[];
     _currentTrackIndex = -1;
@@ -1153,6 +1198,7 @@ class LibraryController extends ChangeNotifier {
           (Track a, Track b) =>
               a.title.toLowerCase().compareTo(b.title.toLowerCase()),
         );
+      _invalidateTrackIndex();
 
       if (idAliases.isNotEmpty) {
         migratePlaylistTrackIds(_playlists, idAliases);
@@ -1231,6 +1277,7 @@ class LibraryController extends ChangeNotifier {
 
   void addTracks(List<Track> tracks) {
     _tracks.addAll(tracks);
+    _invalidateTrackIndex();
     notifyListeners();
   }
 
@@ -1240,10 +1287,7 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> toggleLike(String trackId) async {
-    final Track? track = _tracks.cast<Track?>().firstWhere(
-      (Track? t) => t?.id == trackId,
-      orElse: () => null,
-    );
+    final Track? track = _trackByOwnId(trackId);
     if (track != null) {
       track.isLiked = !track.isLiked;
       if (_currentPlaylist.any((Track item) => item.id == trackId)) {
@@ -1255,10 +1299,7 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> markAsPlayed(String trackId) async {
-    final Track? track = _tracks.cast<Track?>().firstWhere(
-      (Track? t) => t?.id == trackId,
-      orElse: () => null,
-    );
+    final Track? track = _trackByOwnId(trackId);
     if (track != null) {
       track.lastPlayed = DateTime.now();
       await _saveTrack(track);
@@ -1274,9 +1315,8 @@ class LibraryController extends ChangeNotifier {
   /// unchanged path is not skipped: the file may only now exist on disk and
   /// the UI must repaint.
   Future<void> setTrackArtworkPath(String trackId, String artworkPath) async {
-    final int index = _tracks.indexWhere((Track t) => t.id == trackId);
-    if (index < 0) return;
-    final Track existing = _tracks[index];
+    final Track? existing = _trackByOwnId(trackId);
+    if (existing == null) return;
     if (existing.artworkPath == artworkPath) {
       notifyListeners();
       return;
@@ -1300,7 +1340,7 @@ class LibraryController extends ChangeNotifier {
       sourceFileSizeBytes: existing.sourceFileSizeBytes,
       sourceModifiedAtMs: existing.sourceModifiedAtMs,
     );
-    _tracks[index] = updated;
+    _putTrack(updated);
     _replaceTrackInCurrentPlaylist(updated);
     _recentlyPlayedCache = null;
     _downloadedTracksCache = null;
@@ -1463,6 +1503,7 @@ class LibraryController extends ChangeNotifier {
       if (generation == _accountGeneration && accountId == _accountId) {
         if (loadedDurableState) {
           _tracks = loadedTracks;
+          _invalidateTrackIndex();
           _playlists = loadedPlaylists;
         }
         _isInitialized = true;
@@ -1614,6 +1655,24 @@ class LibraryController extends ChangeNotifier {
     return _queueStoreWrite(
       'LibraryController.upsertTrack',
       () => _libraryStore.upsertTrack(targetAccountId, captured),
+    );
+  }
+
+  /// Persists several tracks in one store transaction.
+  ///
+  /// Tracks are snapshotted before the queued write runs: the in-memory objects
+  /// are mutable and may be replaced by a later upsert while this write waits.
+  Future<void> _saveTracks(List<Track> tracks) {
+    final String? targetAccountId = _accountId;
+    if (targetAccountId == null || tracks.isEmpty) {
+      return Future<void>.value();
+    }
+    final List<Track> captured = tracks
+        .map((Track track) => Track.fromJson(track.toJson()))
+        .toList(growable: false);
+    return _queueStoreWrite(
+      'LibraryController.upsertTracks',
+      () => _libraryStore.upsertTracks(targetAccountId, captured),
     );
   }
 

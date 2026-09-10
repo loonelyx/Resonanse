@@ -82,11 +82,11 @@ Future<void> main() async {
     expect(find.byType(FullPlayerScreen), findsOneWidget);
     expect(
       tester
-          .widget<AnimatedOpacity>(
-            find.byKey(const ValueKey<String>('home-page-content-opacity')),
+          .widget<IgnorePointer>(
+            find.byKey(const ValueKey<String>('home-page-content-visibility')),
           )
-          .opacity,
-      0,
+          .ignoring,
+      isTrue,
     );
     expect(tester.getTopLeft(navigation).dy, greaterThan(initialNavigationTop));
     expect(tester.getTopLeft(miniPlayer).dy, greaterThan(initialMiniPlayerTop));

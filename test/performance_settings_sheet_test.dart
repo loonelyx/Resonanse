@@ -183,23 +183,24 @@ void main() {
     },
   );
 
-  testWidgets('library section shows the device-tracks toggle, off by default', (
-    WidgetTester tester,
-  ) async {
-    final PerformanceModeService service = await _serviceWithMode(false);
-    final ProxySettingsService proxyService = await _proxyService();
-    final LibraryPreferencesService libraryPreferences =
-        await _libraryPreferences();
+  testWidgets(
+    'library section shows the device-tracks toggle, off by default',
+    (WidgetTester tester) async {
+      final PerformanceModeService service = await _serviceWithMode(false);
+      final ProxySettingsService proxyService = await _proxyService();
+      final LibraryPreferencesService libraryPreferences =
+          await _libraryPreferences();
 
-    await tester.pumpWidget(
-      _wrap(service, proxyService, libraryPreferences: libraryPreferences),
-    );
-    await _openSheet(tester);
+      await tester.pumpWidget(
+        _wrap(service, proxyService, libraryPreferences: libraryPreferences),
+      );
+      await _openSheet(tester);
 
-    expect(find.text('Библиотека'), findsOneWidget);
-    expect(_deviceTracksToggle, findsOneWidget);
-    expect(tester.widget<SwitchListTile>(_deviceTracksToggle).value, isFalse);
-  });
+      expect(find.text('Библиотека'), findsOneWidget);
+      expect(_deviceTracksToggle, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(_deviceTracksToggle).value, isFalse);
+    },
+  );
 
   testWidgets('toggling the device-tracks switch persists the preference', (
     WidgetTester tester,

@@ -20,7 +20,6 @@ dependencies:
   http_parser: ^4.1.2
   crypto: ^3.0.7
   file_selector: ^1.0.3
-  adaptive_platform_ui: ^0.1.104
   shared_preferences: ^2.3.2
   provider: ^6.1.2
   permission_handler: ^12.0.3
@@ -35,22 +34,26 @@ dev_dependencies:
   flutter_launcher_icons: ^0.14.4
   sqflite_common_ffi: ^2.3.6
 
-dependency_overrides:
-  adaptive_platform_ui:
-    path: third_party/adaptive_platform_ui
-
 flutter:
   uses-material-design: true
   assets:
-    - assets/icon/
+    - assets/icon/Add.svg
+    - assets/icon/Edit.svg
+    - assets/icon/Info.svg
+    - assets/icon/Library.svg
+    - assets/icon/LogOut.svg
+    - assets/icon/Note.svg
+    - assets/icon/Plus.svg
+    - assets/icon/Profile.svg
+    - assets/icon/Rooms.svg
+    - assets/icon/Settings.svg
+    - assets/icon/rooms_empty_logo.png
   shaders:
     - shaders/background.frag
   fonts:
     - family: Inter
       fonts:
         - asset: assets/fonts/Inter/_dist/InterVariable.ttf
-        - asset: assets/fonts/Inter/_dist/InterVariable-Italic.ttf
-          style: italic
 flutter_launcher_icons:
   android: true
   ios: true
