@@ -43,16 +43,20 @@ async function signUpTestAccount(baseUrl, label, marker) {
   return { token: data.token, userId: data.userId };
 }
 
-async function openSocket(baseUrl, token) {
+async function issueTicket(baseUrl, token) {
   const ticket = await jsonRequest(baseUrl, "/auth/ws-ticket", {
     method: "POST",
     token,
     body: {},
   });
   expect(ticket.response.status).toBe(200);
+  return ticket.data.ticket;
+}
+
+function openSocketWithTicket(baseUrl, ticket) {
   const url = new URL(baseUrl);
   url.protocol = "ws:";
-  url.searchParams.set("ticket", ticket.data.ticket);
+  url.searchParams.set("ticket", ticket);
   const ws = new WebSocket(url, { headers: protocolHeaders });
   return new Promise((resolve) => {
     ws.once("open", () => resolve({ ws, status: 101 }));
@@ -62,6 +66,10 @@ async function openSocket(baseUrl, token) {
     });
     ws.once("error", () => resolve({ ws: null, status: 0 }));
   });
+}
+
+async function openSocket(baseUrl, token) {
+  return openSocketWithTicket(baseUrl, await issueTicket(baseUrl, token));
 }
 
 describe("WebSocket availability limits", () => {
@@ -105,6 +113,36 @@ describe("WebSocket availability limits", () => {
     const replacement = await openSocket(baseUrl, account.token);
     sockets.push(replacement.ws);
     expect(replacement.status).toBe(101);
+  });
+
+  test("a per-account rejection does not consume the ticket", async () => {
+    const account = await signUpTestAccount(
+      baseUrl,
+      `ticketkeep${Date.now().toString(36)}`,
+      "t",
+    );
+    const first = await openSocket(baseUrl, account.token);
+    const second = await openSocket(baseUrl, account.token);
+    sockets.push(first.ws, second.ws);
+    expect(first.status).toBe(101);
+    expect(second.status).toBe(101);
+
+    // Tickets are rate-limited and short-lived. Burning one on every attempt
+    // that fails the per-account cap let a client with stale sockets run out
+    // of tickets before it could reconnect at all.
+    const ticket = await issueTicket(baseUrl, account.token);
+    const rejected = await openSocketWithTicket(baseUrl, ticket);
+    expect(rejected.status).toBe(429);
+
+    first.ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const retried = await openSocketWithTicket(baseUrl, ticket);
+    sockets.push(retried.ws);
+    expect(retried.status).toBe(101);
+
+    // Once admitted, the ticket is spent: a replay is refused.
+    const replayed = await openSocketWithTicket(baseUrl, ticket);
+    expect(replayed.status).toBe(401);
   });
 
   test("terminates a socket whose send queue exceeds the backpressure budget", () => {

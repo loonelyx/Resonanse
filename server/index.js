@@ -2581,7 +2581,11 @@ app.post(
     }
     const fileUrl = createMediaUrl(req, req.file.filename);
     if (req.uploadGuard) req.uploadGuard.committed = true;
-    uploadStorageBytesCache = (uploadStorageBytesCache || 0) + req.file.size;
+    // Only advance a cache that is still valid. A delete during this upload
+    // set it to null (a full rescan is pending); seeding it from null with just
+    // this file's size would hide every other file on disk from the quota
+    // check until the next invalidation.
+    if (uploadStorageBytesCache !== null) uploadStorageBytesCache += req.file.size;
     log(
       "HTTP /upload",
       `room=${req.roomId} user=${req.userId} file=${req.file.filename} size=${req.file.size}`,
@@ -3383,7 +3387,11 @@ async function startServer({
           return;
         }
 
-        wsTickets.delete(ticket);
+        // The per-account cap is checked before the ticket is consumed: tickets
+        // are short-lived and rate-limited, and a client with stale sockets
+        // used to burn one per rejected attempt until it had none left to
+        // reconnect with. A rejected ticket stays valid until its TTL or its
+        // first successful admission; it is still single-use.
         const pendingForUser = pendingWsAdmissionsByUser.get(ticketState.userId) || 0;
         if (
           userWsClients(ticketState.userId) + pendingForUser >= MAX_WS_CLIENTS_PER_USER
@@ -3392,6 +3400,7 @@ async function startServer({
           done(false, 429, "Too many connections for this account");
           return;
         }
+        wsTickets.delete(ticket);
         req.resonanseWsUserId = ticketState.userId;
         pendingWsAdmissions += 1;
         pendingWsAdmissionsByUser.set(ticketState.userId, pendingForUser + 1);

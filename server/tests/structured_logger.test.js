@@ -37,6 +37,16 @@ describe("structured logger", () => {
     expect(catalogMedia).toContain("/catalog/media/[redacted]/[redacted]/");
     expect(catalogMedia).not.toContain("9f8e7d6c5b4a");
     expect(catalogMedia).not.toContain("1787900000");
+
+    // Signed relay URLs (/catalog/audio/<expires>/<signature>/<cacheKey>) are
+    // the same kind of replayable capability as /catalog/media ones.
+    const catalogAudio = redactLogDetails(
+      "method=GET path=/catalog/audio/1787900000/a1b2c3d4e5f6a7b8/sc%3A12345 status=206",
+    );
+    expect(catalogAudio).toContain("path=/catalog/audio/[redacted]/[redacted]/sc%3A12345");
+    expect(catalogAudio).not.toContain("a1b2c3d4e5f6a7b8");
+    expect(catalogAudio).not.toContain("1787900000");
+    expect(catalogAudio).toContain("status=206");
   });
 
   test("emits one JSON record with level and correlation id", () => {

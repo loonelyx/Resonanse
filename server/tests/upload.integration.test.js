@@ -407,6 +407,52 @@ describe('Room upload limits', () => {
     await closeRoom(firstRoom);
   });
 
+  test('keeps counting other rooms\' files when a delete interleaves with an upload', async () => {
+    // Storage quota is 1200 bytes. Two rooms hold 300 bytes each; a third
+    // room's upload is in flight when the first room closes (its file is
+    // deleted, which invalidates the cached disk total). Committing the
+    // in-flight upload must not seed the cache with just its own size: the
+    // second room's 300 bytes are still on disk.
+    const firstRoom = await createUploadRoom(baseUrl, 'interleave-first', 'w');
+    const secondRoom = await createUploadRoom(baseUrl, 'interleave-second', 'x');
+    const thirdRoom = await createUploadRoom(baseUrl, 'interleave-third', 'y');
+    sockets.push(firstRoom.ws, secondRoom.ws, thirdRoom.ws);
+
+    expect((await upload(baseUrl, firstRoom.uploadToken, audioBytes(300))).response.status).toBe(201);
+    expect((await upload(baseUrl, secondRoom.uploadToken, audioBytes(300))).response.status).toBe(201);
+
+    const boundary = 'resonanse-interleave-boundary';
+    const body = multipartBody(audioBytes(300), boundary);
+    const held = rawUpload(baseUrl, thirdRoom.uploadToken, {
+      body,
+      boundary,
+      holdAfterBytes: body.indexOf(Buffer.from('RIFF')) + 32,
+    });
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 3);
+
+    firstRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await firstRoom.messages.next((message) => message.type === 'roomClosed');
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 2);
+
+    held.finish();
+    expect(await held.response).toMatchObject({ status: 201 });
+    // Let the completed upload release its reservation before measuring.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    // Disk now holds 600 bytes (second + third room). A 600-byte file with
+    // its multipart envelope (~785 bytes) must be refused: 600 + 785 > 1200.
+    // With the cache seeded to 300 the server would have accepted it.
+    const overQuota = await upload(baseUrl, secondRoom.uploadToken, audioBytes(600));
+    expect(overQuota.response.status).toBe(507);
+    expect(overQuota.data).toMatchObject({ code: 'upload_storage_full' });
+
+    secondRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await secondRoom.messages.next((message) => message.type === 'roomClosed');
+    thirdRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await thirdRoom.messages.next((message) => message.type === 'roomClosed');
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 0);
+  });
+
   test('does not commit an upload after its room closes', async () => {
     const room = await createUploadRoom(baseUrl, 'closing-room', 'u');
     sockets.push(room.ws);

@@ -5,10 +5,11 @@ const logContext = new AsyncLocalStorage();
 const sensitiveDetailKey = /\b(user|owner|room|activeRoom|leader|catalog|file|track)=([^\s]+)/gi;
 const bearerSecret = /\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi;
 const tokenQuery = /([?&](?:token|ticket|signature)=)[^&\s]+/gi;
-// Media capabilities are path segments, not query parameters: /media/<token>/…
-// and /catalog/media/<expires>/<signature>/…. Redacting only the query string
-// left a replayable download credential in every access-log line.
-const catalogMediaPath = /(\/catalog\/media\/)[^/\s]+\/[^/\s]+/gi;
+// Media capabilities are path segments, not query parameters: /media/<token>/…,
+// /catalog/media/<expires>/<signature>/… and the signed relay URLs
+// /catalog/audio/<expires>/<signature>/…. Redacting only the query string left
+// a replayable download credential in every access-log line.
+const catalogMediaPath = /(\/catalog\/(?:media|audio)\/)[^/\s]+\/[^/\s]+/gi;
 const roomMediaPath = /(\/media\/)(?!\[redacted\])[^/\s]+/gi;
 const windowsPath = /\b[A-Za-z]:\\[^\s|]+/g;
 const unixPrivatePath = /\/(?:home|Users|storage|data)\/[^\s|]+/g;
