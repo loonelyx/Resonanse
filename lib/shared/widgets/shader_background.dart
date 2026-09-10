@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/utils/device_performance_service.dart';
 import '../../core/utils/performance_mode_service.dart';
+import 'shader_palette_math.dart';
 
 /// Everything the background shader needs from the artwork palette, already
 /// interpolated by whoever owns the crossfade (HomeScreen).
@@ -292,7 +293,14 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   /// Accumulating nominal periods (rather than reading a wall clock) keeps the
   /// motion deterministic and free of catch-up jumps: when the event loop is
   /// late the background simply moves a little slower, which nobody notices.
-  Duration _elapsed = Duration.zero;
+  /// Restarts from zero whenever the background has been neutral (see
+  /// [ShaderAnimationClock]) so `uTime` never grows without bound.
+  final ShaderAnimationClock _clock = ShaderAnimationClock();
+
+  /// Set when the animation stopped because the palette went neutral; the
+  /// clock is restarted when the next crossfade begins, i.e. while the waves
+  /// are still invisible.
+  bool _stoppedAtNeutral = false;
 
   /// Animation-clock time until which palette values were still moving.
   Duration _paletteMovingUntil = Duration.zero;
@@ -370,7 +378,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
         oldWidget.colorMix != widget.colorMix ||
         oldWidget.secondaryInfluence != widget.secondaryInfluence ||
         oldWidget.tertiaryInfluence != widget.tertiaryInfluence) {
-      _paletteMovingUntil = _elapsed + _crossfadeHold;
+      _paletteMovingUntil = _clock.elapsed + _crossfadeHold;
     }
     _syncTimer();
   }
@@ -384,10 +392,18 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   void _syncTimer() {
     if (_shouldAnimate) {
+      if (_timer == null && _stoppedAtNeutral) {
+        // The last visible frame was the neutral field; the crossfade about
+        // to start begins from t = 0 without anyone seeing the jump.
+        _stoppedAtNeutral = false;
+        _clock.markNeutral();
+        _paletteMovingUntil = _crossfadeHold;
+      }
       _scheduleTick();
     } else if (_timer != null) {
       _timer!.cancel();
       _timer = null;
+      _stoppedAtNeutral = widget.colorMix <= 0.001;
       // A stopped animation still needs one repaint so the final frame
       // reflects the colours the parent settled on.
       _frame.value++;
@@ -397,13 +413,13 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   void _scheduleTick() {
     if (_timer != null) return;
-    final Duration period = _elapsed < _paletteMovingUntil
+    final Duration period = _clock.elapsed < _paletteMovingUntil
         ? _crossfadePeriod
         : _idlePeriod;
     _timer = Timer(period, () {
       _timer = null;
       if (!mounted || !_shouldAnimate) return;
-      _elapsed += period;
+      _clock.advance(period);
       _frame.value++;
       _scheduleTick();
     });
@@ -480,7 +496,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
           shader: _shader!,
           postShader: _postShader,
           offscreen: _offscreen,
-          elapsed: () => _elapsed,
+          elapsed: () => _clock.elapsed,
           color1: widget.color1,
           color2: widget.color2,
           color3: widget.color3,
@@ -608,40 +624,54 @@ class _ShaderPainter extends CustomPainter {
     }());
   }
 
+  /// Palette-only terms, evaluated once per palette change (this delegate is
+  /// rebuilt whenever the colours move) instead of once per pixel.
+  late final ShaderUniforms _uniforms = ShaderUniforms.fromPalette(
+    color1: color1,
+    color2: color2,
+    color3: color3,
+    colorMix: colorMix,
+    secondaryInfluence: secondaryInfluence,
+  );
+
   void _setFieldUniforms(Size size, double time, {required bool inlinePost}) {
-    // Uniforms in GLSL order:
-    // uniform vec2 uSize;        -> index 0
-    // uniform float uTime;       -> index 1
-    // uniform vec3 uColor1;      -> index 2
-    // uniform vec3 uColor2;      -> index 3
-    // uniform vec3 uColor3;      -> index 4
-    // uniform float uColorMix;
-    // uniform float uQuality;
-    // uniform float uSecondaryInfluence;
-    // uniform float uTertiaryInfluence;
-    // uniform float uInlinePost;
+    // Float uniforms in GLSL declaration order (shaders/background.frag):
+    //  0,1   uSize
+    //  2     uTime
+    //  3-5   uColorBase
+    //  6-8   uColorMid
+    //  9-11  uColorAccent
+    //  12    uColorActivation
+    //  13    uQuality
+    //  14    uSecondaryInfluence
+    //  15    uTertiaryInfluence
+    //  16    uInlinePost
+    //  17    uPulse
+    //  18-20 uGlowColor
+    //  21-23 uWaveHighlight
+    final ShaderUniforms uniforms = _uniforms;
+    shader.setFloat(0, size.width);
+    shader.setFloat(1, size.height);
+    shader.setFloat(2, time);
 
-    shader.setFloat(0, size.width); // uSize.x
-    shader.setFloat(1, size.height); // uSize.y
-    shader.setFloat(2, time); // uTime
+    _setRgb(3, uniforms.colorBase);
+    _setRgb(6, uniforms.colorMid);
+    _setRgb(9, uniforms.colorAccent);
 
-    shader.setFloat(3, color1.r); // uColor1.r
-    shader.setFloat(4, color1.g); // uColor1.g
-    shader.setFloat(5, color1.b); // uColor1.b
+    shader.setFloat(12, uniforms.colorActivation);
+    shader.setFloat(13, quality);
+    shader.setFloat(14, secondaryInfluence);
+    shader.setFloat(15, tertiaryInfluence);
+    shader.setFloat(16, inlinePost ? 1 : 0);
+    shader.setFloat(17, ShaderUniforms.pulseFor(time));
+    _setRgb(18, uniforms.glowColor);
+    _setRgb(21, uniforms.waveHighlight);
+  }
 
-    shader.setFloat(6, color2.r); // uColor2.r
-    shader.setFloat(7, color2.g); // uColor2.g
-    shader.setFloat(8, color2.b); // uColor2.b
-
-    shader.setFloat(9, color3.r); // uColor3.r
-    shader.setFloat(10, color3.g); // uColor3.g
-    shader.setFloat(11, color3.b); // uColor3.b
-
-    shader.setFloat(12, colorMix); // uColorMix
-    shader.setFloat(13, quality); // uQuality
-    shader.setFloat(14, secondaryInfluence); // uSecondaryInfluence
-    shader.setFloat(15, tertiaryInfluence); // uTertiaryInfluence
-    shader.setFloat(16, inlinePost ? 1 : 0); // uInlinePost
+  void _setRgb(int index, Rgb value) {
+    shader.setFloat(index, value.r);
+    shader.setFloat(index + 1, value.g);
+    shader.setFloat(index + 2, value.b);
   }
 
   @override

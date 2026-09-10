@@ -4,11 +4,21 @@
 precision mediump float;
 
 uniform vec2 uSize;
-uniform float uTime;
-uniform vec3 uColor1;
-uniform vec3 uColor2;
-uniform vec3 uColor3;
-uniform float uColorMix;
+// Time, and everything derived from it that feeds hash()/noise(), is highp:
+// with mediump (fp16 on the GLES backend) uTime quantises to 0.125 s steps
+// after four minutes and 0.5 s after seventeen — the waves start to stutter
+// and the grain freezes into blocks. Skia ignores precision hints; Impeller
+// Vulkan/Metal already run fp32; only GLES devices ever paid for this.
+uniform highp float uTime;
+// Palette terms that depend only on uniforms are evaluated once per palette
+// change in Dart (lib/shared/widgets/shader_palette_math.dart) instead of
+// once per pixel: toneArtworkColor ×3, the mono→colour activation, the
+// centre glow and the wave highlight — the same arithmetic, ~150 fewer
+// operations per fragment.
+uniform vec3 uColorBase;       // toneArtworkColor(color1, 0.92)
+uniform vec3 uColorMid;        // toneArtworkColor(color2, 1.0)
+uniform vec3 uColorAccent;     // toneArtworkColor(color3, 1.02)
+uniform float uColorActivation; // smoothstep(0, 1, colorMix)
 uniform float uQuality;
 uniform float uSecondaryInfluence;
 uniform float uTertiaryInfluence;
@@ -17,20 +27,23 @@ uniform float uTertiaryInfluence;
 // texture and shaders/background_post.frag applies grain/vignette/tone at the
 // panel's full resolution, so the per-pixel film grain never gets upscaled.
 uniform float uInlinePost;
+uniform float uPulse;          // sin(t * 2.2) * 0.4 + 0.4
+uniform vec3 uGlowColor;       // mix(vec3(0.05), uColorBase * 0.72, activation)
+uniform vec3 uWaveHighlight;   // uColorMid * 0.52 * secondary * activation
 
 out vec4 fragColor;
 
 // Улучшенный хеш
-float hash(vec2 p) {
-    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+float hash(highp vec2 p) {
+    highp vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
 }
 
 // Перлиновский шум
-float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
+float noise(highp vec2 p) {
+    highp vec2 i = floor(p);
+    highp vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
 
     float a = hash(i);
@@ -42,7 +55,7 @@ float noise(vec2 p) {
 }
 
 // Фрактальный шум (FBM)
-float fbm(vec2 p) {
+float fbm(highp vec2 p) {
     float value = noise(p) * 0.5;
     value += noise(p * 2.0) * 0.25;
     if (uQuality > 0.5) {
@@ -52,42 +65,14 @@ float fbm(vec2 p) {
     return value;
 }
 
-float luminance(vec3 color) {
-    return dot(color, vec3(0.2126, 0.7152, 0.0722));
-}
-
-// Keep the artwork hue intact while fitting its brightness into a dark UI.
-// Neutral covers are handled separately so a genuinely white cover remains a
-// visible light field instead of being discarded or blowing out the screen.
-vec3 toneArtworkColor(vec3 source, float role) {
-    float sourceLuma = luminance(source);
-    float maximum = max(source.r, max(source.g, source.b));
-    float minimum = min(source.r, min(source.g, source.b));
-    float chroma = maximum - minimum;
-
-    // White artwork remains visible, but no longer washes the entire app into
-    // a flat mid-grey surface.
-    float neutralLevel = mix(0.018, 0.24, pow(sourceLuma, 0.78)) * role;
-    vec3 neutral = vec3(neutralLevel);
-
-    vec3 hue = maximum > 0.001 ? source / maximum : vec3(0.0);
-    // Fit colours into one coherent dark-UI value range without rotating the
-    // hue. Dark burgundy and olive details stay readable; bright blue artwork
-    // still retains its light and dark shades.
-    float targetValue = 0.09 + 0.39 * pow(sourceLuma, 0.55);
-    vec3 chromatic = hue * targetValue * role;
-
-    return mix(neutral, min(chromatic, vec3(0.68)), smoothstep(0.035, 0.16, chroma));
-}
-
 void main() {
-    vec2 fragCoord = FlutterFragCoord().xy;
-    vec2 uv = fragCoord / uSize;
+    highp vec2 fragCoord = FlutterFragCoord().xy;
+    highp vec2 uv = fragCoord / uSize;
     vec2 centeredUv = (fragCoord - 0.5 * uSize) / uSize.y;
-    float t = uTime * 0.15;
+    highp float t = uTime * 0.15;
 
     // Плавные волны, движущиеся по экрану
-    vec2 waveUv = uv * 2.0;
+    highp vec2 waveUv = uv * 2.0;
 
     // Первый слой волн - горизонтальные (острые)
     float wave1 = sin(waveUv.x * 3.0 + t * 1.5 + fbm(waveUv * 2.0 + t * 0.3) * 2.0) * 0.5 + 0.5;
@@ -125,9 +110,8 @@ void main() {
     float dist = length(centeredUv);
     float radialGradient = smoothstep(0.8, 0.4, dist);
 
-    // Пульсация
-    float pulse = sin(t * 2.2) * 0.4 + 0.4;
-    float centerGlow = exp(-dist * 4.4) * (0.4 + pulse * 0.14);
+    // Пульсация (uPulse = sin(t * 2.2) * 0.4 + 0.4, computed in Dart per frame)
+    float centerGlow = exp(-dist * 4.4) * (0.4 + uPulse * 0.14);
 
     // Базовые темные цвета
     vec3 darkBase = vec3(0.008, 0.008, 0.012);
@@ -138,11 +122,10 @@ void main() {
     vec3 monoColor = mix(darkBase, darkMid, waves);
     monoColor = mix(monoColor, darkAccent, radialGradient * 0.5);
 
-    // Цветная палитра из обложки. Все три цвета остаются реальными цветами
-    // изображения; здесь меняется только их пригодная для фона яркость.
-    vec3 colorBase = toneArtworkColor(uColor1, 0.92);
-    vec3 colorMid = toneArtworkColor(uColor2, 1.0);
-    vec3 colorAccent = toneArtworkColor(uColor3, 1.02);
+    // Цветная палитра из обложки: uColorBase/uColorMid/uColorAccent — это
+    // toneArtworkColor(color, role) трёх цветов обложки, посчитанный в Dart.
+    // Все три остаются реальными цветами изображения; меняется только их
+    // пригодная для фона яркость.
 
     // Coverage still gates every accent, but perceptually meaningful details
     // need enough area to be recognised. Distinct masks prevent the palette
@@ -152,28 +135,22 @@ void main() {
     float tertiaryMask = smoothstep(0.10, 0.94, tertiaryField);
     float secondaryAmount = secondaryMask * 0.78 * clamp(uSecondaryInfluence, 0.0, 1.0);
     float tertiaryAmount = tertiaryMask * 0.58 * clamp(uTertiaryInfluence, 0.0, 1.0);
-    vec3 colorGradient = mix(colorBase, colorMid, secondaryAmount);
-    colorGradient = mix(colorGradient, colorAccent, tertiaryAmount);
+    vec3 colorGradient = mix(uColorBase, uColorMid, secondaryAmount);
+    colorGradient = mix(colorGradient, uColorAccent, tertiaryAmount);
 
     // Добавляем глубину через волны
-    colorGradient += colorBase * 0.15 * wave1 * radialGradient;
-    colorGradient += colorMid * 0.10 * wave3 * radialGradient * uSecondaryInfluence;
+    colorGradient += uColorBase * 0.15 * wave1 * radialGradient;
+    colorGradient += uColorMid * 0.10 * wave3 * radialGradient * uSecondaryInfluence;
 
     // Интерполяция между монохромом и цветом
-    float colorActivation = smoothstep(0.0, 1.0, uColorMix);
-    vec3 col = mix(monoColor, colorGradient, colorActivation);
+    // (uColorActivation = smoothstep(0.0, 1.0, colorMix))
+    vec3 col = mix(monoColor, colorGradient, uColorActivation);
 
     // Центральное свечение
-    vec3 glowColor = mix(vec3(0.05), colorBase * 0.72, colorActivation);
-    col += glowColor * centerGlow;
+    col += uGlowColor * centerGlow;
 
     // Акценты на волнах
-    vec3 waveHighlight = mix(
-        vec3(0.0),
-        colorMid * 0.52 * uSecondaryInfluence,
-        colorActivation
-    );
-    col += waveHighlight * wave1 * radialGradient * 0.25;
+    col += uWaveHighlight * wave1 * radialGradient * 0.25;
 
     if (uInlinePost > 0.5) {
         // Тонкий film grain
