@@ -118,8 +118,11 @@ server/
   и никогда не передавать client-provided CLI arguments/cookies/config
 - **Production:** обязательны `RESONANSE_ALLOWED_ORIGINS`, `RESONANSE_EDGE_SECRET`
   HTTPS `RESONANSE_PUBLIC_BASE_URL`, `RESONANSE_AUTH_ABUSE_SECRET`,
-  `RESONANSE_MODERATION_TOKEN`, `RESONANSE_POLICY_VERSION` и осознанный выбор
-  signup mode (`disabled` или `public`)
+  `RESONANSE_MODERATION_TOKEN`, `RESONANSE_POLICY_VERSION`, при включённом
+  каталоге — `RESONANSE_CATALOG_MEDIA_SECRET` (≥ 32 символов; без него сервер
+  не стартует, иначе подписанные `/catalog/media` и `/catalog/audio` URL
+  умирали бы при каждом рестарте) и осознанный выбор signup mode (`disabled`
+  или `public`)
 - Не считать CORS, client/protocol headers или скрытый домен самостоятельной
   аутентификацией
 - Не копировать live `.db` обычным copy: использовать SQLite backup CLI. Полный

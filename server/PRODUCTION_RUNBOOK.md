@@ -22,7 +22,13 @@ one SQLite file are not supported.
    `/etc/systemd/system/resonanse.service`; install the Nginx example only after
    `nginx -t` succeeds. Keep the origin port closed externally.
 6. The owner-risk release intentionally sets `RESONANSE_CATALOG_ENABLED=true`
-   and `SOUNDCLOUD_PUBLIC_WEB_ENABLED=true`. Before starting it, verify the
+   and `SOUNDCLOUD_PUBLIC_WEB_ENABLED=true`. With the catalog enabled the
+   server refuses to start in production without
+   `RESONANSE_CATALOG_MEDIA_SECRET` (at least 32 characters): it signs every
+   `/catalog/media` and `/catalog/audio` URL, and the development fallback (a
+   random per-process secret) would invalidate all of them on each restart.
+   Generate it once (`openssl rand -hex 32`) and keep it with the other
+   secrets. Before starting it, verify the
    external FFmpeg/FFprobe/yt-dlp versions, storage/egress quotas, takedown path
    and the accepted-risk record. Confirm `/status.catalog.ytDlpReady=true` when
    the fallback is enabled, then perform an authenticated resolve/play smoke for

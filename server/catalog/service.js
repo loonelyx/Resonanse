@@ -758,4 +758,32 @@ class CatalogService {
   }
 }
 
-module.exports = { CatalogService, publicTrack, discoveredTrack };
+/**
+ * Production must configure the HMAC secret behind signed /catalog/media and
+ * /catalog/audio URLs explicitly. The constructor's per-process random fallback
+ * is fine for development, but in production it means every signed URL handed
+ * to clients dies on restart and two instances behind one edge cannot verify
+ * each other's signatures. Same 32-character floor as the edge and moderation
+ * secrets. Not required when the catalog is disabled: nothing is signed then.
+ */
+function validateCatalogMediaSecret(secret, { production, catalogEnabled }) {
+  if (!production || !catalogEnabled) return;
+  const value = String(secret || "");
+  if (!value) {
+    throw new Error(
+      "RESONANSE_CATALOG_MEDIA_SECRET is required in production when the catalog is enabled",
+    );
+  }
+  if (value.length < 32) {
+    throw new Error(
+      "RESONANSE_CATALOG_MEDIA_SECRET must contain at least 32 characters",
+    );
+  }
+}
+
+module.exports = {
+  CatalogService,
+  publicTrack,
+  discoveredTrack,
+  validateCatalogMediaSecret,
+};

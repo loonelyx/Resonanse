@@ -26,7 +26,7 @@ const syncManager = require("./sync");
 const validation = require("./validation");
 const auth = require("./auth");
 const authAbuse = require("./auth_abuse");
-const { CatalogService } = require("./catalog/service");
+const { CatalogService, validateCatalogMediaSecret } = require("./catalog/service");
 const { ArtworkRelay } = require("./catalog/artwork_relay");
 const { AudioRelay } = require("./catalog/audio_relay");
 const { publicCatalogFailure, privateCatalogDiagnostic } = require("./catalog/errors");
@@ -3320,6 +3320,10 @@ async function startServer({
       if (!CURRENT_POLICY_VERSION) {
         throw new Error("RESONANSE_POLICY_VERSION is required in production");
       }
+      validateCatalogMediaSecret(process.env.RESONANSE_CATALOG_MEDIA_SECRET, {
+        production: true,
+        catalogEnabled: CATALOG_ENABLED,
+      });
     }
     databaseInitAttempted = true;
     await db.initDatabase();
