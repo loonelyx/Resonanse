@@ -143,7 +143,8 @@ void main() {
     await _openSheet(tester);
 
     expect(find.text('Прокси'), findsOneWidget);
-    expect(find.text('HTTP'), findsOneWidget);
+    // No address yet: the badge lists what can be entered.
+    expect(find.text('HTTP · SOCKS5'), findsOneWidget);
     expect(find.text('Проксировать обложки'), findsOneWidget);
     expect(find.text('Проксировать треки и поиск'), findsOneWidget);
     // Disabled by default: the address field is visible but inert.
@@ -180,6 +181,17 @@ void main() {
       expect(proxyService.url, 'http://192.168.1.2:8080');
       expect(proxyService.coversProxied, isTrue);
       expect(proxyService.tracksProxied, isTrue);
+      expect(find.text('HTTP'), findsOneWidget);
+
+      // The badge follows the address type.
+      await tester.enterText(
+        find.byType(TextField),
+        'socks5://me:pw@192.168.1.2:1080',
+      );
+      await tester.pump();
+      expect(find.text('SOCKS5'), findsOneWidget);
+      expect(proxyService.endpoint?.username, 'me');
+      expect(proxyService.isActive, isTrue);
     },
   );
 

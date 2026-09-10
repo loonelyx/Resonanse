@@ -9,9 +9,12 @@ import 'package:just_audio_background/just_audio_background.dart';
 import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
+import '../network/proxied_stream_audio_source.dart';
+import '../network/proxy_settings_service.dart' show shouldProxyStreamUrl;
 import '../utils/catalog_service.dart';
 import '../utils/debug_log.dart';
 import '../utils/error_log_service.dart';
+import '../utils/soundcloud_client.dart' show soundCloudHttpClientFactory;
 import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
 import 'next_track_prefetch.dart';
@@ -578,8 +581,8 @@ class AudioPlayerService {
       if (navigationRevision != _queueNavigationRevision) return;
       try {
         await _loadNetworkAudioSource(
-          AudioSource.uri(
-            Uri.parse(url),
+          catalogAudioSource(
+            url,
             tag: MediaItem(id: trackId, title: title, artist: artist),
           ),
         );
@@ -872,6 +875,30 @@ class AudioPlayerService {
         _mode = PlaybackMode.idle;
       }
     }, onTimeout: _stopPlayerAfterOperationTimeout);
+  }
+
+  /// Whether direct SoundCloud streams must go through the user's proxy.
+  /// Wired by main.dart to the proxy settings; tests leave it off.
+  static bool Function() catalogStreamProxied = () => false;
+
+  /// Audio source for a catalog stream URL.
+  ///
+  /// With the proxy active for tracks, a direct SoundCloud progressive stream
+  /// is served to the player through [ProxiedStreamAudioSource] so playback
+  /// takes the same route as search and covers — the platform player's own
+  /// HTTP stack knows nothing about the proxy. Everything else (managed server
+  /// copies, signed relay URLs, HLS playlists) keeps the direct source.
+  @visibleForTesting
+  static AudioSource catalogAudioSource(String url, {required MediaItem tag}) {
+    final Uri uri = Uri.parse(url);
+    if (catalogStreamProxied() && shouldProxyStreamUrl(uri)) {
+      return ProxiedStreamAudioSource(
+        uri,
+        clientFactory: soundCloudHttpClientFactory,
+        tag: tag,
+      );
+    }
+    return AudioSource.uri(uri, tag: tag);
   }
 
   AudioSource _localAudioSource(String filePath) {

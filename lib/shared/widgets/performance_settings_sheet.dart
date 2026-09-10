@@ -217,7 +217,9 @@ class _ProxySectionState extends State<_ProxySection> {
                 ),
               ),
               child: Text(
-                'HTTP',
+                // Shows the type detected from the address; the proxy can be
+                // HTTP CONNECT, HTTPS CONNECT or SOCKS5 (with a login).
+                proxy.endpoint?.type.label ?? 'HTTP · SOCKS5',
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: Colors.white.withValues(alpha: 0.45),
                   fontWeight: FontWeight.w600,
@@ -235,8 +237,10 @@ class _ProxySectionState extends State<_ProxySection> {
         const SizedBox(height: 4),
         Text(
           'Если треки и обложки SoundCloud не загружаются без VPN, укажите '
-          'адрес прокси — весь трафик каталога пойдёт через него. Сервер '
-          'Resonanse остаётся прямым.',
+          'адрес прокси — весь трафик каталога, включая воспроизведение, '
+          'пойдёт через него. Сервер Resonanse остаётся прямым. Форматы: '
+          'http://хост:порт, https://хост:порт, socks5://хост:порт, при '
+          'необходимости с логин:пароль@ перед хостом.',
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Colors.white.withValues(alpha: 0.6),
           ),
@@ -250,7 +254,7 @@ class _ProxySectionState extends State<_ProxySection> {
           enableSuggestions: false,
           decoration: InputDecoration(
             labelText: 'Адрес прокси',
-            hintText: 'http://192.168.1.2:8080',
+            hintText: 'socks5://192.168.1.2:1080',
             errorText: validationError,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
           ),

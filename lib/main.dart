@@ -45,6 +45,10 @@ void _wireProxyFactories() {
   soundCloudHttpClientFactory = proxyHttpClientFactory.tracksClient;
   // Artwork downloads use the covers scope.
   artworkHttpClientFactory = proxyHttpClientFactory.coversClient;
+  // Direct SoundCloud playback streams follow the tracks scope as well, so
+  // the proxy carries everything SoundCloud-bound, not just search and covers.
+  AudioPlayerService.catalogStreamProxied = () =>
+      proxySettingsService.tracksProxied;
 }
 
 void main() {
