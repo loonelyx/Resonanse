@@ -100,7 +100,14 @@ class ColorExtractor {
     }
     try {
       final ui.Image image = await _loadImage(imageProvider);
-      final _PaletteRequest? request = await _readImageBytes(image);
+      final _PaletteRequest? request;
+      try {
+        request = await _readImageBytes(image);
+      } finally {
+        // The listener owns this handle; the bytes have been copied out, so
+        // release the GPU/host image now instead of when the GC gets to it.
+        image.dispose();
+      }
       if (request == null) return null;
       final ArtworkPalette? palette = await _extractPaletteAsync(
         request,
@@ -153,7 +160,14 @@ class ColorExtractor {
     listener = ImageStreamListener(
       (ImageInfo info, bool synchronousCall) {
         timeout?.cancel();
-        if (!completer.isCompleted) completer.complete(info.image);
+        // Each ImageInfo handed to a listener is the listener's to dispose.
+        // The first frame's image is passed on (and disposed by the caller
+        // once its bytes are read); any further frame is released here.
+        if (completer.isCompleted) {
+          info.dispose();
+        } else {
+          completer.complete(info.image);
+        }
         stream.removeListener(listener);
       },
       onError: (Object error, StackTrace? stackTrace) {

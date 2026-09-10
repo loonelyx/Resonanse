@@ -19,8 +19,11 @@ import 'rooms_api.dart';
 import '../../shared/widgets/resonanse_toast.dart';
 
 @visibleForTesting
-bool shouldAutoRefreshRooms({required bool isVisible, required bool hasUser}) =>
-    isVisible && hasUser;
+bool shouldAutoRefreshRooms({
+  required bool isVisible,
+  required bool hasUser,
+  bool appActive = true,
+}) => isVisible && hasUser && appActive;
 
 class RoomsScreen extends StatefulWidget {
   const RoomsScreen({
@@ -38,8 +41,12 @@ class RoomsScreen extends StatefulWidget {
   State<RoomsScreen> createState() => RoomsScreenState();
 }
 
-class RoomsScreenState extends State<RoomsScreen> {
+class RoomsScreenState extends State<RoomsScreen> with WidgetsBindingObserver {
   static const Duration _emptyStateMessageDuration = Duration(seconds: 8);
+  // The minute poll only runs while the app is actually on screen. It used to
+  // keep hitting the server from the background for as long as the process
+  // lived.
+  bool _appActive = true;
   static const double _topBarHeight = 64;
   static const double _bottomNavigationBarHeight = 80;
   static const double _pagePadding = 14;
@@ -202,16 +209,37 @@ class RoomsScreenState extends State<RoomsScreen> {
       _isInitialLoading = true;
       unawaited(_loadRooms());
     }
+    WidgetsBinding.instance.addObserver(this);
     // Автообновление комнат каждую минуту
     _autoRefreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted &&
           shouldAutoRefreshRooms(
             isVisible: _isPageVisible,
             hasUser: _userId != null || widget.roomsApi != null,
+            appActive: _appActive,
           )) {
         unawaited(_loadRooms(silent: true));
       }
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final bool active =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    if (active == _appActive) return;
+    _appActive = active;
+    // Coming back after a while: the list may be stale, refresh it once
+    // instead of waiting for the next minute tick.
+    if (active &&
+        mounted &&
+        shouldAutoRefreshRooms(
+          isVisible: _isPageVisible,
+          hasUser: _userId != null || widget.roomsApi != null,
+        )) {
+      unawaited(_loadRooms(silent: true));
+    }
   }
 
   void _handleAuthSessionChanged() {
@@ -253,6 +281,7 @@ class RoomsScreenState extends State<RoomsScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AuthService.instance.removeListener(_handleAuthSessionChanged);
     _autoRefreshTimer?.cancel();
     _emptyStateMessageTimer?.cancel();
