@@ -258,6 +258,12 @@ class MainActivity : AudioServiceActivity() {
         )
         this.performanceChannel = performanceChannel
         performanceChannel.setMethodCallHandler { call, result ->
+            if (call.method == "setRefreshRatePolicy") {
+                interactiveRefreshRate = call.argument<Boolean>("interactive") ?: true
+                applyRefreshRatePolicy()
+                result.success(null)
+                return@setMethodCallHandler
+            }
             if (call.method != "getProfile" && call.method != "getDiagnostics") {
                 result.notImplemented()
                 return@setMethodCallHandler
@@ -583,7 +589,7 @@ class MainActivity : AudioServiceActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableTransparentSystemBars()
-        applyHighestRefreshRate()
+        applyRefreshRatePolicy()
     }
 
     override fun onResume() {
@@ -591,47 +597,78 @@ class MainActivity : AudioServiceActivity() {
         // Several OEM skins (MIUI, One UI, ColorOS) reset a window's preferred
         // display mode when the activity is re-shown or the power profile
         // changes, so the request is re-applied rather than made once.
-        applyHighestRefreshRate()
+        applyRefreshRatePolicy()
     }
 
-    /// Asks the compositor for the fastest display mode that keeps the current
-    /// resolution.
+    /// Whether the window currently asks for the fastest display mode. Driven
+    /// from Dart (`setRefreshRatePolicy`): true while the user touches the
+    /// screen and for a few seconds after, false when the app is just playing
+    /// music with nobody interacting. Starts true so launch feels as before.
+    private var interactiveRefreshRate = true
+
+    /// Applies the current refresh-rate policy to the window.
     ///
+    /// Interactive: the fastest display mode that keeps the current resolution.
     /// Android defaults many apps to 60 Hz on a 90/120 Hz panel unless the
     /// window states a preference: the OEM's "adaptive" policy only promotes
     /// apps it recognises. `preferredDisplayModeId` is the documented,
     /// API 23+ way for an app to opt in.
     ///
+    /// Idle: the 60 Hz mode at the current resolution. Why not simply keep
+    /// the fastest mode all the time: Impeller rasterises the whole scene on
+    /// every vsync it is asked for, so while a track plays and the screen is
+    /// on, a 120 Hz panel costs twice the GPU work of a 60 Hz one for the
+    /// same picture — the ambient background refreshes at 30 Hz regardless,
+    /// and the player animations were designed for 60. Touch is the one
+    /// signal that the extra frames are actually being looked at (scrolling,
+    /// gestures), so it is the one thing that raises the rate. Clearing the
+    /// preference instead of pinning 60 was rejected: OEM defaults for
+    /// unrecognised apps differ (some stay at 120), which would make the
+    /// saving depend on the phone rather than on this policy.
+    ///
     /// Modes are filtered to the current physical resolution on purpose. Some
     /// devices expose a faster mode only at a lower resolution, and silently
     /// dropping the user's screen resolution to gain frames is not a trade this
     /// app may make on its own.
-    private fun applyHighestRefreshRate() {
-        // A low-RAM device that cannot sustain 120 fps is better off at a stable
-        // 60: a higher target there just converts into dropped frames and heat.
-        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        if (activityManager.isLowRamDevice) return
-
+    private fun applyRefreshRatePolicy() {
         val display = currentDisplay() ?: return
         val activeMode = display.mode ?: return
-        val fastest = display.supportedModes
+        val sameResolution = display.supportedModes
             ?.filter {
                 it.physicalWidth == activeMode.physicalWidth &&
                     it.physicalHeight == activeMode.physicalHeight
             }
-            ?.maxByOrNull { it.refreshRate }
+            ?.takeIf { it.isNotEmpty() }
             ?: return
-        // Treat near-equal rates as equal: refreshRate is a float and a panel
-        // reports e.g. 60.000004.
-        if (fastest.refreshRate <= activeMode.refreshRate + 0.5f) return
+
+        // A low-RAM device that cannot sustain 120 fps is better off at a stable
+        // 60: a higher target there just converts into dropped frames and heat.
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val wantFastest = interactiveRefreshRate && !activityManager.isLowRamDevice
+
+        val target = if (wantFastest) {
+            sameResolution.maxByOrNull { it.refreshRate }
+        } else {
+            // Closest to 60 Hz without going below it: 48/30 Hz video modes are
+            // not for UI, and a panel that only offers 90 keeps 90.
+            sameResolution
+                .filter { it.refreshRate >= 59f }
+                .minByOrNull { Math.abs(it.refreshRate - 60f) }
+                ?: sameResolution.minByOrNull { it.refreshRate }
+        } ?: return
+        if (window.attributes.preferredDisplayModeId == target.modeId) return
 
         try {
             val attributes = window.attributes
-            attributes.preferredDisplayModeId = fastest.modeId
+            attributes.preferredDisplayModeId = target.modeId
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                attributes.preferredRefreshRate = fastest.refreshRate
+                attributes.preferredRefreshRate = target.refreshRate
             }
             window.attributes = attributes
+            // Dart sizes its raster-time budget from the refresh rate; tell it
+            // the rate this window now asks for (delivered only once Dart has
+            // registered its handler — earlier calls are simply dropped).
+            performanceChannel?.invokeMethod("refreshRate", target.refreshRate.toDouble())
         } catch (_: Exception) {
             // A refused mode request must never be fatal: the app simply keeps
             // whatever rate the system chose.

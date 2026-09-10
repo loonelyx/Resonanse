@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../core/audio/audio_player_service.dart';
 import '../core/utils/auth_service.dart';
 import '../core/utils/backend_status_service.dart';
+import '../core/utils/device_performance_service.dart';
 import '../core/utils/external_link_service.dart';
 import '../features/auth/account_onboarding_screen.dart';
 import '../features/library/library_controller.dart';
@@ -72,12 +73,25 @@ class _ResonanseAppState extends State<ResonanseApp>
         scrollBehavior: const _ResonanseScrollBehavior(),
         debugShowCheckedModeBanner: false,
         builder: (BuildContext context, Widget? child) {
-          // The only full-screen shader in the app. It sits beneath the
-          // Navigator, so Home, the translucent full player and the search
-          // overlay all composite over this same instance.
-          return Stack(
-            fit: StackFit.expand,
-            children: <Widget>[const DefaultShaderBackground(), ?child],
+          // Every touch anywhere in the app is the signal for the fastest
+          // display mode; after a few idle seconds the window returns to
+          // 60 Hz (see DevicePerformanceService.noteUserInteraction).
+          // Translucent: observes, never consumes.
+          return Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) =>
+                DevicePerformanceService.noteUserInteraction(),
+            onPointerMove: (_) =>
+                DevicePerformanceService.noteUserInteraction(),
+            onPointerSignal: (_) =>
+                DevicePerformanceService.noteUserInteraction(),
+            // The only full-screen shader in the app. It sits beneath the
+            // Navigator, so Home, the translucent full player and the search
+            // overlay all composite over this same instance.
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[const DefaultShaderBackground(), ?child],
+            ),
           );
         },
         home: const BackendStatusGate(),
