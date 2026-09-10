@@ -12,6 +12,10 @@ const DEFAULT_MAX_CONCURRENT = 4;
 // requests nobody is listening for any more.
 const DEFAULT_MAX_PENDING = 32;
 const DEFAULT_PENDING_TIMEOUT_MS = 20_000;
+// Signed-key -> upstream index cap. Each entry is a 64-char key plus a CDN URL
+// in memory and a tiny sidecar on disk; 4096 covers far more distinct tracks
+// than a day of listening on one server while keeping both bounded.
+const DEFAULT_MAX_SOURCE_ENTRIES = 4096;
 
 // SoundCloud progressive/HLS stream CDNs — the same egress allowlist the
 // client enforces. Anything else would turn the relay into an open proxy.
@@ -76,6 +80,7 @@ class AudioRelay {
     maxConcurrent = DEFAULT_MAX_CONCURRENT,
     maxPendingFetches = DEFAULT_MAX_PENDING,
     pendingTimeoutMs = DEFAULT_PENDING_TIMEOUT_MS,
+    maxSourceEntries = DEFAULT_MAX_SOURCE_ENTRIES,
     fetchImpl = globalThis.fetch,
     log = () => {},
     now = Date.now,
@@ -88,6 +93,7 @@ class AudioRelay {
     this.maxConcurrent = maxConcurrent;
     this.maxPendingFetches = maxPendingFetches;
     this.pendingTimeoutMs = pendingTimeoutMs;
+    this.maxSourceEntries = Math.max(1, Number(maxSourceEntries) || 1);
     this.fetchImpl = fetchImpl;
     this.log = log;
     this.now = now;
@@ -166,16 +172,51 @@ class AudioRelay {
     if (!/^[a-f0-9]{64}$/.test(key)) return false;
     const known = this.sourceByKey.get(key);
     if (known && known !== source) return false;
-    if (known === source) return true;
+    if (known === source) {
+      // Re-signing a track that keeps being played marks its key as recently
+      // used (Map keeps insertion order, so re-inserting moves it to the end).
+      this.sourceByKey.delete(key);
+      this.sourceByKey.set(key, source);
+      return true;
+    }
     this.sourceByKey.set(key, source);
     // Persist immediately: a restart between signing and the player's request
     // must not lose the mapping.
-    fs.promises.writeFile(
-      this._sourceSidecarPath(key),
-      source,
-      "utf8",
-    ).catch(() => {});
+    this._queueSidecarOp(() =>
+      fs.promises.writeFile(this._sourceSidecarPath(key), source, "utf8"));
+    this._evictSourceIndex();
     return true;
+  }
+
+  /**
+   * Keeps the signed-key index bounded. Every remote /play registers a key, so
+   * without a cap the map and its `<key>.src` sidecars grew for the whole
+   * uptime of the process. Least recently registered keys go first; their
+   * sidecars go with them, which pairs the index with the signed URLs' own
+   * expiry: a listener whose URL outlived the index simply requests /play
+   * again. Cached media is untouched here — the byte-budget LRU owns it.
+   */
+  _evictSourceIndex() {
+    while (this.sourceByKey.size > this.maxSourceEntries) {
+      const oldestKey = this.sourceByKey.keys().next().value;
+      this.sourceByKey.delete(oldestKey);
+      this._queueSidecarOp(() => fs.promises.unlink(this._sourceSidecarPath(oldestKey)));
+    }
+  }
+
+  // Sidecar writes and unlinks are serialised: the thread pool does not keep
+  // fs operations in order, so an eviction's unlink could otherwise land before
+  // the registration's write and leave the evicted key's sidecar behind.
+  _queueSidecarOp(operation) {
+    this._sidecarQueue = (this._sidecarQueue || Promise.resolve())
+      .then(operation)
+      .catch(() => {});
+    return this._sidecarQueue;
+  }
+
+  /** Resolves once every queued sidecar write/unlink has settled. */
+  flushSourceIndex() {
+    return this._sidecarQueue || Promise.resolve();
   }
 
   // Sidecar `<key>.src` files survive LRU eviction of the media file and let

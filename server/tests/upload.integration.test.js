@@ -453,6 +453,47 @@ describe('Room upload limits', () => {
     await waitUntil(() => fs.readdirSync(uploadsDir).length === 0);
   });
 
+  test('does not count an in-flight upload twice when the disk is rescanned', async () => {
+    // An upload in progress is already accounted for by its reservation
+    // (full Content-Length). A disk rescan triggered by an unrelated delete
+    // must not add the partially written file on top of that, otherwise
+    // uploads that fit the quota are refused with a false 507.
+    const holdingRoom = await createUploadRoom(baseUrl, 'inflight-hold', 'f');
+    const deletingRoom = await createUploadRoom(baseUrl, 'inflight-delete', 'g');
+    const checkingRoom = await createUploadRoom(baseUrl, 'inflight-check', 'h');
+    sockets.push(holdingRoom.ws, deletingRoom.ws, checkingRoom.ws);
+
+    const boundary = 'resonanse-inflight-boundary';
+    const body = multipartBody(audioBytes(300), boundary);
+    // Most of the 300-byte file is on disk while the request is still open.
+    const held = rawUpload(baseUrl, holdingRoom.uploadToken, {
+      body,
+      boundary,
+      holdAfterBytes: body.length - 20,
+    });
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 1);
+
+    expect((await upload(baseUrl, deletingRoom.uploadToken, audioBytes(100))).response.status).toBe(201);
+    deletingRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await deletingRoom.messages.next((message) => message.type === 'roomClosed');
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 1);
+
+    // Reserved: ~485 bytes for the held upload. Stored (committed): 0. A
+    // 500-byte file with its envelope (~685 bytes) fits: 485 + 685 < 1200.
+    // Counting the ~280 partially written bytes again would push it over.
+    const fitting = await upload(baseUrl, checkingRoom.uploadToken, audioBytes(500));
+    expect(fitting.response.status).toBe(201);
+
+    held.finish();
+    expect(await held.response).toMatchObject({ status: 201 });
+
+    holdingRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await holdingRoom.messages.next((message) => message.type === 'roomClosed');
+    checkingRoom.ws.send(JSON.stringify({ type: 'playlistEnded' }));
+    await checkingRoom.messages.next((message) => message.type === 'roomClosed');
+    await waitUntil(() => fs.readdirSync(uploadsDir).length === 0);
+  });
+
   test('does not commit an upload after its room closes', async () => {
     const room = await createUploadRoom(baseUrl, 'closing-room', 'u');
     sockets.push(room.ws);

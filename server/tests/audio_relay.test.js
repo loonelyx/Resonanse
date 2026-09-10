@@ -137,4 +137,32 @@ describe("AudioRelay", () => {
     // redirect an existing signed URL to another upstream.
     expect(relay.registerSource("https://cf-media.sndcdn.com/other.mp3", key)).toBe(false);
   });
+
+  test("bounds the signed-key index and drops the sidecars of evicted keys", async () => {
+    // Every remote /play registers a key; without a cap the map and the
+    // `<key>.src` sidecars grew for the whole uptime of the process.
+    const relay = makeRelay({ maxSourceEntries: 3 });
+    const sources = [1, 2, 3, 4, 5].map(
+      (index) => `https://cf-media.sndcdn.com/track-${index}.mp3`,
+    );
+    const keys = sources.map((source) => relay.constructor.cacheKeyFor(source));
+
+    for (const source of sources.slice(0, 3)) expect(relay.registerSource(source)).toBe(true);
+    // Touch the oldest key again: a track that keeps being played stays hot.
+    expect(relay.registerSource(sources[0])).toBe(true);
+    for (const source of sources.slice(3)) expect(relay.registerSource(source)).toBe(true);
+    await relay.flushSourceIndex();
+
+    expect(relay.sourceByKey.size).toBe(3);
+    expect([...relay.sourceByKey.keys()]).toEqual([keys[0], keys[3], keys[4]]);
+    // Sidecars follow the index: only live keys keep a `<key>.src` on disk.
+    const sidecars = fs.readdirSync(relay.cacheDir).filter((name) => name.endsWith(".src"));
+    expect(sidecars.sort()).toEqual([keys[0], keys[3], keys[4]].map((key) => `${key}.src`).sort());
+    // An evicted key is no longer resolvable — its signed URL has a TTL of
+    // its own and the player re-requests /play afterwards.
+    expect(await relay.resolveByCacheKey(keys[1])).toBeNull();
+    // The default cap is generous enough for a busy server day.
+    expect(new AudioRelay({ cacheDir: relay.cacheDir, log: () => {} }).maxSourceEntries)
+      .toBeGreaterThanOrEqual(1024);
+  });
 });

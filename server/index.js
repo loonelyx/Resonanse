@@ -978,9 +978,16 @@ function uploadStorageBytes() {
   if (uploadStorageBytesCache !== null) {
     return uploadStorageBytesCache;
   }
+  // Files still being written belong to the reservation side of the quota
+  // (their full Content-Length is in reservedUploadBytes); counting their
+  // partial bytes here as well refused uploads that fit with a false 507.
+  const inFlight = new Set();
+  for (const guard of activeUploadGuards) {
+    if (!guard.committed && guard.filename) inFlight.add(guard.filename);
+  }
   let total = 0;
   for (const entry of fs.readdirSync(uploadsDir, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
+    if (!entry.isFile() || inFlight.has(entry.name)) continue;
     try {
       total += fs.statSync(path.join(uploadsDir, entry.name)).size;
     } catch (err) {
