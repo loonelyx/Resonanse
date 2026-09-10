@@ -769,15 +769,22 @@ class CatalogService {
       return null;
     }
 
-    final BytesBuilder body = BytesBuilder(copy: false);
-    await for (final List<int> chunk in response.stream.timeout(
-      const Duration(seconds: 12),
-    )) {
-      if (body.length + chunk.length > maxArtworkBytes) return null;
-      body.add(chunk);
+    // One deadline for the whole body rather than Stream.timeout per chunk:
+    // covers are small, and Stream.timeout never delivers `done` under the
+    // widget-test clock, which made the artwork path untestable end to end.
+    Future<Uint8List?> collect() async {
+      final BytesBuilder body = BytesBuilder(copy: false);
+      await for (final List<int> chunk in response.stream) {
+        if (body.length + chunk.length > maxArtworkBytes) return null;
+        body.add(chunk);
+      }
+      return body.takeBytes();
     }
-    final Uint8List bytes = body.takeBytes();
-    return bytes.isEmpty ? null : bytes;
+
+    final Uint8List? bytes = await collect().timeout(
+      const Duration(seconds: 20),
+    );
+    return bytes == null || bytes.isEmpty ? null : bytes;
   }
 
   static Map<String, dynamic> _decode(String body) {

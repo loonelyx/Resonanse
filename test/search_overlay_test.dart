@@ -1,9 +1,81 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:resonanse/core/utils/catalog_service.dart';
+import 'package:resonanse/core/utils/soundcloud_client.dart';
 import 'package:resonanse/features/library/models/catalog_track.dart';
 import 'package:resonanse/shared/widgets/search_overlay.dart';
 
+const String _clientId = 'abcdefghijklmnopqrstuvwxyz012345';
+
+String _bootstrapHtml() =>
+    '<script id="__NEXT_DATA__" type="application/json">'
+    '${jsonEncode(<String, dynamic>{
+      'runtimeConfig': <String, dynamic>{'clientId': _clientId},
+    })}'
+    '</script>';
+
+Map<String, dynamic> _trackJson(int id) => <String, dynamic>{
+  'id': id,
+  'kind': 'track',
+  'title': 'Result $id',
+  'permalink_url': 'https://soundcloud.com/artist/track-$id',
+  'streamable': true,
+  'duration': 180000,
+  'full_duration': 180000,
+  'user': <String, dynamic>{'username': 'Artist'},
+  'media': <String, dynamic>{
+    'transcodings': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'url': 'https://api-v2.soundcloud.com/media/$id/progressive',
+        'format': <String, dynamic>{
+          'protocol': 'progressive',
+          'mime_type': 'audio/mpeg',
+        },
+      },
+    ],
+  },
+};
+
+/// A SoundCloud stand-in whose page responses can be scripted per offset.
+MockClient _scriptedSoundCloud(int Function(int offset) statusForOffset) {
+  return MockClient((http.Request request) async {
+    if (request.url.host == 'm.soundcloud.com') {
+      return http.Response(
+        _bootstrapHtml(),
+        200,
+        headers: <String, String>{'content-type': 'text/html'},
+      );
+    }
+    final int offset = int.parse(request.url.queryParameters['offset'] ?? '0');
+    final int status = statusForOffset(offset);
+    if (status != 200) return http.Response('nope', status);
+    final int limit = int.parse(request.url.queryParameters['limit'] ?? '20');
+    final bool last = offset >= 40; // two real pages, then the end
+    return http.Response(
+      jsonEncode(<String, dynamic>{
+        'collection': last
+            ? <Map<String, dynamic>>[]
+            : List<Map<String, dynamic>>.generate(
+                limit,
+                (int index) => _trackJson(offset + index + 1),
+              ),
+        if (!last)
+          'next_href':
+              'https://api-v2.soundcloud.com/search/tracks?offset=${offset + limit}',
+      }),
+      200,
+      headers: <String, String>{'content-type': 'application/json'},
+    );
+  });
+}
+
 void main() {
+  tearDown(CatalogService.resetSoundCloudClientForTesting);
+
   test('playback counts use compact Russian formatting', () {
     expect(formatPlaybackCount(999), '999');
     expect(formatPlaybackCount(1200), '1,2 тыс.');
@@ -234,6 +306,103 @@ void main() {
       expect(reported!.scrollOffset, closeTo(500, 0.5));
     },
   );
+
+  testWidgets('a failed first page offers a retry instead of a dead end', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    int firstPageStatus = 500;
+    CatalogService.soundCloudClientForTesting = SoundCloudClient(
+      httpClient: _scriptedSoundCloud(
+        (int offset) => offset == 0 ? firstPageStatus : 200,
+      ),
+    );
+    final TextEditingController controller = TextEditingController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchOverlay(
+          animation: const AlwaysStoppedAnimation<double>(1),
+          searchController: controller,
+          autofocus: false,
+        ),
+      ),
+    );
+    controller.text = 'resonanse';
+    await tester.pump(const Duration(milliseconds: 400)); // debounce
+    await tester.pump();
+
+    final Finder retry = find.byKey(const ValueKey<String>('search-retry'));
+    expect(find.textContaining('SoundCloud'), findsWidgets);
+    expect(retry, findsOneWidget);
+
+    firstPageStatus = 200;
+    await tester.tap(retry);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Result 1'), findsOneWidget);
+    expect(retry, findsNothing);
+    // Let the two-page background prefetch settle before the test ends.
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a failed page keeps the feed open and retries on demand', (
+    WidgetTester tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    int secondPageStatus = 500;
+    CatalogService.soundCloudClientForTesting = SoundCloudClient(
+      httpClient: _scriptedSoundCloud(
+        (int offset) => offset == 20 ? secondPageStatus : 200,
+      ),
+    );
+    final TextEditingController controller = TextEditingController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchOverlay(
+          animation: const AlwaysStoppedAnimation<double>(1),
+          searchController: controller,
+          autofocus: false,
+        ),
+      ),
+    );
+    controller.text = 'resonanse';
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('Result 1'), findsOneWidget);
+
+    // Scroll to the end: the next page fails.
+    final ListView results = tester.widget<ListView>(find.byType(ListView));
+    results.controller!.jumpTo(results.controller!.position.maxScrollExtent);
+    await tester.pump();
+    await tester.pump();
+
+    final Finder retryTail = find.byKey(
+      const ValueKey<String>('search-load-more-retry'),
+    );
+    expect(retryTail, findsOneWidget);
+    expect(find.text('Result 20'), findsOneWidget);
+    expect(find.text('Result 21'), findsNothing);
+
+    // A single flaky page used to end pagination for good; now it retries.
+    secondPageStatus = 200;
+    await tester.tap(retryTail);
+    await tester.pump();
+    await tester.pump();
+    results.controller!.jumpTo(results.controller!.position.maxScrollExtent);
+    await tester.pump();
+    // The second page is now part of the feed: its last row is on screen.
+    expect(find.text('Result 40'), findsOneWidget);
+    expect(retryTail, findsNothing);
+    await tester.pump(const Duration(seconds: 1));
+  });
 
   testWidgets('tap on empty results area closes the search overlay', (
     WidgetTester tester,

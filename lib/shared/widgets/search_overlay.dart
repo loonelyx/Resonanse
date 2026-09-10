@@ -149,6 +149,13 @@ class _SearchOverlayState extends State<SearchOverlay> {
   bool _exhausted = false;
   bool _loadingMore = false;
   bool _backgroundFetchActive = false;
+
+  /// Set when the next page failed to load. The feed stays open: the tail row
+  /// offers a retry, and scrolling back to the end retries after a short
+  /// pause. One flaky request used to end pagination for the whole query.
+  bool _pageLoadFailed = false;
+  DateTime? _pageLoadFailedAt;
+  static const Duration _pageRetryCooldown = Duration(seconds: 3);
   int _searchPageRequestId = 0;
   int _loadedPages = 0;
   static const int _maxBackgroundPages = 40;
@@ -311,6 +318,22 @@ class _SearchOverlayState extends State<SearchOverlay> {
     _lastKnownScrollOffset = position.pixels;
     if (_exhausted || _loadingMore || _isLoading || _error != null) return;
     if (position.maxScrollExtent - position.pixels > 600) return;
+    if (_pageLoadFailed) {
+      final DateTime? failedAt = _pageLoadFailedAt;
+      if (failedAt != null &&
+          DateTime.now().difference(failedAt) < _pageRetryCooldown) {
+        return;
+      }
+    }
+    _loadMoreResults();
+  }
+
+  void _retryLoadMore() {
+    if (!_pageLoadFailed) return;
+    setState(() {
+      _pageLoadFailed = false;
+      _pageLoadFailedAt = null;
+    });
     _loadMoreResults();
   }
 
@@ -321,7 +344,10 @@ class _SearchOverlayState extends State<SearchOverlay> {
     if (query.length < 2) return;
 
     final int requestId = ++_searchPageRequestId;
-    setState(() => _loadingMore = true);
+    setState(() {
+      _loadingMore = true;
+      _pageLoadFailed = false;
+    });
     try {
       final CatalogSearchPage page = await CatalogService.searchPage(
         query,
@@ -340,9 +366,12 @@ class _SearchOverlayState extends State<SearchOverlay> {
       _scheduleBackgroundPrefetch();
     } catch (error) {
       if (!mounted || requestId != _searchPageRequestId) return;
-      // A page that fails to load ends visible pagination but keeps what is
-      // already on screen: the feed must not collapse on one flaky request.
-      setState(() => _exhausted = true);
+      // Keep what is already on screen and keep the feed open: the tail row
+      // turns into a retry and scrolling back to the end retries by itself.
+      setState(() {
+        _pageLoadFailed = true;
+        _pageLoadFailedAt = DateTime.now();
+      });
     } finally {
       if (mounted && requestId == _searchPageRequestId) {
         setState(() => _loadingMore = false);
@@ -605,6 +634,19 @@ class _SearchOverlayState extends State<SearchOverlay> {
     _exhausted = false;
     _loadingMore = false;
     _loadedPages = 0;
+    _pageLoadFailed = false;
+    _pageLoadFailedAt = null;
+  }
+
+  /// Re-runs the current query after a failed first page, without the user
+  /// having to edit the text to trigger the debounce.
+  void _retrySearch() {
+    final String query = widget.searchController.text.trim();
+    if (query.length < 2) return;
+    _debounce?.cancel();
+    final int requestId = ++_requestId;
+    _searchPageRequestId += 1;
+    unawaited(_search(query, requestId));
   }
 
   Future<void> _search(String query, int requestId) async {
@@ -942,7 +984,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
     if (widget.searchController.text.trim().length < 2) {
       return _buildMessage('Введите хотя бы два символа');
     }
-    if (_error != null) return _buildMessage(_error!);
+    if (_error != null) {
+      return _buildMessage(_error!, onRetry: _isLoading ? null : _retrySearch);
+    }
     if (!_isLoading && _tracks.isEmpty) {
       return _buildMessage('Ничего не найдено');
     }
@@ -993,6 +1037,43 @@ class _SearchOverlayState extends State<SearchOverlay> {
       itemCount: _tracks.length + (moreExpected ? 1 : 0),
       itemBuilder: (BuildContext context, int index) {
         if (index >= _tracks.length) {
+          if (_pageLoadFailed && !_loadingMore) {
+            // The page did not arrive; say so and offer to try again rather
+            // than spinning forever or silently ending the list.
+            return Semantics(
+              button: true,
+              label: 'Повторить загрузку результатов',
+              child: GestureDetector(
+                key: const ValueKey<String>('search-load-more-retry'),
+                behavior: HitTestBehavior.opaque,
+                onTap: _retryLoadMore,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 18),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Icon(
+                        Icons.refresh_rounded,
+                        size: 18,
+                        color: Colors.white.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Не удалось загрузить ещё · Повторить',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.7),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
           // Neutral tail: promises only that pagination is still working, not
           // a specific number of results.
           return const Padding(
@@ -1011,7 +1092,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
     );
   }
 
-  Widget _buildMessage(String message) {
+  Widget _buildMessage(String message, {VoidCallback? onRetry}) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final MediaQueryData media = MediaQuery.of(context);
@@ -1035,10 +1116,26 @@ class _SearchOverlayState extends State<SearchOverlay> {
               top: targetInsideResults,
               child: FractionalTranslation(
                 translation: const Offset(0, -0.5),
-                child: Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white.withValues(alpha: 0.62)),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      message,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.62),
+                      ),
+                    ),
+                    if (onRetry != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      TextButton.icon(
+                        key: const ValueKey<String>('search-retry'),
+                        onPressed: onRetry,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),

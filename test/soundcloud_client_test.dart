@@ -100,6 +100,50 @@ void main() {
     expect(tracks.single.duration, const Duration(minutes: 3));
   });
 
+  test(
+    'a failed credential bootstrap is not repeated on every attempt',
+    () async {
+      int bootstrapRequests = 0;
+      DateTime now = DateTime(2026, 9, 10, 12);
+      final MockClient httpClient = MockClient((http.Request request) async {
+        if (request.url.host == 'm.soundcloud.com' ||
+            request.url.host == 'soundcloud.com') {
+          bootstrapRequests += 1;
+          return http.Response('blocked', 503);
+        }
+        fail('the API must not be called without credentials');
+      });
+      final SoundCloudClient client = SoundCloudClient(
+        httpClient: httpClient,
+        now: () => now,
+      );
+
+      await expectLater(client.search('resonanse'), throwsA(isA<Exception>()));
+      final int afterFirstAttempt = bootstrapRequests;
+      expect(afterFirstAttempt, greaterThan(0));
+
+      // Every keystroke used to re-download two HTML pages (and wait out their
+      // timeouts) just to fail the same way. Within the cooldown the answer is
+      // the cached failure, immediately.
+      await expectLater(
+        client.search('resonanse 2'),
+        throwsA(isA<Exception>()),
+      );
+      await expectLater(
+        client.playback('soundcloud_42'),
+        throwsA(isA<Exception>()),
+      );
+      expect(bootstrapRequests, afterFirstAttempt);
+
+      // Once the cooldown is over the bootstrap is tried again.
+      now = now.add(
+        SoundCloudClient.bootstrapFailureCooldown + const Duration(seconds: 1),
+      );
+      await expectLater(client.search('resonanse'), throwsA(isA<Exception>()));
+      expect(bootstrapRequests, greaterThan(afterFirstAttempt));
+    },
+  );
+
   test('artwork URLs prefer original quality with safe fallbacks', () {
     expect(
       SoundCloudClient.highResolutionArtworkUrl(

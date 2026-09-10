@@ -52,7 +52,18 @@ class SoundCloudClient {
     this.webBase = 'https://soundcloud.com',
     this.mobileWebBase = 'https://m.soundcloud.com',
     this.webApiBase = 'https://api-v2.soundcloud.com',
-  }) : _httpClient = httpClient ?? soundCloudHttpClientFactory();
+    DateTime Function() now = DateTime.now,
+  }) : _httpClient = httpClient ?? soundCloudHttpClientFactory(),
+       _now = now;
+
+  /// How long a failed credential bootstrap is remembered.
+  ///
+  /// Without credentials every search, page and playback attempt re-downloaded
+  /// two HTML pages and waited out their timeouts to fail the same way — on a
+  /// network where SoundCloud is blocked that made each keystroke cost tens of
+  /// seconds and hid the server fallback behind them. Within the cooldown the
+  /// cached failure is returned at once; afterwards the bootstrap is retried.
+  static const Duration bootstrapFailureCooldown = Duration(seconds: 15);
 
   static const int _maxResponseBytes = 2 * 1024 * 1024;
   static final RegExp _artworkSizeSuffix = RegExp(
@@ -122,6 +133,7 @@ class SoundCloudClient {
       'Chrome/128.0.0.0 Safari/537.36';
 
   final http.Client _httpClient;
+  final DateTime Function() _now;
   final String webBase;
   final String mobileWebBase;
   final String webApiBase;
@@ -129,6 +141,9 @@ class SoundCloudClient {
   String? _webClientId;
   DateTime? _webClientExpiresAt;
   Future<String>? _webClientRequest;
+  Object? _bootstrapFailure;
+  StackTrace? _bootstrapFailureStackTrace;
+  DateTime? _bootstrapFailureExpiresAt;
 
   Future<List<CatalogTrack>> search(String rawQuery, {int limit = 20}) async {
     return (await searchPage(rawQuery, limit: limit)).tracks;
@@ -359,15 +374,37 @@ class SoundCloudClient {
   }
 
   Future<String> _webClient() {
-    final DateTime now = DateTime.now();
+    final DateTime now = _now();
     if (_webClientId != null &&
         _webClientExpiresAt != null &&
         now.isBefore(_webClientExpiresAt!)) {
       return Future<String>.value(_webClientId);
     }
-    return _webClientRequest ??= _bootstrapWebClient().whenComplete(() {
-      _webClientRequest = null;
-    });
+    final Object? recentFailure = _bootstrapFailure;
+    if (recentFailure != null &&
+        _bootstrapFailureExpiresAt != null &&
+        now.isBefore(_bootstrapFailureExpiresAt!)) {
+      return Future<String>.error(
+        recentFailure,
+        _bootstrapFailureStackTrace ?? StackTrace.current,
+      );
+    }
+    return _webClientRequest ??= _bootstrapWebClient()
+        .then((String clientId) {
+          _bootstrapFailure = null;
+          _bootstrapFailureStackTrace = null;
+          _bootstrapFailureExpiresAt = null;
+          return clientId;
+        })
+        .onError<Object>((Object error, StackTrace stackTrace) {
+          _bootstrapFailure = error;
+          _bootstrapFailureStackTrace = stackTrace;
+          _bootstrapFailureExpiresAt = _now().add(bootstrapFailureCooldown);
+          throw error;
+        })
+        .whenComplete(() {
+          _webClientRequest = null;
+        });
   }
 
   Future<String> _bootstrapWebClient() async {
@@ -456,18 +493,23 @@ class SoundCloudClient {
       }
     }
 
-    final BytesBuilder body = BytesBuilder(copy: false);
-    await for (final List<int> chunk in response.stream.timeout(
-      _requestTimeout,
-    )) {
-      if (body.length + chunk.length > _maxResponseBytes) {
-        throw Exception('Ответ SoundCloud слишком большой');
+    // One deadline for the whole body (they are at most 2 MB) rather than
+    // Stream.timeout per chunk, which never delivers `done` under the
+    // widget-test clock and made search flows untestable end to end.
+    Future<Uint8List> collect() async {
+      final BytesBuilder body = BytesBuilder(copy: false);
+      await for (final List<int> chunk in response.stream) {
+        if (body.length + chunk.length > _maxResponseBytes) {
+          throw Exception('Ответ SoundCloud слишком большой');
+        }
+        body.add(chunk);
       }
-      body.add(chunk);
+      return body.takeBytes();
     }
+
     return _BoundedHttpResponse(
       statusCode: response.statusCode,
-      bodyBytes: body.takeBytes(),
+      bodyBytes: await collect().timeout(_requestTimeout),
     );
   }
 
@@ -477,10 +519,14 @@ class SoundCloudClient {
       throw const FormatException('SoundCloud вернул некорректный client id');
     }
     _webClientId = cleaned;
-    _webClientExpiresAt = DateTime.now().add(_webClientTtl);
+    _webClientExpiresAt = _now().add(_webClientTtl);
     return cleaned;
   }
 
+  /// Drops the cached credential so the next call bootstraps a fresh one. A
+  /// remembered bootstrap *failure* is left in place: it only exists when the
+  /// bootstrap itself just failed, and invalidating a credential that never
+  /// existed must not trigger another round of HTML downloads.
   void _invalidateWebClient() {
     _webClientId = null;
     _webClientExpiresAt = null;
