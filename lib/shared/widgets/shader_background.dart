@@ -1,8 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 
 import '../../core/utils/device_performance_service.dart';
 import '../../core/utils/performance_mode_service.dart';
@@ -252,16 +252,33 @@ class _OffscreenFrame {
 }
 
 class _ShaderBackgroundState extends State<ShaderBackground>
-    with SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver {
   ui.FragmentShader? _shader;
   ui.FragmentShader? _postShader;
   final _OffscreenFrame _offscreen = _OffscreenFrame();
   bool _shaderLoadStarted = false;
   bool _effectsDisabled = false;
-  late final Ticker _ticker;
+  bool _animationsDisabled = false;
+  bool _appPaused = false;
+
+  /// Refresh timer for the animated background. Deliberately a [Timer] and
+  /// not a [Ticker]: a ticker asks for a frame on every vsync, and Impeller
+  /// then rasterises the whole scene — this shader plus every blur above it —
+  /// 60 or 120 times a second even when this widget skips its own repaint. A
+  /// timer schedules a frame only when the texture actually changes; between
+  /// ticks nothing asks for a frame, so a static scene is not drawn at all.
+  Timer? _timer;
+
+  /// Animation clock, advanced by the nominal timer period on every tick.
+  ///
+  /// Accumulating nominal periods (rather than reading a wall clock) keeps the
+  /// motion deterministic and free of catch-up jumps: when the event loop is
+  /// late the background simply moves a little slower, which nobody notices.
   Duration _elapsed = Duration.zero;
-  Duration _animationOffset = Duration.zero;
-  Duration _lastRenderedFrame = Duration.zero;
+
+  /// Animation-clock time until which palette values were still moving.
+  Duration _paletteMovingUntil = Duration.zero;
+
   // Driving the painter through a Listenable instead of setState keeps the
   // per-frame work in the paint phase. setState rebuilt this element — and the
   // CustomPaint plus its child — 60 times a second purely to change one float,
@@ -269,69 +286,102 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   // janky one.
   final ValueNotifier<int> _frame = ValueNotifier<int>(0);
 
+  /// Texture refresh period while the palette is settled: ~30 Hz.
+  ///
+  /// The waves move at t = uTime · 0.15; 30 updates per second of that motion
+  /// are indistinguishable from 60, while every blur above the background is
+  /// re-rasterised half as often too.
+  static const Duration _idlePeriod = Duration(milliseconds: 33);
+
+  /// Texture refresh period while a palette crossfade is in progress: ~60 Hz,
+  /// so the colour transition itself stays as smooth as before. Low-end
+  /// hardware keeps ~30 Hz here as well, matching the previous cap.
+  Duration get _crossfadePeriod => widget.lowPerformanceMode
+      ? _idlePeriod
+      : const Duration(milliseconds: 16);
+
+  /// How long after the last palette change the faster rate is kept. Palette
+  /// updates arrive every frame during a crossfade, so this only needs to
+  /// bridge the gap between two of them.
+  static const Duration _crossfadeHold = Duration(milliseconds: 120);
+
   @override
   void initState() {
     super.initState();
-    // MediaQuery.disableAnimationsOf was read inside the ticker callback — a
-    // dependency lookup up to 60 times a second for a value that changes with
-    // the platform accessibility setting. It is cached here and refreshed in
-    // didChangeDependencies, which is exactly when it can change.
-    _ticker = createTicker((Duration elapsed) {
-      if (_animationsDisabled) return;
-      final Duration minimumFrameInterval = _minimumFrameInterval;
-      if (elapsed - _lastRenderedFrame < minimumFrameInterval) return;
-      _lastRenderedFrame = elapsed;
-      _elapsed = _animationOffset + elapsed;
-      _frame.value++;
-    });
+    WidgetsBinding.instance.addObserver(this);
   }
 
-  bool _animationsDisabled = false;
-
-  /// Minimum gap between rendered background frames.
-  ///
-  /// The background is a slow ambient gradient: at 120 Hz it would repaint a
-  /// full-screen fragment shader with multi-octave FBM noise twice as often as
-  /// at 60, for an animation nobody can perceive the difference in — while
-  /// stealing the GPU budget that scrolling and gestures need to stay at the
-  /// panel's real rate. So the shader is capped near 60 fps regardless of the
-  /// display, and near 30 on low-end hardware. The UI itself is untouched and
-  /// still runs at the full refresh rate.
-  Duration get _minimumFrameInterval => widget.lowPerformanceMode
-      ? const Duration(milliseconds: 33)
-      : const Duration(milliseconds: 16);
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // No vsync arrives while the app is hidden, so a ticker used to stop for
+    // free. The timer has to be told: 30 wake-ups a second in the background
+    // buy nothing.
+    final bool paused =
+        state != AppLifecycleState.resumed &&
+        state != AppLifecycleState.inactive;
+    if (paused == _appPaused) return;
+    _appPaused = paused;
+    _syncTimer();
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _effectsDisabled = performanceEffectsDisabledDependency(context);
+    // MediaQuery.disableAnimationsOf is cached here and refreshed in
+    // didChangeDependencies, which is exactly when it can change.
     _animationsDisabled = MediaQuery.disableAnimationsOf(context);
     if (!_effectsDisabled && !_shaderLoadStarted) {
       _loadShader();
     }
-    _syncTicker();
+    _syncTimer();
   }
 
   @override
   void didUpdateWidget(ShaderBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncTicker();
+    if (oldWidget.color1 != widget.color1 ||
+        oldWidget.color2 != widget.color2 ||
+        oldWidget.color3 != widget.color3 ||
+        oldWidget.colorMix != widget.colorMix ||
+        oldWidget.secondaryInfluence != widget.secondaryInfluence ||
+        oldWidget.tertiaryInfluence != widget.tertiaryInfluence) {
+      _paletteMovingUntil = _elapsed + _crossfadeHold;
+    }
+    _syncTimer();
   }
 
-  void _syncTicker() {
-    final bool shouldAnimate =
-        !_effectsDisabled && widget.colorMix > 0.001 && !_animationsDisabled;
-    if (shouldAnimate && !_ticker.isActive) {
-      _lastRenderedFrame = Duration.zero;
-      _ticker.start();
-    } else if (!shouldAnimate && _ticker.isActive) {
-      _animationOffset = _elapsed;
-      _ticker.stop();
-      _lastRenderedFrame = Duration.zero;
-      // A stopped ticker still needs one repaint so the final frame reflects
-      // the colours the parent settled on.
+  bool get _shouldAnimate =>
+      !_effectsDisabled &&
+      !_animationsDisabled &&
+      !_appPaused &&
+      _shader != null &&
+      widget.colorMix > 0.001;
+
+  void _syncTimer() {
+    if (_shouldAnimate) {
+      _scheduleTick();
+    } else if (_timer != null) {
+      _timer!.cancel();
+      _timer = null;
+      // A stopped animation still needs one repaint so the final frame
+      // reflects the colours the parent settled on.
       _frame.value++;
     }
+  }
+
+  void _scheduleTick() {
+    if (_timer != null) return;
+    final Duration period = _elapsed < _paletteMovingUntil
+        ? _crossfadePeriod
+        : _idlePeriod;
+    _timer = Timer(period, () {
+      _timer = null;
+      if (!mounted || !_shouldAnimate) return;
+      _elapsed += period;
+      _frame.value++;
+      _scheduleTick();
+    });
   }
 
   Future<void> _loadShader() async {
@@ -362,6 +412,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
         _shader = program.fragmentShader();
         _postShader = postShader;
       });
+      _syncTimer();
     } catch (error) {
       postShader?.dispose();
       // A missing or unsupported shader program must not take the app down:
@@ -375,7 +426,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   @override
   void dispose() {
-    _ticker.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    _timer = null;
     _frame.dispose();
     _offscreen.release();
     _shader?.dispose();
@@ -442,8 +495,8 @@ class _ShaderPainter extends CustomPainter {
   final ui.FragmentShader? postShader;
   final _OffscreenFrame offscreen;
 
-  // Read at paint time rather than captured: the ticker advances the clock
-  // without rebuilding this delegate.
+  // Read at paint time rather than captured: the refresh timer advances the
+  // clock without rebuilding this delegate.
   final Duration Function() elapsed;
   final Color color1;
   final Color color2;
@@ -567,8 +620,8 @@ class _ShaderPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ShaderPainter oldDelegate) {
-    // Time is not compared here: the ticker's Listenable already schedules
-    // those repaints. This only covers a genuinely new delegate.
+    // Time is not compared here: the refresh timer's Listenable already
+    // schedules those repaints. This only covers a genuinely new delegate.
     return oldDelegate.color1 != color1 ||
         oldDelegate.color2 != color2 ||
         oldDelegate.color3 != color3 ||
