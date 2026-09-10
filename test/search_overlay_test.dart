@@ -112,16 +112,21 @@ void main() {
           animation: const AlwaysStoppedAnimation<double>(1),
           searchController: controller,
           autofocus: false,
-          initialQuery: 'saved query',
-          initialTracks: const <CatalogTrack>[
-            CatalogTrack(
-              id: 'soundcloud_42',
-              provider: 'soundcloud',
-              title: 'Saved track',
-              artist: 'Artist',
-              storageState: 'remote',
-            ),
-          ],
+          initialFeed: const SearchFeedSnapshot(
+            query: 'saved query',
+            tracks: <CatalogTrack>[
+              CatalogTrack(
+                id: 'soundcloud_42',
+                provider: 'soundcloud',
+                title: 'Saved track',
+                artist: 'Artist',
+                storageState: 'remote',
+              ),
+            ],
+            nextOffset: null,
+            exhausted: true,
+            loadedPages: 1,
+          ),
         ),
       ),
     );
@@ -137,6 +142,98 @@ void main() {
     await tester.pump();
     expect(tester.testTextInput.isVisible, isTrue);
   });
+
+  List<CatalogTrack> manyTracks(int count) => List<CatalogTrack>.generate(
+    count,
+    (int index) => CatalogTrack(
+      id: 'soundcloud_$index',
+      provider: 'soundcloud',
+      title: 'Track number $index',
+      artist: 'Artist $index',
+      storageState: 'remote',
+    ),
+  );
+
+  testWidgets('a restored feed reopens at the previous scroll position', (
+    WidgetTester tester,
+  ) async {
+    final TextEditingController controller = TextEditingController(
+      text: 'saved query',
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SearchOverlay(
+          animation: const AlwaysStoppedAnimation<double>(1),
+          searchController: controller,
+          autofocus: false,
+          initialFeed: SearchFeedSnapshot(
+            query: 'saved query',
+            tracks: manyTracks(40),
+            nextOffset: 40,
+            exhausted: false,
+            loadedPages: 2,
+            scrollOffset: 640,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final ListView results = tester.widget<ListView>(find.byType(ListView));
+    expect(results.controller!.offset, 640);
+    // The first rows are scrolled away; a row from further down is on screen.
+    expect(find.text('Track number 0'), findsNothing);
+    expect(find.textContaining('Track number 1'), findsWidgets);
+  });
+
+  testWidgets(
+    'collapsing the overlay hands back the whole feed and its scroll',
+    (WidgetTester tester) async {
+      final TextEditingController controller = TextEditingController(
+        text: 'saved query',
+      );
+      addTearDown(controller.dispose);
+      SearchFeedSnapshot? reported;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SearchOverlay(
+            animation: const AlwaysStoppedAnimation<double>(1),
+            searchController: controller,
+            autofocus: false,
+            initialFeed: SearchFeedSnapshot(
+              query: 'saved query',
+              tracks: manyTracks(40),
+              nextOffset: 40,
+              exhausted: false,
+              loadedPages: 2,
+            ),
+            onFeedChanged: (SearchFeedSnapshot feed) => reported = feed,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final ListView results = tester.widget<ListView>(find.byType(ListView));
+      results.controller!.jumpTo(500);
+      await tester.pump();
+
+      // Closing the overlay (route popped, widget disposed) must report the
+      // full feed — not just the first page — together with the scroll offset,
+      // so the next open resumes exactly where the user left off.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.expand()));
+      await tester.pump();
+
+      expect(reported, isNotNull);
+      expect(reported!.query, 'saved query');
+      expect(reported!.tracks, hasLength(40));
+      expect(reported!.nextOffset, 40);
+      expect(reported!.loadedPages, 2);
+      expect(reported!.scrollOffset, closeTo(500, 0.5));
+    },
+  );
 
   testWidgets('tap on empty results area closes the search overlay', (
     WidgetTester tester,

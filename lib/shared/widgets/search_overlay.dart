@@ -49,24 +49,70 @@ String _formatCompactNumber(double value) {
   return formatted.replaceAll('.', ',');
 }
 
+/// Everything needed to reopen the search exactly where the user left it: the
+/// whole loaded feed (not just the first page), where pagination stopped and
+/// how far the list was scrolled.
+///
+/// The overlay is a route; collapsing it disposes the widget. Before this the
+/// host only kept the first page, so reopening showed page one scrolled to the
+/// very first track and re-downloaded everything the user had already seen.
+@immutable
+class SearchFeedSnapshot {
+  const SearchFeedSnapshot({
+    required this.query,
+    required this.tracks,
+    required this.nextOffset,
+    required this.exhausted,
+    required this.loadedPages,
+    this.scrollOffset = 0,
+  });
+
+  static const SearchFeedSnapshot empty = SearchFeedSnapshot(
+    query: '',
+    tracks: <CatalogTrack>[],
+    nextOffset: null,
+    exhausted: false,
+    loadedPages: 0,
+  );
+
+  final String query;
+  final List<CatalogTrack> tracks;
+
+  /// Provider offset of the next page, or null when the feed is exhausted or
+  /// nothing has been loaded yet.
+  final int? nextOffset;
+  final bool exhausted;
+  final int loadedPages;
+
+  /// Scroll offset of the results list in logical pixels.
+  final double scrollOffset;
+
+  /// True when reopening with this snapshot can show results immediately.
+  bool isRestorableFor(String currentQuery) =>
+      query.isNotEmpty && query == currentQuery && tracks.isNotEmpty;
+}
+
 class SearchOverlay extends StatefulWidget {
   const SearchOverlay({
     required this.animation,
     required this.searchController,
     this.autofocus = true,
-    this.initialQuery = '',
-    this.initialTracks = const <CatalogTrack>[],
-    this.onResultsChanged,
+    this.initialFeed = SearchFeedSnapshot.empty,
+    this.onFeedChanged,
     super.key,
   });
 
   final Animation<double> animation;
   final TextEditingController searchController;
   final bool autofocus;
-  final String initialQuery;
-  final List<CatalogTrack> initialTracks;
-  final void Function(String query, List<CatalogTrack> tracks)?
-  onResultsChanged;
+
+  /// Feed to restore when its query matches the controller's current text.
+  final SearchFeedSnapshot initialFeed;
+
+  /// Called whenever the loaded feed changes and once more when the overlay
+  /// is disposed (with the final scroll offset), so the host can hand the same
+  /// snapshot back through [initialFeed] next time.
+  final ValueChanged<SearchFeedSnapshot>? onFeedChanged;
 
   @override
   State<SearchOverlay> createState() => _SearchOverlayState();
@@ -89,7 +135,11 @@ class _SearchOverlayState extends State<SearchOverlay> {
     debugLabel: 'search-overlay-input',
   );
   final ScrollController _categoryScrollController = ScrollController();
-  final ScrollController _resultsScrollController = ScrollController();
+  late final ScrollController _resultsScrollController;
+
+  /// Last known scroll offset of the results list; falls back to the restored
+  /// snapshot's value while the list has not been laid out yet.
+  double _lastKnownScrollOffset = 0;
 
   // Endless search feed. SoundCloud pages results; the overlay keeps fetching
   // pages while the user scrolls, and continues prefetching remaining pages in
@@ -185,19 +235,25 @@ class _SearchOverlayState extends State<SearchOverlay> {
   void initState() {
     super.initState();
     final String query = widget.searchController.text.trim();
-    final bool restoredResults =
-        query.isNotEmpty &&
-        query == widget.initialQuery &&
-        widget.initialTracks.isNotEmpty;
+    final SearchFeedSnapshot feed = widget.initialFeed;
+    final bool restoredResults = feed.isRestorableFor(query);
     if (restoredResults) {
-      _replaceFeed(widget.initialTracks);
-      // A restored session only knows the first page: keep the feed open so
-      // scrolling (or the background prefetch) can continue discovering.
-      _exhausted = false;
-      _nextSearchOffset = widget.initialTracks.length;
+      // The whole feed comes back, including where pagination stopped, so the
+      // list continues from the same place instead of re-fetching page one.
+      _replaceFeed(feed.tracks);
+      _nextSearchOffset = feed.nextOffset;
+      _exhausted = feed.exhausted;
+      _loadedPages = feed.loadedPages;
+      _lastKnownScrollOffset = feed.scrollOffset;
     }
+    _resultsScrollController = ScrollController(
+      initialScrollOffset: restoredResults ? feed.scrollOffset : 0,
+    );
     widget.searchController.addListener(_onQueryChanged);
     _resultsScrollController.addListener(_onResultsScrolled);
+    // A restored feed is shown as it was; nothing is re-fetched until the user
+    // scrolls towards its end. Reopening the search must not start the
+    // provider round-trips again.
     if (!restoredResults) _onQueryChanged();
     if (widget.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -212,6 +268,9 @@ class _SearchOverlayState extends State<SearchOverlay> {
     _debounce?.cancel();
     _playRequestId += 1;
     _searchPageRequestId += 1;
+    // Collapsing the overlay is the moment the host needs the final state:
+    // the scroll offset is only known here.
+    _publishFeed();
     widget.searchController.removeListener(_onQueryChanged);
     _searchFocusNode.dispose();
     _categoryScrollController.dispose();
@@ -219,12 +278,38 @@ class _SearchOverlayState extends State<SearchOverlay> {
     super.dispose();
   }
 
+  double get _currentScrollOffset {
+    if (_resultsScrollController.hasClients) {
+      _lastKnownScrollOffset = _resultsScrollController.position.pixels;
+    }
+    return _lastKnownScrollOffset;
+  }
+
+  /// Hands the current feed to the host (see [SearchOverlay.onFeedChanged]).
+  void _publishFeed() {
+    final ValueChanged<SearchFeedSnapshot>? listener = widget.onFeedChanged;
+    if (listener == null) return;
+    listener(
+      SearchFeedSnapshot(
+        query: widget.searchController.text.trim(),
+        tracks: List<CatalogTrack>.unmodifiable(_tracks),
+        nextOffset: _nextSearchOffset,
+        exhausted: _exhausted,
+        loadedPages: _loadedPages,
+        scrollOffset: _currentScrollOffset,
+      ),
+    );
+  }
+
   /// Loads the next page while the user is still ~600 logical px from the end
   /// of the list, so results keep appearing without a visible pause.
   void _onResultsScrolled() {
-    if (_exhausted || _loadingMore || _isLoading || _error != null) return;
     if (!_resultsScrollController.hasClients) return;
     final ScrollPosition position = _resultsScrollController.position;
+    // Tracked continuously: by the time this state is disposed the list's
+    // scroll position is already gone, and the host needs the last value.
+    _lastKnownScrollOffset = position.pixels;
+    if (_exhausted || _loadingMore || _isLoading || _error != null) return;
     if (position.maxScrollExtent - position.pixels > 600) return;
     _loadMoreResults();
   }
@@ -250,6 +335,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
         _exhausted = page.nextOffset == null;
         _loadedPages += 1;
       });
+      _publishFeed();
       unawaited(_rememberDiscoveredTracks(page.tracks));
       _scheduleBackgroundPrefetch();
     } catch (error) {
@@ -299,6 +385,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
           _exhausted = page.nextOffset == null;
           _loadedPages += 1;
         });
+        _publishFeed();
         unawaited(_rememberDiscoveredTracks(page.tracks));
         if (page.tracks.isEmpty) return;
         // Small gap between pages keeps the provider and the UI calm.
@@ -497,7 +584,6 @@ class _SearchOverlayState extends State<SearchOverlay> {
     final String query = widget.searchController.text.trim();
     if (query.length < 2) {
       _resetFeed();
-      widget.onResultsChanged?.call(query, const <CatalogTrack>[]);
       if (mounted) {
         setState(() {
           _replaceFeed(const <CatalogTrack>[]);
@@ -505,6 +591,7 @@ class _SearchOverlayState extends State<SearchOverlay> {
           _isLoading = false;
         });
       }
+      _publishFeed();
       return;
     }
     _debounce = Timer(
@@ -532,13 +619,20 @@ class _SearchOverlayState extends State<SearchOverlay> {
       if (!mounted || requestId != _requestId) return;
       await _libraryControllerOrNull()?.rememberCatalogTracks(page.tracks);
       if (!mounted || requestId != _requestId) return;
-      widget.onResultsChanged?.call(query, page.tracks);
       setState(() {
         _replaceFeed(page.tracks);
         _nextSearchOffset = page.nextOffset;
         _exhausted = page.nextOffset == null;
         _loadedPages = page.tracks.isEmpty ? 0 : 1;
       });
+      // A new query starts a new feed: the list goes back to the top so the
+      // first results are visible, whatever the previous query's scroll was.
+      if (_resultsScrollController.hasClients &&
+          _resultsScrollController.position.pixels > 0) {
+        _resultsScrollController.jumpTo(0);
+      }
+      _lastKnownScrollOffset = 0;
+      _publishFeed();
       _scheduleBackgroundPrefetch();
     } catch (error) {
       if (!mounted || requestId != _requestId) return;

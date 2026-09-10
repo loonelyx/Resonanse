@@ -61,8 +61,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       GlobalKey<ProfileScreenState>();
   bool _isSearchOverlayOpen = false;
   final TextEditingController _searchController = TextEditingController();
-  String _cachedSearchQuery = '';
-  List<CatalogTrack> _cachedSearchTracks = const <CatalogTrack>[];
+  // The last search session as the overlay left it: whole feed, pagination
+  // cursor and scroll offset. Reopening hands it back so the list resumes at
+  // the same track instead of page one from the top.
+  SearchFeedSnapshot _cachedSearchFeed = SearchFeedSnapshot.empty;
   late final AnimationController _playerChromeController;
   bool _isFullPlayerOpen = false;
   bool _isStatusCenterOpen = false;
@@ -501,8 +503,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   void _openSearchOverlay() {
     final String currentQuery = _searchController.text.trim();
-    final bool hasRestorableResults =
-        currentQuery == _cachedSearchQuery && _cachedSearchTracks.isNotEmpty;
+    final bool hasRestorableResults = _cachedSearchFeed.isRestorableFor(
+      currentQuery,
+    );
     final bool shouldOpenKeyboard = !hasRestorableResults;
     setState(() {
       _isSearchOverlayOpen = true;
@@ -521,15 +524,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     animation: animation,
                     searchController: _searchController,
                     autofocus: shouldOpenKeyboard,
-                    initialQuery: _cachedSearchQuery,
-                    initialTracks: _cachedSearchTracks,
-                    onResultsChanged:
-                        (String query, List<CatalogTrack> tracks) {
-                          _cachedSearchQuery = query;
-                          _cachedSearchTracks = List<CatalogTrack>.unmodifiable(
-                            tracks,
-                          );
-                        },
+                    initialFeed: _cachedSearchFeed,
+                    onFeedChanged: (SearchFeedSnapshot feed) {
+                      _cachedSearchFeed = feed;
+                    },
                   );
                 },
             transitionsBuilder:
