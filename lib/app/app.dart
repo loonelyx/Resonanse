@@ -26,6 +26,10 @@ class ResonanseApp extends StatefulWidget {
 class _ResonanseAppState extends State<ResonanseApp>
     with WidgetsBindingObserver {
   RoomController? _roomController;
+  // Owns the palette of the single app-level shader; HomeScreen writes to it
+  // through ShaderBackgroundScope instead of painting a second shader.
+  final ShaderBackgroundController _shaderController =
+      ShaderBackgroundController();
 
   @override
   void initState() {
@@ -50,27 +54,34 @@ class _ResonanseAppState extends State<ResonanseApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     unawaited(_roomController?.shutdown());
+    _shaderController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Resonanse',
-      locale: const Locale('ru'),
-      supportedLocales: const <Locale>[Locale('ru')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: buildResonanseDarkTheme(),
-      themeMode: ThemeMode.dark,
-      scrollBehavior: const _ResonanseScrollBehavior(),
-      debugShowCheckedModeBanner: false,
-      builder: (BuildContext context, Widget? child) {
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[const DefaultShaderBackground(), ?child],
-        );
-      },
-      home: const BackendStatusGate(),
+    return ShaderBackgroundScope(
+      controller: _shaderController,
+      child: MaterialApp(
+        title: 'Resonanse',
+        locale: const Locale('ru'),
+        supportedLocales: const <Locale>[Locale('ru')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        theme: buildResonanseDarkTheme(),
+        themeMode: ThemeMode.dark,
+        scrollBehavior: const _ResonanseScrollBehavior(),
+        debugShowCheckedModeBanner: false,
+        builder: (BuildContext context, Widget? child) {
+          // The only full-screen shader in the app. It sits beneath the
+          // Navigator, so Home, the translucent full player and the search
+          // overlay all composite over this same instance.
+          return Stack(
+            fit: StackFit.expand,
+            children: <Widget>[const DefaultShaderBackground(), ?child],
+          );
+        },
+        home: const BackendStatusGate(),
+      ),
     );
   }
 }

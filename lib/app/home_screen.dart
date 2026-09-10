@@ -105,6 +105,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     UiColorUtils.neutralTopBarAccent,
   );
   Duration? _lastColorTick;
+  // The single app-level shader lives under the Navigator (ResonanseApp);
+  // HomeScreen only publishes the interpolated palette to it. Null outside the
+  // app shell (widget tests), where there is simply no background to drive.
+  ShaderBackgroundController? _shaderController;
 
   @override
   void initState() {
@@ -122,6 +126,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       unawaited(_hydrateCatalogLibrary());
     });
     AuthService.instance.addListener(_handleAuthSessionChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _shaderController = ShaderBackgroundScope.maybeOf(context);
+  }
+
+  void _publishShaderPalette() {
+    _shaderController?.value = ShaderBackgroundPalette(
+      color1: _lerpColor1,
+      color2: _lerpColor2,
+      color3: _lerpColor3,
+      colorMix: _lerpColorMix,
+      secondaryInfluence: _lerpSecondaryInfluence,
+      tertiaryInfluence: _lerpTertiaryInfluence,
+    );
   }
 
   void _handleAuthSessionChanged() {
@@ -239,6 +260,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     if (changed) {
       _colorFrame.value += 1;
+      _publishShaderPalette();
     } else {
       _colorTicker.stop();
       _lastColorTick = null;
@@ -298,6 +320,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   @override
   void dispose() {
     AuthService.instance.removeListener(_handleAuthSessionChanged);
+    // Logout unmounts Home: hand the background back to the neutral palette
+    // used by onboarding, exactly as the old static layer underneath showed.
+    _shaderController?.reset();
     _colorTicker.dispose();
     _playerChromeController.dispose();
     _colorFrame.dispose();
@@ -672,39 +697,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         // twice; they are stacked, never overlapping, so the result is identical.
         // The app bar is deliberately left out — it is far from them and sharing
         // a key across a screen-wide gap buys nothing.
+        // The shader background is not painted here. Colours are interpolated
+        // in HomeScreen and published to the single app-level instance
+        // (ResonanseApp → DefaultShaderBackground) through
+        // ShaderBackgroundScope; painting a second opaque shader over it
+        // doubled the GPU cost of every frame.
         return BackdropGroup(
           child: Stack(
             children: <Widget>[
-              // Shader background — цвета интерполируются в HomeScreen, шейдер только рисует
-              Positioned.fill(
-                child: ValueListenableBuilder<int>(
-                  valueListenable: _colorFrame,
-                  builder: (BuildContext context, int frame, Widget? child) {
-                    assert(() {
-                      if (frame % 60 == 0) {
-                        debugPrint(
-                          '[Shader] mix=${_lerpColorMix.toStringAsFixed(3)} '
-                          'ready=$isPaletteReady fallback=$_paletteReadyIsFallback '
-                          'c1=#${_lerpColor1.toARGB32().toRadixString(16).padLeft(8, '0')} '
-                          'secondary=${_lerpSecondaryInfluence.toStringAsFixed(3)} '
-                          'tertiary=${_lerpTertiaryInfluence.toStringAsFixed(3)}',
-                        );
-                      }
-                      return true;
-                    }());
-                    return ShaderBackground(
-                      color1: _lerpColor1,
-                      color2: _lerpColor2,
-                      color3: _lerpColor3,
-                      colorMix: _lerpColorMix,
-                      secondaryInfluence: _lerpSecondaryInfluence,
-                      tertiaryInfluence: _lerpTertiaryInfluence,
-                      lowPerformanceMode:
-                          DevicePerformanceService.isLowEndDevice,
-                    );
-                  },
-                ),
-              ),
               Scaffold(
                 backgroundColor: Colors.transparent,
                 // Search lives in the fixed app bar. Keeping the home viewport

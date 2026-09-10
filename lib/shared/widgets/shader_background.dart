@@ -3,11 +3,110 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import '../../core/utils/device_performance_service.dart';
 import '../../core/utils/performance_mode_service.dart';
 
-/// The neutral background shown before playback provides artwork colors.
-/// Keeping it here makes startup, authentication and utility routes use the
-/// exact same visual base as the main application.
+/// Everything the background shader needs from the artwork palette, already
+/// interpolated by whoever owns the crossfade (HomeScreen).
+@immutable
+class ShaderBackgroundPalette {
+  const ShaderBackgroundPalette({
+    required this.color1,
+    required this.color2,
+    required this.color3,
+    required this.colorMix,
+    this.secondaryInfluence = 0,
+    this.tertiaryInfluence = 0,
+  });
+
+  /// The monochrome palette shown before playback provides artwork colours.
+  static const ShaderBackgroundPalette neutral = ShaderBackgroundPalette(
+    color1: DefaultShaderBackground.color1,
+    color2: DefaultShaderBackground.color2,
+    color3: DefaultShaderBackground.color3,
+    colorMix: 0,
+  );
+
+  final Color color1;
+  final Color color2;
+  final Color color3;
+  final double colorMix; // 0.0 = monochrome, 1.0 = full color
+  final double secondaryInfluence;
+  final double tertiaryInfluence;
+
+  @override
+  bool operator ==(Object other) {
+    return other is ShaderBackgroundPalette &&
+        other.color1 == color1 &&
+        other.color2 == color2 &&
+        other.color3 == color3 &&
+        other.colorMix == colorMix &&
+        other.secondaryInfluence == secondaryInfluence &&
+        other.tertiaryInfluence == tertiaryInfluence;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    color1,
+    color2,
+    color3,
+    colorMix,
+    secondaryInfluence,
+    tertiaryInfluence,
+  );
+}
+
+/// Publishes the palette from the screen that owns the artwork colours to the
+/// single app-level [ShaderBackground].
+///
+/// There used to be two full-screen shaders on the home route: the neutral one
+/// under every route and an opaque coloured one painted by HomeScreen over it.
+/// Impeller has no raster cache and does not cull fully covered draws, so the
+/// hidden layer still ran a ~2000-op fragment program per pixel on every frame.
+/// One instance driven through this controller halves that for free and
+/// removes the seam between onboarding and Home.
+class ShaderBackgroundController extends ValueNotifier<ShaderBackgroundPalette> {
+  ShaderBackgroundController() : super(ShaderBackgroundPalette.neutral);
+
+  /// Returns to the neutral palette. Called when the publisher goes away
+  /// (logout), so auth and onboarding routes see the same base as before.
+  void reset() => value = ShaderBackgroundPalette.neutral;
+}
+
+/// Makes the [ShaderBackgroundController] reachable from the app-level
+/// background and from HomeScreen without either depending on the other.
+///
+/// Deliberately a plain [InheritedWidget]: nobody needs to rebuild when the
+/// palette changes. The background subscribes to the controller directly and
+/// the publisher only writes to it.
+class ShaderBackgroundScope extends InheritedWidget {
+  const ShaderBackgroundScope({
+    required this.controller,
+    required super.child,
+    super.key,
+  });
+
+  final ShaderBackgroundController controller;
+
+  /// The controller in scope, or null outside the app shell (widget tests,
+  /// previews). Does not register a dependency.
+  static ShaderBackgroundController? maybeOf(BuildContext context) {
+    return context
+        .getInheritedWidgetOfExactType<ShaderBackgroundScope>()
+        ?.controller;
+  }
+
+  @override
+  bool updateShouldNotify(ShaderBackgroundScope oldWidget) =>
+      controller != oldWidget.controller;
+}
+
+/// The one full-screen shader of the application, drawn beneath the Navigator.
+///
+/// Without a [ShaderBackgroundScope] it shows the neutral palette, so startup,
+/// authentication and utility routes use the exact same visual base as the
+/// main application. Inside the app shell it follows the palette HomeScreen
+/// publishes through the scope's controller.
 class DefaultShaderBackground extends StatelessWidget {
   const DefaultShaderBackground({super.key});
 
@@ -17,16 +116,41 @@ class DefaultShaderBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Stack(
+    final ShaderBackgroundController? controller = ShaderBackgroundScope.maybeOf(
+      context,
+    );
+    return Stack(
       fit: StackFit.expand,
       children: <Widget>[
-        ColoredBox(color: color1),
-        ShaderBackground(
-          color1: color1,
-          color2: color2,
-          color3: color3,
-          colorMix: 0,
-        ),
+        // Solid base for the frames before the program has loaded.
+        const ColoredBox(color: color1),
+        if (controller == null)
+          const ShaderBackground(
+            color1: color1,
+            color2: color2,
+            color3: color3,
+            colorMix: 0,
+          )
+        else
+          ValueListenableBuilder<ShaderBackgroundPalette>(
+            valueListenable: controller,
+            builder:
+                (
+                  BuildContext context,
+                  ShaderBackgroundPalette palette,
+                  Widget? child,
+                ) {
+                  return ShaderBackground(
+                    color1: palette.color1,
+                    color2: palette.color2,
+                    color3: palette.color3,
+                    colorMix: palette.colorMix,
+                    secondaryInfluence: palette.secondaryInfluence,
+                    tertiaryInfluence: palette.tertiaryInfluence,
+                    lowPerformanceMode: DevicePerformanceService.isLowEndDevice,
+                  );
+                },
+          ),
       ],
     );
   }
