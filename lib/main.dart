@@ -59,6 +59,9 @@ void main() {
         initializeDeviceProfile: () async {
           await DevicePerformanceService.initialize();
           await performanceModeService.load();
+          // Measured raster time and thermal status move the shader's quality
+          // rung from here on; the learned rung was just restored by load().
+          performanceModeService.startAdaptiveShaderQuality();
           await proxySettingsService.load();
           await libraryPreferencesService.load();
         },

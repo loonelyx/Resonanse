@@ -11,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.view.Display
 import android.view.View
@@ -251,10 +252,12 @@ class MainActivity : AudioServiceActivity() {
             }.start()
         }
 
-        MethodChannel(
+        val performanceChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.resonanse.app/performance",
-        ).setMethodCallHandler { call, result ->
+        )
+        this.performanceChannel = performanceChannel
+        performanceChannel.setMethodCallHandler { call, result ->
             if (call.method != "getProfile" && call.method != "getDiagnostics") {
                 result.notImplemented()
                 return@setMethodCallHandler
@@ -273,6 +276,7 @@ class MainActivity : AudioServiceActivity() {
                         "availableMemoryMb" to (memoryInfo.availMem / (1024L * 1024L)),
                         "totalMemoryMb" to (memoryInfo.totalMem / (1024L * 1024L)),
                         "isLowMemory" to memoryInfo.lowMemory,
+                        "thermalStatus" to currentThermalStatus(),
                     ),
                 )
                 return@setMethodCallHandler
@@ -281,9 +285,61 @@ class MainActivity : AudioServiceActivity() {
                 mapOf(
                     "isLowRamDevice" to activityManager.isLowRamDevice,
                     "memoryClassMb" to activityManager.memoryClass,
+                    "thermalStatus" to currentThermalStatus(),
                 ) + displayProfile(),
             )
         }
+        registerThermalStatusListener()
+    }
+
+    private var performanceChannel: MethodChannel? = null
+    private var thermalStatusListener: PowerManager.OnThermalStatusChangedListener? = null
+
+    /// PowerManager thermal status (0 NONE … 6 SHUTDOWN); 0 where the API is
+    /// unavailable (below Android 10).
+    private fun currentThermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return PowerManager.THERMAL_STATUS_NONE
+        return try {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        } catch (_: Exception) {
+            PowerManager.THERMAL_STATUS_NONE
+        }
+    }
+
+    /// Pushes thermal status changes to Dart, where PerformanceModeService
+    /// lowers the background shader's quality rung before the SoC throttles
+    /// the whole frame. Memory class alone never saw those devices coming.
+    private fun registerThermalStatusListener() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatusListener != null) return
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                runOnUiThread {
+                    performanceChannel?.invokeMethod("thermalStatus", status)
+                }
+            }
+            powerManager.addThermalStatusListener(listener)
+            thermalStatusListener = listener
+        } catch (_: Exception) {
+            // Thermal reporting is an optimisation input, never a requirement.
+        }
+    }
+
+    private fun unregisterThermalStatusListener() {
+        val listener = thermalStatusListener ?: return
+        thermalStatusListener = null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .removeThermalStatusListener(listener)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        unregisterThermalStatusListener()
+        performanceChannel = null
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Android; required for compatibility with Android 8")

@@ -15,6 +15,11 @@ class DevicePerformanceService {
   static double? _refreshRateHz;
   static List<double> _availableRefreshRates = const <double>[];
 
+  /// Android `PowerManager` thermal status: 0 NONE, 1 LIGHT, 2 MODERATE,
+  /// 3 SEVERE, 4 CRITICAL, 5 EMERGENCY, 6 SHUTDOWN. Stays 0 where the
+  /// platform does not report one (API < 29, other platforms).
+  static final ValueNotifier<int> thermalStatus = ValueNotifier<int>(0);
+
   static bool get isLowEndDevice => _isLowEndDevice;
   static int? get androidMemoryClassMb => _androidMemoryClassMb;
 
@@ -32,6 +37,8 @@ class DevicePerformanceService {
 
   static Future<void> initialize() async {
     if (!Platform.isAndroid) return;
+    // The native side pushes thermal status changes over the same channel.
+    _channel.setMethodCallHandler(_handleNativeCall);
     try {
       final Map<dynamic, dynamic>? profile = await _channel
           .invokeMethod<Map<dynamic, dynamic>>('getProfile');
@@ -46,6 +53,10 @@ class DevicePerformanceService {
               ?.map((dynamic rate) => (rate as num).toDouble())
               .toList(growable: false) ??
           const <double>[];
+      final num? initialThermalStatus = profile?['thermalStatus'] as num?;
+      if (initialThermalStatus != null) {
+        thermalStatus.value = initialThermalStatus.toInt();
+      }
       debugPrint(
         '[Performance] lowEnd=$_isLowEndDevice '
         'memoryClassMb=$_androidMemoryClassMb '
@@ -55,6 +66,15 @@ class DevicePerformanceService {
     } on PlatformException catch (error) {
       debugPrint('[Performance] Android profile unavailable: $error');
     }
+  }
+
+  static Future<dynamic> _handleNativeCall(MethodCall call) async {
+    if (call.method == 'thermalStatus') {
+      final Object? status = call.arguments;
+      if (status is num) thermalStatus.value = status.toInt();
+      return null;
+    }
+    throw MissingPluginException('Unknown performance callback ${call.method}');
   }
 
   static Future<Map<String, dynamic>> diagnostics() async {

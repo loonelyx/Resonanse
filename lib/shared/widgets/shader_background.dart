@@ -120,17 +120,25 @@ class DefaultShaderBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final ShaderBackgroundController? controller =
         ShaderBackgroundScope.maybeOf(context);
+    // The adaptive rung (resolution, crossfade rate, detail) comes from
+    // PerformanceModeService; this rebuilds only when the rung changes.
+    final ShaderQualityLevel quality = shaderQualityLevelOf(context);
+    final bool lowPerformanceMode =
+        DevicePerformanceService.isLowEndDevice || quality.quality < 0.5;
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
         // Solid base for the frames before the program has loaded.
         const ColoredBox(color: color1),
         if (controller == null)
-          const ShaderBackground(
+          ShaderBackground(
             color1: color1,
             color2: color2,
             color3: color3,
             colorMix: 0,
+            lowPerformanceMode: lowPerformanceMode,
+            resolutionScale: quality.resolutionScale,
+            crossfadeAtSixtyHz: quality.crossfadeAtSixtyHz,
           )
         else
           ValueListenableBuilder<ShaderBackgroundPalette>(
@@ -148,7 +156,9 @@ class DefaultShaderBackground extends StatelessWidget {
                     colorMix: palette.colorMix,
                     secondaryInfluence: palette.secondaryInfluence,
                     tertiaryInfluence: palette.tertiaryInfluence,
-                    lowPerformanceMode: DevicePerformanceService.isLowEndDevice,
+                    lowPerformanceMode: lowPerformanceMode,
+                    resolutionScale: quality.resolutionScale,
+                    crossfadeAtSixtyHz: quality.crossfadeAtSixtyHz,
                   );
                 },
           ),
@@ -183,6 +193,7 @@ class ShaderBackground extends StatefulWidget {
     this.tertiaryInfluence = 0,
     this.lowPerformanceMode = false,
     this.resolutionScale = kDefaultShaderResolutionScale,
+    this.crossfadeAtSixtyHz = true,
     super.key,
   });
 
@@ -192,11 +203,18 @@ class ShaderBackground extends StatefulWidget {
   final double colorMix; // 0.0 = monochrome, 1.0 = full color
   final double secondaryInfluence;
   final double tertiaryInfluence;
+
+  /// Cheap shader variant (`uQuality` = 0): two FBM octaves, no organic noise,
+  /// no grain. Also keeps palette crossfades at the idle refresh rate.
   final bool lowPerformanceMode;
 
   /// Resolution of the offscreen wave-field texture relative to the widget.
   /// `1` renders the original single full-resolution pass directly.
   final double resolutionScale;
+
+  /// Refresh the texture at ~60 Hz while the palette crossfades. When false
+  /// (or in [lowPerformanceMode]) crossfades run at the idle ~30 Hz too.
+  final bool crossfadeAtSixtyHz;
 
   /// Number of shader paints so far. Only maintained in debug/test builds.
   @visibleForTesting
@@ -295,8 +313,9 @@ class _ShaderBackgroundState extends State<ShaderBackground>
 
   /// Texture refresh period while a palette crossfade is in progress: ~60 Hz,
   /// so the colour transition itself stays as smooth as before. Low-end
-  /// hardware keeps ~30 Hz here as well, matching the previous cap.
-  Duration get _crossfadePeriod => widget.lowPerformanceMode
+  /// hardware and the lower quality rungs keep ~30 Hz here as well.
+  Duration get _crossfadePeriod =>
+      widget.lowPerformanceMode || !widget.crossfadeAtSixtyHz
       ? _idlePeriod
       : const Duration(milliseconds: 16);
 
@@ -328,6 +347,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _effectsDisabled = performanceEffectsDisabledDependency(context);
+    _performanceService = performanceModeServiceOf(context);
     // MediaQuery.disableAnimationsOf is cached here and refreshed in
     // didChangeDependencies, which is exactly when it can change.
     _animationsDisabled = MediaQuery.disableAnimationsOf(context);
@@ -336,6 +356,10 @@ class _ShaderBackgroundState extends State<ShaderBackground>
     }
     _syncTimer();
   }
+
+  /// Receives whether the background is animating, so frame timings are only
+  /// judged while this shader is actually part of the frame's cost.
+  PerformanceModeService? _performanceService;
 
   @override
   void didUpdateWidget(ShaderBackground oldWidget) {
@@ -368,6 +392,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
       // reflects the colours the parent settled on.
       _frame.value++;
     }
+    _performanceService?.setShaderAnimating(_timer != null);
   }
 
   void _scheduleTick() {
@@ -429,6 +454,7 @@ class _ShaderBackgroundState extends State<ShaderBackground>
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _timer = null;
+    _performanceService?.setShaderAnimating(false);
     _frame.dispose();
     _offscreen.release();
     _shader?.dispose();
