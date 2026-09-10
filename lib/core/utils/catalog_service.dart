@@ -9,6 +9,7 @@ import '../../features/library/models/catalog_track.dart';
 import 'api_config.dart';
 import 'artwork_cache_manager.dart';
 import 'catalog_audio_cache.dart';
+import 'debug_log.dart';
 import 'resonanse_api_client.dart';
 import 'soundcloud_client.dart';
 
@@ -742,7 +743,7 @@ class CatalogService {
         }
       }
     }
-    debugPrint('[CatalogService] artwork download failed: $lastError');
+    debugLog(() => '[CatalogService] artwork download failed: $lastError');
     return null;
   }
 

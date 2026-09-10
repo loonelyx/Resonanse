@@ -5,6 +5,8 @@ import 'package:resonanse/core/audio/audio_player_service.dart';
 import 'package:resonanse/core/audio/local_player_controller.dart';
 import 'package:resonanse/features/library/library_controller.dart';
 import 'package:resonanse/features/library/library_screen.dart';
+import 'package:resonanse/features/library/library_store.dart';
+import 'package:resonanse/features/library/models/catalog_track.dart';
 import 'package:resonanse/features/rooms/room_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -75,6 +77,75 @@ Future<void> main() async {
     expect(room.messages, hasLength(1));
     expect(after, same(before));
   });
+
+  testWidgets(
+    'a library notification that changes nothing visible rebuilds nothing',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      // An account is needed for rememberCatalogTrack to persist anything.
+      final LibraryController library = LibraryController(
+        accountId: 'rebuild-scope',
+        libraryStore: MemoryLibraryStore(),
+      );
+      final RoomController room = RoomController();
+      final LocalPlayerController local = LocalPlayerController();
+      addTearDown(library.dispose);
+      addTearDown(room.dispose);
+      addTearDown(local.dispose);
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: <ChangeNotifierProvider<dynamic>>[
+            ChangeNotifierProvider<LibraryController>.value(value: library),
+            ChangeNotifierProvider<RoomController>.value(value: room),
+            ChangeNotifierProvider<LocalPlayerController>.value(value: local),
+          ],
+          child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
+        ),
+      );
+      await library.initialize();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+
+      final AnimatedSwitcher before = tester.widget<AnimatedSwitcher>(
+        find.byType(AnimatedSwitcher),
+      );
+
+      // LibraryController notifies for things this screen does not show
+      // (artwork repairs of off-screen rows, play-count bookkeeping, scan
+      // heartbeats). A Consumer rebuilt seven glass panels for each of them.
+      library.notifyListeners();
+      await tester.pump();
+      expect(
+        tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)),
+        same(before),
+      );
+
+      // A change that is visible — a new track in "Недавно слушали" — must
+      // still rebuild the sections.
+      await library.rememberCatalogTrack(
+        const CatalogTrack(
+          id: 'sc:rebuild-scope',
+          provider: 'soundcloud',
+          title: 'Rebuild scope',
+          artist: 'Resonanse',
+          storageState: 'remote',
+          sourceUrl: 'https://soundcloud.com/resonanse/rebuild-scope',
+        ),
+        markPlayed: true,
+      );
+      expect(library.recentlyPlayed, hasLength(1));
+      await tester.pump();
+      expect(
+        tester.widget<AnimatedSwitcher>(find.byType(AnimatedSwitcher)),
+        isNot(same(before)),
+      );
+      expect(find.text('Rebuild scope'), findsWidgets);
+    },
+  );
 
   testWidgets('the library still reacts to its own controller', (
     WidgetTester tester,

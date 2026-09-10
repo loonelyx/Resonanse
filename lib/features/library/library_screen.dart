@@ -33,6 +33,117 @@ class LibraryScreen extends StatefulWidget {
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
+/// Everything the library panels render, reduced to a comparable value.
+///
+/// The `Selector` around the library content compares consecutive instances
+/// with `==`; two signatures are equal exactly when the panels would look the
+/// same. Track lists are compared element by element on the fields the rows
+/// display (`Track` itself is a mutable class without value equality), so a
+/// notification that only touched hidden state costs one O(n) walk instead of
+/// a rebuild of every glass panel and preview row.
+@immutable
+class LibraryViewSignature {
+  const LibraryViewSignature({
+    required this.isInitialized,
+    required this.isLoading,
+    required this.lastError,
+    required this.scanProgressMessage,
+    required this.audioPermissionPermanentlyDenied,
+    required this.searchQuery,
+    required this.uniqueLibraryTrackCount,
+    required this.playlistCount,
+    required this.likedTracks,
+    required this.recentlyPlayed,
+    required this.deviceTracks,
+    required this.downloadedTracks,
+  });
+
+  factory LibraryViewSignature.of(LibraryController library) {
+    return LibraryViewSignature(
+      isInitialized: library.isInitialized,
+      isLoading: library.isLoading,
+      lastError: library.lastError,
+      scanProgressMessage: library.scanProgressMessage,
+      audioPermissionPermanentlyDenied:
+          library.audioPermissionPermanentlyDenied,
+      searchQuery: library.searchQuery,
+      uniqueLibraryTrackCount: library.uniqueLibraryTrackCount,
+      playlistCount: library.playlists.length,
+      likedTracks: library.likedTracks,
+      recentlyPlayed: library.recentlyPlayed,
+      deviceTracks: library.deviceTracks,
+      downloadedTracks: library.downloadedTracks,
+    );
+  }
+
+  final bool isInitialized;
+  final bool isLoading;
+  final String? lastError;
+  final String? scanProgressMessage;
+  final bool audioPermissionPermanentlyDenied;
+  final String searchQuery;
+  final int uniqueLibraryTrackCount;
+  final int playlistCount;
+  final List<Track> likedTracks;
+  final List<Track> recentlyPlayed;
+  final List<Track> deviceTracks;
+  final List<Track> downloadedTracks;
+
+  /// The fields a preview row or section puts on screen.
+  static bool _sameRow(Track a, Track b) =>
+      identical(a, b) ||
+      (a.id == b.id &&
+          a.title == b.title &&
+          a.artist == b.artist &&
+          a.album == b.album &&
+          a.artworkPath == b.artworkPath &&
+          a.filePath == b.filePath &&
+          a.catalogId == b.catalogId);
+
+  static bool _sameRows(List<Track> a, List<Track> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (!_sameRow(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is LibraryViewSignature &&
+        other.isInitialized == isInitialized &&
+        other.isLoading == isLoading &&
+        other.lastError == lastError &&
+        other.scanProgressMessage == scanProgressMessage &&
+        other.audioPermissionPermanentlyDenied ==
+            audioPermissionPermanentlyDenied &&
+        other.searchQuery == searchQuery &&
+        other.uniqueLibraryTrackCount == uniqueLibraryTrackCount &&
+        other.playlistCount == playlistCount &&
+        _sameRows(other.likedTracks, likedTracks) &&
+        _sameRows(other.recentlyPlayed, recentlyPlayed) &&
+        _sameRows(other.deviceTracks, deviceTracks) &&
+        _sameRows(other.downloadedTracks, downloadedTracks);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    isInitialized,
+    isLoading,
+    lastError,
+    scanProgressMessage,
+    audioPermissionPermanentlyDenied,
+    searchQuery,
+    uniqueLibraryTrackCount,
+    playlistCount,
+    likedTracks.length,
+    recentlyPlayed.length,
+    deviceTracks.length,
+    downloadedTracks.length,
+  );
+}
+
 class _LibraryScreenState extends State<LibraryScreen> {
   final TextEditingController _searchController = TextEditingController();
   final LatestOperationQueue _trackSelections = LatestOperationQueue();
@@ -69,15 +180,23 @@ class _LibraryScreenState extends State<LibraryScreen> {
           // chrome/insets above this subtree do not need to be rebuilt when the
           // library reports scan progress or a track mutation.
           Expanded(
-            child: Consumer<LibraryController>(
+            // Not a Consumer: LibraryController notifies for plenty this
+            // screen does not show (artwork repairs of rows that are not in a
+            // preview, play-count bookkeeping, every scan heartbeat), and a
+            // Consumer rebuilt seven glass panels and every preview row for
+            // each of them. The selector reduces the controller to exactly
+            // what these panels render and rebuilds only when that changes.
+            child: Selector<LibraryController, LibraryViewSignature>(
+              selector: (BuildContext context, LibraryController library) =>
+                  LibraryViewSignature.of(library),
               builder:
                   (
                     BuildContext context,
-                    LibraryController library,
+                    LibraryViewSignature signature,
                     Widget? child,
                   ) => _buildLibraryContent(
                     context,
-                    library,
+                    context.read<LibraryController>(),
                     hasMiniPlayer: hasMiniPlayer,
                   ),
             ),

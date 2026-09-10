@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/utils/audio_metadata_service.dart';
 import '../../core/utils/artwork_cache_manager.dart';
 import '../../core/utils/catalog_audio_cache.dart';
+import '../../core/utils/debug_log.dart';
 import '../../core/utils/error_log_service.dart';
 import '../../core/utils/library_preferences_service.dart';
 import 'library_store.dart';
@@ -869,7 +870,7 @@ class LibraryController extends ChangeNotifier {
             ? 'Доступ к аудио запрещён в настройках Android'
             : 'Нет разрешения на чтение аудио';
         _scanProgressMessage = null;
-        debugPrint('[LibraryController] Permission denied');
+        debugLog(() => '[LibraryController] Permission denied');
         return;
       }
 
@@ -1245,19 +1246,20 @@ class LibraryController extends ChangeNotifier {
           ? null
           : 'Готово: найдено ${_tracks.length} треков';
 
-      debugPrint(
-        '[LibraryController] Scan complete: ${_tracks.length} tracks found, '
-        'entries=$traversedEntries candidates=$scannedFiles '
-        'audio=$foundAudioFiles reused=$reusedMetadataFiles '
-        'traversalErrors=$traversalErrors metadataErrors=$metadataErrors '
-        'audioLimit=$reachedLimit entryLimit=$reachedTraversalEntryLimit '
-        'timeLimit=$reachedTraversalTimeLimit cancelled=$_isScanCancelled',
+      debugLog(
+        () =>
+            '[LibraryController] Scan complete: ${_tracks.length} tracks found, '
+            'entries=$traversedEntries candidates=$scannedFiles '
+            'audio=$foundAudioFiles reused=$reusedMetadataFiles '
+            'traversalErrors=$traversalErrors metadataErrors=$metadataErrors '
+            'audioLimit=$reachedLimit entryLimit=$reachedTraversalEntryLimit '
+            'timeLimit=$reachedTraversalTimeLimit cancelled=$_isScanCancelled',
       );
       await _replaceStoredAccount();
     } catch (e, stackTrace) {
       _lastError = 'Ошибка сканирования музыки';
       _scanProgressMessage = null;
-      debugPrint('[LibraryController] Error scanning music: $e');
+      debugLog(() => '[LibraryController] Error scanning music: $e');
       await ErrorLogService.record(
         'LibraryController.scanLocalMusic',
         e,
@@ -1481,19 +1483,20 @@ class LibraryController extends ChangeNotifier {
           }
         }
 
-        debugPrint(
-          '[LibraryController] Loaded ${loadedTracks.length} tracks for the active account',
+        debugLog(
+          () =>
+              '[LibraryController] Loaded ${loadedTracks.length} tracks for the active account',
         );
         for (int i = 0; i < loadedTracks.length && i < 3; i++) {
           final Track track = loadedTracks[i];
           if (track.artworkPath != null &&
               !await File(track.artworkPath!).exists()) {
-            debugPrint('[LibraryController] Stored artwork is missing');
+            debugLog(() => '[LibraryController] Stored artwork is missing');
           }
         }
       }
     } catch (e, stackTrace) {
-      debugPrint('[LibraryController] Error loading from storage: $e');
+      debugLog(() => '[LibraryController] Error loading from storage: $e');
       await ErrorLogService.record(
         'LibraryController._loadFromStorage',
         e,
@@ -1713,7 +1716,7 @@ class LibraryController extends ChangeNotifier {
       try {
         await operation();
       } catch (error, stackTrace) {
-        debugPrint('[LibraryController] Error saving library: $error');
+        debugLog(() => '[LibraryController] Error saving library: $error');
         await ErrorLogService.record(context, error, stackTrace);
       }
     });

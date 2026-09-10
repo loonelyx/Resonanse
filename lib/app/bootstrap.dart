@@ -89,11 +89,17 @@ class _BootstrapStepDefinition {
     required this.step,
     required this.action,
     required this.optional,
+    this.deferred = false,
   });
 
   final AppBootstrapStep step;
   final BootstrapAction action;
   final bool optional;
+
+  /// Runs after the app is on screen ([AppBootstrapController.runDeferredSteps])
+  /// instead of gating [AppBootstrapStatus.ready]. Only for optional
+  /// maintenance whose result nothing on the first frame depends on.
+  final bool deferred;
 }
 
 /// Runs startup as an observable, retry-safe state machine.
@@ -154,15 +160,21 @@ class AppBootstrapController extends ChangeNotifier {
       action: dependencies.initializeDeviceProfile,
       optional: true,
     ),
+    // Both cache reconciliations walk the filesystem. On slow storage they
+    // pushed the first interactive frame back by the whole walk, for work the
+    // first frame does not need: the picker cache only matters when a file is
+    // picked, and covers repaint on their own once the artwork check finishes.
     _BootstrapStepDefinition(
       step: AppBootstrapStep.pickerCache,
       action: dependencies.maintainPickerCache,
       optional: true,
+      deferred: true,
     ),
     _BootstrapStepDefinition(
       step: AppBootstrapStep.artworkCache,
       action: dependencies.maintainArtworkCache,
       optional: true,
+      deferred: true,
     ),
     _BootstrapStepDefinition(
       step: AppBootstrapStep.audioBackground,
@@ -183,7 +195,7 @@ class AppBootstrapController extends ChangeNotifier {
 
   Future<void> _run() async {
     for (final _BootstrapStepDefinition definition in _steps) {
-      if (_completed.contains(definition.step)) continue;
+      if (definition.deferred || _completed.contains(definition.step)) continue;
       _currentStep = definition.step;
       _notify();
       try {
@@ -213,6 +225,34 @@ class AppBootstrapController extends ChangeNotifier {
     _failure = null;
     _status = AppBootstrapStatus.ready;
     _notify();
+  }
+
+  Future<void>? _deferredFuture;
+
+  /// Runs the deferred maintenance steps. Call once the ready application has
+  /// produced its first frame; no-op before [AppBootstrapStatus.ready] and on
+  /// repeated calls. Failures are recorded like any optional step's.
+  Future<void> runDeferredSteps() {
+    if (_status != AppBootstrapStatus.ready) return Future<void>.value();
+    return _deferredFuture ??= _runDeferred();
+  }
+
+  Future<void> _runDeferred() async {
+    for (final _BootstrapStepDefinition definition in _steps) {
+      if (!definition.deferred || _completed.contains(definition.step)) {
+        continue;
+      }
+      try {
+        await _runStep(definition);
+      } catch (error, stackTrace) {
+        unawaited(
+          dependencies
+              .recordError(definition.step.diagnosticCode, error, stackTrace)
+              .catchError((Object _) {}),
+        );
+        _completed.add(definition.step);
+      }
+    }
   }
 
   Future<void> _runStep(_BootstrapStepDefinition definition) async {
@@ -274,8 +314,18 @@ class _ResonanseBootstrapState extends State<ResonanseBootstrap> {
     unawaited(_controller.start());
   }
 
+  bool _deferredScheduled = false;
+
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (_controller.status == AppBootstrapStatus.ready && !_deferredScheduled) {
+      _deferredScheduled = true;
+      // After the frame that shows the ready application, not before it.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_controller.runDeferredSteps());
+      });
+    }
   }
 
   @override

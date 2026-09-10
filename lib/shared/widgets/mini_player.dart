@@ -387,7 +387,9 @@ class _SmoothProgressBackground extends StatelessWidget {
       builder: (BuildContext context, AsyncSnapshot<Duration?> durationState) {
         return StreamBuilder<Duration>(
           key: ValueKey<String>('position:$sourceKey'),
-          stream: AudioPlayerService.instance.player.positionStream,
+          // Throttled to ~5 Hz: the fill is a slow gradient, and every event
+          // repaints a layer sitting on the mini player's blur.
+          stream: AudioPlayerService.instance.uiPositionStream,
           initialData: initialPosition,
           builder:
               (BuildContext context, AsyncSnapshot<Duration> positionState) {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 
 /// Decides when the window should ask for the panel's fastest refresh rate.
@@ -71,6 +72,28 @@ class DevicePerformanceService {
   static bool get isLowEndDevice => _isLowEndDevice;
   static int? get androidMemoryClassMb => _androidMemoryClassMb;
 
+  /// Byte budget for Flutter's decoded-image cache given the Android memory
+  /// class (`ActivityManager.memoryClass`, MB per app heap).
+  ///
+  /// The framework default of 100 MiB was never configured, so a 256 MB-class
+  /// mid-range phone could spend nearly half its heap on decoded covers before
+  /// the cache evicted anything, and paid for it in GC pauses and jank. An
+  /// unknown class keeps the framework default.
+  static int imageCacheBudgetBytes(int? memoryClassMb) {
+    const int mib = 1024 * 1024;
+    if (memoryClassMb == null) return 100 * mib;
+    if (memoryClassMb <= 192) return 24 * mib;
+    if (memoryClassMb <= 256) return 40 * mib;
+    if (memoryClassMb <= 384) return 64 * mib;
+    return 100 * mib;
+  }
+
+  /// Applies [imageCacheBudgetBytes] to the live [ImageCache].
+  static void applyImageCacheBudget({required int? memoryClassMb}) {
+    PaintingBinding.instance.imageCache.maximumSizeBytes =
+        imageCacheBudgetBytes(memoryClassMb);
+  }
+
   /// Refresh rate the window is running at (or has just asked for), in Hz,
   /// once the platform has answered. Follows the interaction-driven policy:
   /// the fastest mode while the user touches the screen, 60 Hz when idle.
@@ -110,6 +133,7 @@ class DevicePerformanceService {
       // Launch counts as an interaction: the window starts on the fastest
       // mode (as before) and drops to 60 Hz if nobody touches the screen.
       noteUserInteraction();
+      applyImageCacheBudget(memoryClassMb: _androidMemoryClassMb);
       debugPrint(
         '[Performance] lowEnd=$_isLowEndDevice '
         'memoryClassMb=$_androidMemoryClassMb '

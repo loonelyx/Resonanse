@@ -23,6 +23,7 @@ class ArtworkImage extends StatelessWidget {
     this.fallback,
     this.fit = BoxFit.cover,
     this.availability,
+    this.maxDecodePixels,
     super.key,
   });
 
@@ -32,14 +33,23 @@ class ArtworkImage extends StatelessWidget {
     required double dimension,
     Widget? fallback,
     ArtworkFileAvailability? availability,
+    int? maxDecodePixels,
     Key? key,
   }) : this(
          path: path,
          size: Size(dimension, dimension),
          fallback: fallback,
          availability: availability,
+         maxDecodePixels: maxDecodePixels,
          key: key,
        );
+
+  /// Decode cap for the full player's large cover. A 340 dp cover on a 3x
+  /// panel would otherwise decode at 1020 px — 4 MB of RGBA — for artwork
+  /// that is rarely larger than 500 px at the source (SoundCloud serves
+  /// t500x500), so the cap costs nothing visible and keeps the biggest single
+  /// entry in the image cache under 2.3 MB.
+  static const int fullPlayerMaxDecodePixels = 768;
 
   final String path;
 
@@ -49,6 +59,24 @@ class ArtworkImage extends StatelessWidget {
   final Widget? fallback;
   final BoxFit fit;
   final ArtworkFileAvailability? availability;
+
+  /// Upper bound, in physical pixels, for each decoded dimension. Null keeps
+  /// the exact physical size of the box.
+  final int? maxDecodePixels;
+
+  /// Physical pixels to decode for a box side of [logical] pixels at [ratio],
+  /// optionally capped at [maxDecodePixels]. Null for a degenerate side (an
+  /// unbounded or zero-sized box), which must not produce `cacheWidth: 0`.
+  static int? decodeDimension(
+    double logical,
+    double ratio, {
+    int? maxDecodePixels,
+  }) {
+    if (!logical.isFinite || logical <= 0) return null;
+    final int physical = (logical * ratio).round();
+    if (maxDecodePixels == null) return physical;
+    return physical > maxDecodePixels ? maxDecodePixels : physical;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -149,14 +177,16 @@ class _ArtworkImageLoaderState extends State<_ArtworkImageLoader> {
     final double ratio = MediaQuery.devicePixelRatioOf(context);
     // A degenerate constraint (an unbounded or zero-sized box) must not produce
     // cacheWidth: 0, which throws. Fall back to full-resolution decoding.
-    final int? cacheWidth =
-        _artwork.size.width.isFinite && _artwork.size.width > 0
-        ? (_artwork.size.width * ratio).round()
-        : null;
-    final int? cacheHeight =
-        _artwork.size.height.isFinite && _artwork.size.height > 0
-        ? (_artwork.size.height * ratio).round()
-        : null;
+    final int? cacheWidth = ArtworkImage.decodeDimension(
+      _artwork.size.width,
+      ratio,
+      maxDecodePixels: _artwork.maxDecodePixels,
+    );
+    final int? cacheHeight = ArtworkImage.decodeDimension(
+      _artwork.size.height,
+      ratio,
+      maxDecodePixels: _artwork.maxDecodePixels,
+    );
 
     return Image.file(
       File(_artwork.path),

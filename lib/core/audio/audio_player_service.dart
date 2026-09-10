@@ -10,6 +10,7 @@ import '../../features/library/library_controller.dart';
 import '../../features/library/models/catalog_track.dart';
 import '../../features/library/models/track.dart';
 import '../utils/catalog_service.dart';
+import '../utils/debug_log.dart';
 import '../utils/error_log_service.dart';
 import 'latest_operation_queue.dart';
 import 'local_player_controller.dart';
@@ -61,6 +62,26 @@ class AudioPlayerService {
 
   AudioPlayer get player => _player;
   LocalPlayerController get localPlayer => _localPlayerController;
+
+  /// Interval between position updates delivered to progress UI.
+  ///
+  /// just_audio's default `positionStream` interpolates at up to 60 events per
+  /// second on short tracks. A 3 px progress bar and a mm:ss label cannot show
+  /// that, but every event rebuilt the slider (and in the full player rebuilt
+  /// its SliderTheme) on top of a blurred surface. Five updates a second keep
+  /// the thumb moving smoothly enough for the eye and are the same cadence
+  /// just_audio itself settles on for tracks longer than ~13 s.
+  static const Duration uiPositionPeriod = Duration(milliseconds: 200);
+
+  Stream<Duration>? _uiPositionStream;
+
+  /// Throttled position stream shared by the mini player and the full player.
+  /// Emits at most once per [uiPositionPeriod] while audio is playing.
+  Stream<Duration> get uiPositionStream =>
+      _uiPositionStream ??= _player.createPositionStream(
+        minPeriod: uiPositionPeriod,
+        maxPeriod: uiPositionPeriod,
+      );
   PlaybackMode get mode => _mode;
   bool get roomPlaybackSuppressed => _roomPlaybackSuppressed;
 
@@ -239,7 +260,7 @@ class AudioPlayerService {
 
       _subscriptions.add(
         _player.errorStream.listen((PlayerException error) {
-          debugPrint('[AudioPlayerService] Player error: $error');
+          debugLog(() => '[AudioPlayerService] Player error: $error');
           if (_mode != PlaybackMode.local || _localPlayerController.isLoading) {
             return;
           }
@@ -264,8 +285,9 @@ class AudioPlayerService {
               !_isHandlingLocalCompletion) {
             _isHandlingLocalCompletion = true;
             _localPlayerController.updatePlayingState(false);
-            debugPrint(
-              '[AudioPlayerService] Local track completed, switching to next',
+            debugLog(
+              () =>
+                  '[AudioPlayerService] Local track completed, switching to next',
             );
             unawaited(_handleLocalTrackCompletion(_localOperations.generation));
           }
@@ -305,8 +327,8 @@ class AudioPlayerService {
         _setLocalIntent(false);
       }
     } catch (error, stackTrace) {
-      debugPrint(
-        '[AudioPlayerService] Failed to advance completed queue: $error',
+      debugLog(
+        () => '[AudioPlayerService] Failed to advance completed queue: $error',
       );
       await ErrorLogService.record(
         'AudioPlayerService.handleLocalTrackCompletion',
@@ -466,7 +488,7 @@ class AudioPlayerService {
             _localPlayerController.updateLoadingState(false);
             _localPlayerController.updatePlayingState(false);
           }
-          debugPrint('[AudioPlayerService] Error playing track: $error');
+          debugLog(() => '[AudioPlayerService] Error playing track: $error');
           rethrow;
         }
       },
@@ -504,7 +526,7 @@ class AudioPlayerService {
       await _audioSession?.setActive(true);
       _startPlayback();
     } catch (e) {
-      debugPrint('[AudioPlayerService] Error playing remote audio');
+      debugLog(() => '[AudioPlayerService] Error playing remote audio');
       rethrow;
     }
   }
@@ -801,7 +823,7 @@ class AudioPlayerService {
             _mode == PlaybackMode.local &&
             _desiredLocalPlayback,
         onError: (Object error, StackTrace stackTrace) {
-          debugPrint('[AudioPlayerService] Playback start error: $error');
+          debugLog(() => '[AudioPlayerService] Playback start error: $error');
           handlePlaybackError();
         },
       );
@@ -816,7 +838,7 @@ class AudioPlayerService {
     detachPlaybackFuture(
       _player.play(),
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('[AudioPlayerService] Playback error: $error');
+        debugLog(() => '[AudioPlayerService] Playback error: $error');
         onError?.call();
       },
     );
@@ -900,7 +922,7 @@ class AudioPlayerService {
       return false;
     }
     if (_libraryController == null) {
-      debugPrint('[AudioPlayerService] LibraryController not set');
+      debugLog(() => '[AudioPlayerService] LibraryController not set');
       return false;
     }
 
@@ -941,9 +963,10 @@ class AudioPlayerService {
       },
       onError: (Track nextTrack, Object error, StackTrace stackTrace) async {
         if (error is _PlaybackNavigationSuperseded) return false;
-        debugPrint(
-          '[AudioPlayerService] Skipping unavailable next track '
-          '${nextTrack.id}: $error',
+        debugLog(
+          () =>
+              '[AudioPlayerService] Skipping unavailable next track '
+              '${nextTrack.id}: $error',
         );
         await ErrorLogService.record(
           'AudioPlayerService.skipToNext',
@@ -974,7 +997,7 @@ class AudioPlayerService {
     _lastPreviousPress = now;
 
     if (_libraryController == null) {
-      debugPrint('[AudioPlayerService] LibraryController not set');
+      debugLog(() => '[AudioPlayerService] LibraryController not set');
       return;
     }
 
@@ -1010,9 +1033,10 @@ class AudioPlayerService {
       onError:
           (Track previousTrack, Object error, StackTrace stackTrace) async {
             if (error is _PlaybackNavigationSuperseded) return false;
-            debugPrint(
-              '[AudioPlayerService] Skipping unavailable previous track '
-              '${previousTrack.id}: $error',
+            debugLog(
+              () =>
+                  '[AudioPlayerService] Skipping unavailable previous track '
+                  '${previousTrack.id}: $error',
             );
             await ErrorLogService.record(
               'AudioPlayerService.skipToPrevious',

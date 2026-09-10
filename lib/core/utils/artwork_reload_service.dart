@@ -8,6 +8,7 @@ import '../../features/library/models/track.dart';
 import 'artwork_cache_manager.dart';
 import 'artwork_file_availability.dart';
 import 'catalog_service.dart';
+import 'debug_log.dart';
 
 typedef LibraryTracksReader = Future<List<Track>> Function();
 typedef MissingArtworkSaver = Future<void> Function(Track track, String path);
@@ -112,10 +113,12 @@ class ArtworkReloadService {
       }
       final List<Track> missing = await _selectMissing(candidates);
       if (missing.isEmpty) return;
-      debugPrint('[ArtworkReload] retrying ${missing.length} missing cover(s)');
+      debugLog(
+        () => '[ArtworkReload] retrying ${missing.length} missing cover(s)',
+      );
       await _runWithConcurrency(missing);
     } catch (error) {
-      debugPrint('[ArtworkReload] pass failed: $error');
+      debugLog(() => '[ArtworkReload] pass failed: $error');
     } finally {
       _running = false;
       _lastCompletedAt = DateTime.now();

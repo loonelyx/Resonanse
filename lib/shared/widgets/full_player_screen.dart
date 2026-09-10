@@ -383,8 +383,7 @@ class _PlayerBodyState extends State<_PlayerBody> {
                         ), // 🎯 SPACING: Отступ между исполнителем и прогресс-баром
                         // Прогресс бар
                         StreamBuilder<Duration>(
-                          stream:
-                              AudioPlayerService.instance.player.positionStream,
+                          stream: AudioPlayerService.instance.uiPositionStream,
                           builder: (BuildContext context, AsyncSnapshot<Duration> snapshot) {
                             final Duration position = _isSeeking
                                 ? _seekPosition
@@ -1457,6 +1456,8 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                           path: _artworkPath!,
                           dimension: artworkSize,
                           fallback: _ArtworkFallback(size: artworkSize * 0.26),
+                          maxDecodePixels:
+                              ArtworkImage.fullPlayerMaxDecodePixels,
                         ),
                 ),
               ),
@@ -1522,10 +1523,28 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
     );
   }
 
+  /// Label style of the position/duration row; shared by both texts.
+  static const TextStyle _progressLabelStyle = TextStyle(
+    color: Colors.white60,
+    fontSize: 12,
+  );
+
   Widget _buildProgressWithDuration(Duration duration) {
+    // Resolved once per progress widget rather than on every position event:
+    // SliderTheme.of(context).copyWith allocated a fresh SliderThemeData per
+    // tick for values that never change while the player is open.
+    final SliderThemeData sliderTheme = SliderTheme.of(context).copyWith(
+      trackHeight: 3,
+      activeTrackColor: Colors.white,
+      inactiveTrackColor: Colors.white30,
+      thumbColor: Colors.white,
+      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
+      overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+    );
     return StreamBuilder<Duration>(
       key: ValueKey<String>('progress:$_currentTrackKey'),
-      stream: AudioPlayerService.instance.player.positionStream,
+      // Throttled to ~5 Hz (AudioPlayerService.uiPositionPeriod).
+      stream: AudioPlayerService.instance.uiPositionStream,
       initialData: widget.isRoomMode
           ? widget.roomController.currentPosition
           : widget.localPlayer.position,
@@ -1548,14 +1567,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
         return Column(
           children: <Widget>[
             SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                activeTrackColor: Colors.white,
-                inactiveTrackColor: Colors.white30,
-                thumbColor: Colors.white,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 4),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-              ),
+              data: sliderTheme,
               child: Slider(
                 value: progress,
                 onChanged: canSeek && durationMs > 0
@@ -1595,7 +1607,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                     textScaler: MediaQuery.textScalerOf(
                       context,
                     ).clamp(maxScaleFactor: 1.5),
-                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    style: _progressLabelStyle,
                   ),
                   Text(
                     _formatDuration(duration),
@@ -1603,7 +1615,7 @@ class _ReferencePlayerBodyState extends _PlayerBodyState {
                     textScaler: MediaQuery.textScalerOf(
                       context,
                     ).clamp(maxScaleFactor: 1.5),
-                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                    style: _progressLabelStyle,
                   ),
                 ],
               ),

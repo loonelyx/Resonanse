@@ -77,10 +77,70 @@ void main() {
     await controller.start();
 
     expect(controller.status, AppBootstrapStatus.ready);
+    await controller.runDeferredSteps();
     expect(controller.completedSteps, contains(AppBootstrapStep.artworkCache));
     await Future<void>.delayed(Duration.zero);
     expect(recorded, contains('startup_artwork_cache'));
   });
+
+  test('cache maintenance is deferred until after the app is ready', () async {
+    final List<String> order = <String>[];
+    final AppBootstrapController controller = AppBootstrapController(
+      _dependencies(
+        pickerCache: () async => order.add('picker'),
+        artworkCache: () async => order.add('artwork'),
+        localSession: () async => order.add('session'),
+      ),
+    );
+    addTearDown(controller.dispose);
+
+    await controller.start();
+    expect(controller.status, AppBootstrapStatus.ready);
+    // Reconciling the picker and artwork caches walks the filesystem; on slow
+    // storage it pushed the first interactive frame back by the whole walk.
+    // It now runs once the app is on screen.
+    expect(order, <String>['session']);
+    expect(
+      controller.completedSteps,
+      isNot(contains(AppBootstrapStep.pickerCache)),
+    );
+
+    await controller.runDeferredSteps();
+    expect(order, <String>['session', 'picker', 'artwork']);
+    expect(controller.completedSteps, contains(AppBootstrapStep.pickerCache));
+    expect(controller.completedSteps, contains(AppBootstrapStep.artworkCache));
+
+    // Idempotent: a second call does not repeat the maintenance.
+    await controller.runDeferredSteps();
+    expect(order, <String>['session', 'picker', 'artwork']);
+  });
+
+  testWidgets(
+    'the bootstrap widget runs deferred maintenance after the first frame',
+    (WidgetTester tester) async {
+      final List<String> order = <String>[];
+      await tester.pumpWidget(
+        ResonanseBootstrap(
+          dependencies: _dependencies(
+            pickerCache: () async => order.add('picker'),
+            artworkCache: () async => order.add('artwork'),
+          ),
+          readyBuilder: (_) {
+            order.add('frame');
+            return const MaterialApp(
+              home: Scaffold(body: Center(child: Text('Приложение готово'))),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Приложение готово'), findsOneWidget);
+      expect(order.first, 'frame');
+      expect(order, containsAll(<String>['picker', 'artwork']));
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('picker cache cleanup failure does not block startup', () async {
     final List<String> recorded = <String>[];
@@ -98,6 +158,7 @@ void main() {
     await controller.start();
 
     expect(controller.status, AppBootstrapStatus.ready);
+    await controller.runDeferredSteps();
     expect(controller.completedSteps, contains(AppBootstrapStep.pickerCache));
     await Future<void>.delayed(Duration.zero);
     expect(recorded, contains('startup_picker_cache'));
