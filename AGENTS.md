@@ -17,6 +17,15 @@ npm run release:gate     # Strict gate: PENDING должен падать
 RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate
 npm start                # Запуск сервера
 
+# Контейнерный вариант того же базлайна (origin + один фронт + SQLite в volume):
+cp docker/resonanse.env.example docker/resonanse.env && cp docker/compose.env.example .env
+docker compose build
+docker compose --profile proxy up -d
+# docker-compose.yml, docker/*.Dockerfile; топология, edge-заголовки и отладка —
+# docs/runbooks/DOCKER_DEPLOYMENT.md. Сервер в production принимает только private/
+# loopback HOST и отвечает 404 на запросы без заголовков фронта (в том числе на
+# /health/live) — healthcheck в образе их передаёт.
+
 # SQLite operations (из server/)
 npm run db:backup -- --output <backup.sqlite3>
 npm run db:verify -- --backup <backup.sqlite3>
@@ -92,6 +101,13 @@ server/
 ├── catalog/              # SoundCloud, ingest, FFmpeg и media storage
 ├── tools/                # Pinned external yt-dlp Python requirements
 └── tests/                # Jest тесты
+docker/
+├── server.Dockerfile   # API: node:20 + ffmpeg/ffprobe + yt-dlp в закреплённом venv
+├── web.Dockerfile      # Flutter Web (SDK pinned) → статика за nginx
+├── web.nginx.conf      # раздача бандла внутри сети compose
+├── Caddyfile.example   # TLS, edge-secret, одиночный hop
+├── resonanse.env.example  # секреты и адреса приложения → docker/resonanse.env (не коммитится)
+└── compose.env.example    # переменные compose → .env (не коммитится)
 ```
 
 ## Конвенции кода

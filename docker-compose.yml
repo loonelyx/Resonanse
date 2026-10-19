@@ -1,0 +1,122 @@
+# ============================================================
+# Resonanse в контейнерах: тот же одиночный хост-базлайн, что в
+# server/PRODUCTION_RUNBOOK.md (origin + один обратный прокси + SQLite на
+# диске), только вместо systemd/nginx — Docker.
+#
+#   cp docker/resonanse.env.example docker/resonanse.env   # секреты и адреса
+#   cp docker/Caddyfile.example docker/Caddyfile           # свои домены
+#   docker compose build                                   # server + web
+#   docker compose --profile proxy up -d                   # + фронт с TLS
+#
+# Один экземпляр сервера: SQLite защищёна single-process lock
+# (server/database_lock.js), несколько реплик с общей базой не поддерживаются —
+# не ставьте scale и не расшаривайте volume между нодами.
+# ============================================================
+
+name: resonanse
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    image: resonanse-server:${RESONANSE_IMAGE_TAG:-local}
+    container_name: resonanse-server
+    # Фиксированный hostname важен для lock-файла: lock с ЧУЖИМ hostname
+    # считается живым (database_lock.js:90) и сервер не поднимется после
+    # пересоздания контейнера. Со стабильным именем решение зависит от PID,
+    # а не от имени контейнера, которое Docker выдаёт заново.
+    hostname: resonanse
+    restart: unless-stopped
+    # tini как PID 1: доводит SIGTERM до node и собирает дочерние ffmpeg/yt-dlp
+    init: true
+    # systemd-базлайн: TimeoutStopSec=120. index.js обрабатывает SIGTERM
+    # gracefulShutdown'ом — даём ему дописать WAL и отпустить lock.
+    stop_grace_period: 120s
+    security_opt:
+      - no-new-privileges:true
+    # ProtectSystem=strict + PrivateTmp=true из resonanse.service.example:
+    # писать можно только в volume данных и во временный каталог (multer
+    # создаёт resonanse-uploads-* в os.tmpdir()).
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - docker/resonanse.env
+    environment:
+      # В production HOST обязан быть private или loopback (proxy_security.js),
+      # 0.0.0.0 здесь упадёт намеренно: наружу смотрит фронт, а не origin.
+      # Адрес должен совпадать с ipv4_address ниже.
+      HOST: ${RESONANSE_BIND_IP:-172.30.0.10}
+      HTTP_PORT: ${RESONANSE_HTTP_PORT:-4444}
+      WS_PORT: ${RESONANSE_HTTP_PORT:-4444}
+      # Ровно один трастовый hop — столько поддерживает validateProductionProxyConfig.
+      TRUST_PROXY_HOPS: "1"
+    volumes:
+      - resonanse-data:/var/lib/resonanse
+    networks:
+      edge:
+        ipv4_address: ${RESONANSE_BIND_IP:-172.30.0.10}
+    # Публиковать 4444 наружу не нужно и не стоит: origin должен быть закрыт
+    # (в ранбуке это отдельным пунктом). Проба изнутри обязана нести заголовки
+    # фронта — без них сервер в production отвечает 404 на всё:
+    #   docker compose exec server node -e "fetch('http://'+process.env.HOST+':'+process.env.HTTP_PORT+'/health/ready',{headers:{'x-resonanse-edge-secret':process.env.RESONANSE_EDGE_SECRET,'x-forwarded-for':'127.0.0.1','x-forwarded-proto':'https'}}).then(r=>r.json()).then(j=>console.log(j))"
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+      args:
+        # Домен фронта из RESONANSE_PUBLIC_API_URL в .env рядом с этим файлом:
+        # он вшивается в бандл на сборке (release-валидация в api_config.dart),
+        # поэтому смена домена = пересборка образа web, а не правка env.
+        API_BASE_URL: ${RESONANSE_PUBLIC_API_URL:-}
+        FLUTTER_VERSION: ${FLUTTER_VERSION:-3.47.7}
+        FLUTTER_SHA256: ${FLUTTER_SHA256:-}
+    image: resonanse-web:${RESONANSE_IMAGE_TAG:-local}
+    container_name: resonanse-web
+    restart: unless-stopped
+    networks:
+      - edge
+
+  # Фронт: TLS для обоих доменов, заголовок edge-secret, один hop. Поднимается
+  # только с профилем proxy — без него compose оставляет origin закрытым.
+  caddy:
+    image: caddy:2.11.7
+    profiles: ["proxy"]
+    container_name: resonanse-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    # Caddy нужен ровно один ключ — RESONANSE_EDGE_SECRET для заголовка.
+    # Проще один файл с секретами, чем два с риском разойтись; если хочется
+    # минимальных привилегий — вынесите его в отдельный docker/caddy.env.
+    env_file:
+      - docker/resonanse.env
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      server:
+        condition: service_healthy
+      web:
+        condition: service_started
+    networks:
+      - edge
+
+volumes:
+  resonanse-data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    name: resonanse-edge
+    ipam:
+      config:
+        # Фиксированная подсеть, чтобы origin-адрес был private (требование
+        # production-валидации) и не зависел от DHCP Docker.
+        - subnet: ${RESONANSE_SUBNET:-172.30.0.0/24}
+          gateway: ${RESONANSE_GATEWAY:-172.30.0.1}

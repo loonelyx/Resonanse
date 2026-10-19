@@ -5,6 +5,10 @@ one Node.js process bound to `127.0.0.1`, SQLite and media under
 `/var/lib/resonanse`, and systemd ownership. Horizontal Node replicas sharing
 one SQLite file are not supported.
 
+The same baseline in containers (Compose instead of systemd, Caddy instead of a
+hand-written nginx config, identical origin / single-hop / edge-secret invariants)
+is documented in [docs/runbooks/DOCKER_DEPLOYMENT.md](../docs/runbooks/DOCKER_DEPLOYMENT.md).
+
 ## Prepare
 
 1. Install Node.js 20 LTS, Nginx and a reviewed system FFmpeg/FFprobe build;

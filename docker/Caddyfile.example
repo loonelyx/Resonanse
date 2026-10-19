@@ -1,0 +1,49 @@
+# Скопируйте в docker/Caddyfile и подставьте свои домены:
+#   cp docker/Caddyfile.example docker/Caddyfile
+#   docker compose --profile proxy up -d
+#
+# Caddy получает сертификат Let's Encrypt сам (порт 80 нужен для проверки),
+# A-запись должна уже смотреть на этот сервер.
+#
+# Это ровно та же топология, что в server/deploy/nginx-resonanse.conf.example:
+# origin слушает только на private-адресе сети compose, наружу смотрит один
+# фронт, и сервер принимает один трастовый hop. Сервер при NODE_ENV=production
+# откажется стартовать с HOST=0.0.0.0 (proxy_security.js) и отбросит запрос без
+# заголовка X-Resonanse-Edge-Secret длиной >= 32 байта.
+
+{
+	# Аналог client_max_body_size 51m из nginx-примера. Реальные лимиты
+	# всё равно на приложении (MAX_UPLOAD_BODY_BYTES / MAX_UPLOAD_FILE_BYTES).
+	request_body {
+		max_size 51MB
+	}
+}
+
+api.__PUBLIC_API_HOST__ {
+	encode zstd gzip
+
+	# Заголовок берётся из окружения контейнера caddy (env_file читает
+	# docker/resonanse.env) — одно место, где живёт секрет, а не два.
+	reverse_proxy 172.30.0.10:4444 {
+		# Security invariant из nginx-примера: перезаписать клиентскую
+		# информацию о форвардинге, а не дописывать. Поэтому X-Forwarded-For
+		# = адрес клиента как его видит фронт, а Forwarded/X-Real-IP снимаем.
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto https
+		header_up -Forwarded
+		header_up -X-Real-IP
+
+		header_up X-Resonanse-Edge-Secret {env.RESONANSE_EDGE_SECRET}
+
+		# proxy_read_timeout 15m: длинные ingest-запросы и потоковая отдача
+		# медиа не должны обрываться на фронте раньше приложения.
+		transport http {
+			read_timeout 15m
+		}
+	}
+}
+
+app.__PUBLIC_APP_HOST__ {
+	encode zstd gzip
+	reverse_proxy web:80
+}

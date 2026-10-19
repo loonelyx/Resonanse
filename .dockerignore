@@ -1,0 +1,81 @@
+# ============================================================
+# Контекст сборки для обоих образов (docker/server.Dockerfile и
+# docker/web.Dockerfile собираются из корня репозитория).
+#
+# В образ не попадают: git-история, артефакты локальных сборок,
+# зависимости, уже установленные на хосте, и всё, что нужно только для
+# мобильных платформ. Серверу нужны `server/` и соседний каталог `docs/`
+# (index.js отдаёт /governance/privacy и /governance/terms из
+# __dirname/../docs); веб-сборке нужны lib/, assets/, web/, shaders/ и pubspec*.
+# ============================================================
+
+# история и настройки инструментов
+.git
+.gitattributes
+.github
+.idea
+.cursor
+.claude
+.agents
+.hermes
+.mimocode
+.uploads
+.tools-local
+.run
+*.swp
+
+# артефакты локальных сборок (build/ весит гигабайты)
+build/
+dist/
+coverage/
+**/coverage/
+AGGG4ks-dist*/
+AGGG4ks-dist-*/
+
+# установленные зависимости: и Node, и Dart тянут свои в образе
+node_modules/
+**/node_modules/
+.dart_tool/
+**/.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+
+# мобильные и десктопные платформы — для контейнеров не нужны
+android/
+ios/
+linux/
+macos/
+windows/
+third_party/
+
+# не участвует в сборке образов
+tool/
+codemagic.yaml
+devtools_options.yaml
+analysis_options.yaml
+*.log
+*.png.log
+AUDIT.md
+AUDIT_EXECUTION_STATUS.md
+README.md
+AGENTS.md
+LICENSE
+THIRD_PARTY_NOTICES.md
+.metadata
+CHANGELOG.md
+
+# секреты и локальные копии конфигурации — никогда в слой образа
+.env
+.env.*
+docker/resonanse.env
+docker/Caddyfile
+server/deploy/resonanse.env
+server/deploy/nginx-resonanse.conf
+
+# тесты сервера и клиента: npm ci --omit=dev их не ставит и образ не запускает
+test/
+tests/
+server/tests/

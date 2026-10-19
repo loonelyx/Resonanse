@@ -113,3 +113,7 @@ third_party/**/example/**/build/
 .hermes/
 .agents/
 
+
+# Docker: локальные копии конфигурации и секретов (в репо остаются только *.example)
+docker/resonanse.env
+docker/Caddyfile
