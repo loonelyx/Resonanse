@@ -19,15 +19,17 @@ Resonanse — Android-first приложение для личной музык�
 | Google Play/App Store | Не входят в текущую продуктовую цель |
 | Широкий direct APK release | 68 технически исправлено, 2 риска приняты владельцем; остаются endpoint, device/operations и независимый security review |
 
-Подтверждённый автоматизированный срез на 28 августа 2026 года:
+Автоматизированный срез. Строки с датой **19 октября 2026** перемерены тогда же;
+остальные — срез 28 августа и сохранились здесь как история, а не как текущее
+состояние (счётчики тестов устаревают быстрее, чем их успевают переписать):
 
 | Проверка | Результат |
 |---|---:|
-| `flutter analyze` | 0 проблем |
-| Flutter tests | 314/314, 54 test-файла |
+| `flutter analyze` | 0 проблем (срез 28.08, не перемерено: нужен Flutter SDK) |
+| Flutter tests | 314/314, 54 test-файла (срез 28.08; на 19.10 в `test/` **97** файлов — число кейсов печатает сам запуск) |
 | Flutter line coverage | 5137/8567 = 59,96% (замер 4 августа) |
-| `npm run lint` | успешно |
-| Jest | 222/222, 26 suites |
+| `npm run lint` | успешно (19.10.2026) |
+| Jest | **251/251, 30 suites** (19.10.2026) |
 | Server line / branch / function coverage | 81,14% / 65,83% / 85,89% (замер 4 августа) |
 | `npm audit --omit=dev` | 0 известных уязвимостей |
 | License inventory | 557 Node package records; 2 требуют ручного уточнения metadata |
@@ -182,13 +184,19 @@ server/
 └─ tests/                       Jest unit/integration tests
 test/                           Flutter unit/widget tests
 third_party/                    vendored adaptive_platform_ui
+docker-compose.yml              контейнерный вариант базлайна: origin + один фронт
+docker/                         server.Dockerfile, Caddyfile и env-примеры
 docs/                           дополнительные технические заметки
+docs/runbooks/DOCKER_DEPLOYMENT.md  то же развёртывание в контейнерах
 AUDIT.md                        полный аудит и remediation roadmap
 ```
 
-Размер среза: 64 runtime Dart-файла (23 246 строк), 54 Flutter test-файла
-(8 758 строк), 31 runtime/ops JS-файл (11 840 строк) и 26 Jest-файлов
-(6 289 строк).
+Размер среза на 19 октября 2026 (пересчёт по дереву, критерии ниже): 79 runtime
+Dart-файлов в `lib/` (30 252 строк), 97 Flutter test-файлов в `test/` (13 975 строк),
+61 runtime/ops JS-файл в `server/` (20 573 строк) и 30 Jest-файлов в `server/tests/`
+(7 003 строк). Считалось по `lib/**/*.dart`, `test/**/*_test.dart`, `server/**/*.js`
+без `node_modules/` и `coverage/`, и `server/tests/**/*.js`; срез 28 августа давал
+64/54/31/26 файла — расхождение не в методах, а в том, что кода стало больше.
 
 ## Требования
 
@@ -198,7 +206,9 @@ AUDIT.md                        полный аудит и remediation roadmap
 - PowerShell, Bash или другой терминал;
 - проверенные оператором внешние FFmpeg/FFprobe из `PATH` либо абсолютных
   `FFMPEG_PATH`/`FFPROBE_PATH`; бинарники больше не входят в npm-зависимости;
-- для реального Android-телефона — общая доверенная LAN/Wi-Fi сеть.
+- для реального Android-телефона — общая доверенная LAN/Wi-Fi сеть;
+- Docker Engine и Compose plugin — только для контейнерного развёртывания сервера;
+  systemd-базлайн из `server/PRODUCTION_RUNBOOK.md` их не требует.
 
 Rust текущему Dart-коду не нужен: `metadata_god` и `flutter_rust_bridge`
 отсутствуют, а Android-only Codemagic workflow Rust не устанавливает.
@@ -308,6 +318,22 @@ flutter build apk --release \
 ```
 
 Release fail-fast требует `https://` и `wss://`. Для подписи нужен локальный `android/key.properties` либо переменные `CM_KEYSTORE_PATH`, `CM_KEYSTORE_PASSWORD`, `CM_KEY_ALIAS`, `CM_KEY_PASSWORD`. Gradle запрещает release без полного набора и не подменяет подпись debug-ключом. Codemagic собирает подписанный APK и файл SHA-256 для прямого распространения. Один и тот же release key нужно хранить и резервировать вне репозитория: потеря ключа лишит пользователей возможности устанавливать обновления поверх прежней версии. Магазинная публикация и AAB не входят в текущую цель.
+
+### Развёртывание сервера в контейнерах
+
+Тот же одиночный хост-базлайн, что описан в [server/PRODUCTION_RUNBOOK.md](./server/PRODUCTION_RUNBOOK.md) — origin, ровно один reverse proxy перед ним, SQLite и медиа на диске, — только вместо systemd и ручной nginx-конфигурации `docker-compose.yml`:
+
+```bash
+cp docker/resonanse.env.example docker/resonanse.env   # секреты, домен, signup mode
+cp docker/compose.env.example .env                     # подсеть сети edge и тег образа
+cp docker/Caddyfile.example docker/Caddyfile           # имя сайта = тот же домен
+docker compose build
+docker compose --profile proxy up -d
+```
+
+Сервиса два: `server` и `caddy`. Origin не публикует порт: в production сервер принимает только private/loopback `HOST` (проверено — с `0.0.0.0` старт отвергается) и отвечает `404` на любой запрос без заголовков фронта — `X-Resonanse-Edge-Secret`, одиночного `X-Forwarded-For` и `X-Forwarded-Proto: https`. По этой же причине healthcheck в образе передаёт эти заголовки сам, иначе контейнер выглядел бы вечно unhealthy. `ffmpeg`/`ffprobe` и закреплённый `yt-dlp` собираются внутрь образа, хотя в systemd-базлайне они внешние — это единственное содержательное расхождение, и оно описано в ранбуке. Веб-клиента в compose нет: `flutter build web` на этом коде не проходит (21 файл в `lib/` импортируют `dart:io` без conditional-импортов), поэтому сервис раздачи бандла был бы мёртвым кодом.
+
+Подробности — edge-матрица, поведение `database_lock.js` при пересоздании контейнера, бэкапы, обновление и откат — в [docs/runbooks/DOCKER_DEPLOYMENT.md](./docs/runbooks/DOCKER_DEPLOYMENT.md).
 
 ## Конфигурация клиента
 
@@ -557,6 +583,15 @@ npm run lint
 npm test -- --runInBand
 npm test -- --coverage
 npm audit --audit-level=high
+
+# Containers
+docker compose build
+docker compose --profile proxy up -d
+docker compose ps                       # server должен стать healthy
+docker compose logs --since 5m server | grep -E "listening|migrated|ERROR"
+# smoke — против публичного https-адреса фронта, а не origin: edge-заголовок
+# подставляет прокси, а scripts/production-smoke.js его не добавляет
+docker compose exec -T server npm run smoke:production -- https://api.example.com
 
 # Android profile smoke build
 flutter build apk --profile \

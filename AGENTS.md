@@ -5,13 +5,14 @@
 ```bash
 # Flutter
 flutter analyze          # Проверка кода
-flutter test             # Запуск всех тестов (314 тестов, 54 файла на 2026-08-29)
+flutter test             # Запуск всех тестов (97 test-файлов на 2026-10-19; точное число
+                         # кейсов печатает сам запуск — 314 из среза 28.08 уже устарели)
 flutter test --coverage  # Полный Flutter coverage
 
 # Server
 cd server
 npm run lint             # ESLint
-npm test -- --runInBand  # Запуск всех тестов (222 теста, 26 suites на 2026-08-29)
+npm test -- --runInBand  # Запуск всех тестов (251 тест, 30 suites на 2026-10-19)
 npm run licenses:report  # Machine-readable Node license inventory
 npm run release:gate     # Strict gate: PENDING должен падать
 RESONANSE_RELEASE_RISK_MODE=owner_accepted RESONANSE_CATALOG_RELEASE_ENABLED=true npm run release:gate
@@ -103,8 +104,6 @@ server/
 └── tests/                # Jest тесты
 docker/
 ├── server.Dockerfile   # API: node:20 + ffmpeg/ffprobe + yt-dlp в закреплённом venv
-├── web.Dockerfile      # Flutter Web (SDK pinned) → статика за nginx
-├── web.nginx.conf      # раздача бандла внутри сети compose
 ├── Caddyfile.example   # TLS, edge-secret, одиночный hop
 ├── resonanse.env.example  # секреты и адреса приложения → docker/resonanse.env (не коммитится)
 └── compose.env.example    # переменные compose → .env (не коммитится)

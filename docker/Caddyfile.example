@@ -43,7 +43,6 @@ api.__PUBLIC_API_HOST__ {
 	}
 }
 
-app.__PUBLIC_APP_HOST__ {
-	encode zstd gzip
-	reverse_proxy web:80
-}
+# Раздачи веб-клиента здесь нет: Flutter Web в этом проекте не собирается
+# (21 файл клиента с import 'dart:io' без conditional-импортов). Когда web
+# появится — второй site block с reverse_proxy на статический сервис.

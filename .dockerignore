@@ -51,6 +51,16 @@ macos/
 windows/
 third_party/
 
+# Dart-клиент: образ сервера его не собирает и не раздаёт. Когда в compose
+# появится веб-клиент (см. docs/runbooks/DOCKER_DEPLOYMENT.md), эти четыре
+# строки вместе с pubspec* нужно будет снять.
+lib/
+assets/
+shaders/
+web/
+pubspec.yaml
+pubspec.lock
+
 # не участвует в сборке образов
 tool/
 codemagic.yaml

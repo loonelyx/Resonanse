@@ -10,13 +10,14 @@
 
 | файл | что в нём |
 |---|---|
-| `docker-compose.yml` | три сервиса: `server`, `web`, `caddy` (профиль `proxy`); сеть `edge` с фиксированной подсетью |
-| `docker/server.Dockerfile` | Node 20, общие слои с `/opt/resonanse` как в systemd-базлайне, ffmpeg/ffprobe из apt, yt-dlp из закреплённого venv |
-| `docker/web.Dockerfile` | Flutter SDK pinned-версии → `flutter build web --release` → статика за nginx |
-| `docker/web.nginx.conf` | раздача бандла веб-клиента внутри сети compose |
-| `docker/Caddyfile.example` | TLS для двух доменов, edge-secret, одиночный hop |
+| `docker-compose.yml` | два сервиса: `server` и `caddy` (профиль `proxy`); сеть `edge` с фиксированной подсетью |
+| `docker/server.Dockerfile` | Node 20, пути как в systemd-базлайне (`/opt/resonanse`), ffmpeg/ffprobe из apt, yt-dlp из закреплённого venv |
+| `docker/Caddyfile.example` | TLS публичного API-домена, edge-secret, одиночный hop |
 | `docker/resonanse.env.example` | секреты и адреса приложения (копия → `docker/resonanse.env`, не коммитится) |
 | `docker/compose.env.example` | переменные самого compose (копия → `.env` рядом с `docker-compose.yml`) |
+
+Веб-клиента в этом наборе нет намеренно — причина и след в разделе
+«Почему в этом наборе нет веб-клиента» ниже.
 
 ## Ограничения, которые в контейнере обходятся дороже всего
 
@@ -85,20 +86,42 @@ docker compose up -d
 ```bash
 git clone <repo> /opt/resonanse && cd /opt/resonanse
 
-cp docker/resonanse.env.example docker/resonanse.env    # секреты, домены, signup mode
-cp docker/compose.env.example .env                     # домен API для сборки web-бандла
-cp docker/Caddyfile.example docker/Caddyfile            # свои домены
+cp docker/resonanse.env.example docker/resonanse.env    # секреты, публичный домен, signup mode
+cp docker/compose.env.example .env                      # подсеть сети edge и тег образа
+cp docker/Caddyfile.example docker/Caddyfile            # имя сайта = тот же домен
 
 # каждый секрет — отдельно, минимум 32 байта:
 #   openssl rand -base64 32
-# и проверить, что публичный адрес в двух местах совпал:
-diff <(grep '^RESONANSE_PUBLIC_API_URL=' .env | cut -d= -f2-) \
-     <(grep '^RESONANSE_PUBLIC_BASE_URL=' docker/resonanse.env | cut -d= -f2-)
+# публичный адрес живёт в двух местах и обязан совпасть: RESONANSE_PUBLIC_BASE_URL
+# (сервер строит из него подписанные media-URL) и имя сайта в docker/Caddyfile:
+grep -o 'https://[^"]*' docker/resonanse.env | head -1
+head -20 docker/Caddyfile | grep -E '^[a-z0-9.-]+\{'
 
-docker compose build          # web требует RESONANSE_PUBLIC_API_URL: домен вшивается в бандл
+docker compose build
 docker compose --profile proxy up -d
-docker compose ps             # server (healthy), web, caddy
+docker compose ps             # server (healthy) и caddy
 ```
+
+## Почему в этом наборе нет веб-клиента
+
+Первая версия обвязки включала `docker/web.Dockerfile` (`flutter build web`) и
+статический сервис за nginx. Это убрано, потому что клиент для web не собирается,
+и проверка показала причину, а не только констатацию из README:
+
+- 21 файл в `lib/` импортируют `dart:io` напрямую (`audio_player_service.dart`,
+  `proxied_stream_audio_source.dart`, `socks5_tunnel.dart`,
+  `artwork_cache_manager.dart` и др.) — без conditional-импортов и без
+  web-реализаций, а dart2js/dart2wasm на `dart:io` отказывает компиляцией;
+- `kIsWeb` встречается в клиенте один раз, и то как отрицательная проверка
+  (`soundcloud_client.dart:220`);
+- `web/index.html` — нетронутый шаблон Flutter (`$FLUTTER_BASE_HREF`,
+  «A new Flutter project»), то есть веб-точка входа никогда не настраивалась.
+
+README это и фиксирует: «Web | Не поддерживается: используются `dart:io`, нативное
+аудио и файловые API». Пока это так, сервис раздачи бандла — мёртвый код в compose.
+Когда web станет поддерживаемым, добавлять нужно два куска: Dockerfile сборки с
+`--dart-define=API_BASE_URL=https://…` (release-валидация в `api_config.dart`
+отвергает не-https) и второй site block в Caddyfile со `reverse_proxy` на статику.
 
 Сервер с включённым каталогом не стартует без `RESONANSE_CATALOG_MEDIA_SECRET` —
 это то же требование, что в systemd-ранбуке: без него подписанные `/catalog/media` и
@@ -184,7 +207,13 @@ nginx-конфигу, оба варианта совместимы с теми �
 Образы не собраны на машине автора (Docker CLI там нет) — первая сборка это и есть
 первый тест. Проверено на живом коде без Docker: матрица edge-admission и health
 (таблица выше), отказ `HOST=0.0.0.0` в production, поведение лока при чужом hostname и
-при мёртвом PID, путь релиза лока через `gracefulShutdown → closeDatabase`, состав
-COPY-источников обоих Dockerfile с учётом `.dockerignore`, покрытие всех обязательных
-production-переменных, `npm run lint` и `npm test` (30 сьютов, 251 тест — зелёные после
-добавления файлов).
+при мёртвом PID, путь релиза лока через `gracefulShutdown → closeDatabase`, наличие всех
+COPY-источников `docker/server.Dockerfile` с учётом `.dockerignore`, покрытие всех
+обязательных production-переменных, `npm run lint` и `npm test` (251 тест, 30 suites —
+зелёные после добавления файлов).
+
+Отсутствие веб-клиента в compose — не пропуск, а следствие проверки: `flutter build web`
+на этом коде не проходит, и `docker/web.Dockerfile` из первой версии был убран вместе с
+сервисом. Проверено статикой по `lib/` (21 прямой `import 'dart:io'`, один `kIsWeb`) —
+см. «Почему в этом наборе нет веб-клиента».
+
